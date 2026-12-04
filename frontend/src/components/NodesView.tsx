@@ -1,0 +1,462 @@
+import { useState } from 'react'
+import {
+  ArrowDownToLine,
+  Check,
+  Folder,
+  Gauge,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+  Zap,
+} from 'lucide-react'
+import type { NodeItem, SubscriptionItem } from '../types'
+import { formatSpeed } from '../lib/format'
+
+interface Props {
+  nodes: NodeItem[]
+  subscriptions: SubscriptionItem[]
+  selectedNodeId: string
+  testingMode: 'idle' | 'latency' | 'speed'
+  testingNodeId: string | null
+  onImport: (name: string, content: string) => Promise<void>
+  onRefreshSub: (subId: string) => Promise<void>
+  onRenameSub: (subId: string, newName: string) => Promise<void>
+  onDeleteSub: (subId: string) => Promise<void>
+  onSelect: (id: string) => void
+  onDelete: (id: string) => void
+  onTestLatencyGroup: (subId: string) => void
+  onTestSpeedGroup: (subId: string) => void
+  onTestSingle: (id: string) => void
+  onSelectFastest: () => void
+}
+
+function latencyBadge(ms: number) {
+  if (ms < 0) return { text: '超时', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/30' }
+  if (ms === 0) return { text: '待测延迟', cls: 'bg-slate-800/80 text-slate-400 border-slate-700/80' }
+  if (ms < 220) return { text: `${ms} ms`, cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' }
+  if (ms < 450) return { text: `${ms} ms`, cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30' }
+  return { text: `${ms} ms`, cls: 'bg-rose-500/15 text-rose-300 border-rose-500/30' }
+}
+
+function speedBadge(bps: number) {
+  if (bps < 0) return { text: '测速失败', cls: 'bg-rose-500/10 text-rose-300 border-rose-500/25' }
+  if (!bps || bps === 0) return { text: '待测网速', cls: 'bg-slate-800/80 text-slate-500 border-slate-700/70' }
+  if (bps >= 5 * 1024 * 1024) {
+    return { text: formatSpeed(bps), cls: 'bg-sky-500/15 text-sky-300 border-sky-500/30' }
+  }
+  if (bps >= 1 * 1024 * 1024) {
+    return { text: formatSpeed(bps), cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' }
+  }
+  return { text: formatSpeed(bps), cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30' }
+}
+
+export function NodesView({
+  nodes,
+  subscriptions,
+  selectedNodeId,
+  testingMode,
+  testingNodeId,
+  onImport,
+  onRefreshSub,
+  onRenameSub,
+  onDeleteSub,
+  onSelect,
+  onDelete,
+  onTestLatencyGroup,
+  onTestSpeedGroup,
+  onTestSingle,
+  onSelectFastest,
+}: Props) {
+  const testing = testingMode !== 'idle'
+  const [name, setName] = useState('')
+  const [content, setContent] = useState('')
+  const [importing, setImporting] = useState(false)
+  const [activeGroupId, setActiveGroupId] = useState<string>('all')
+  const [refreshingSubId, setRefreshingSubId] = useState<string | null>(null)
+  const [editingSubId, setEditingSubId] = useState<string | null>(null)
+  const [editName, setEditName] = useState('')
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!content.trim()) return
+    setImporting(true)
+    try {
+      await onImport(name, content)
+      setName('')
+      setContent('')
+    } finally {
+      setImporting(false)
+    }
+  }
+
+  const subNameById = new Map(subscriptions.map((s) => [s.id, s.name]))
+  const currentSub =
+    activeGroupId === 'all' ? null : subscriptions.find((s) => s.id === activeGroupId) ?? null
+
+  // Reset filter to 'all' if active group was deleted
+  const effectiveGroupId = currentSub ? activeGroupId : 'all'
+
+  const filteredNodes =
+    effectiveGroupId === 'all'
+      ? nodes
+      : nodes.filter((n) => n.subscriptionId === effectiveGroupId)
+
+  const handleRefresh = async (subId: string) => {
+    setRefreshingSubId(subId)
+    try {
+      await onRefreshSub(subId)
+    } finally {
+      setRefreshingSubId(null)
+    }
+  }
+
+  const saveRename = async (subId: string) => {
+    if (!editName.trim()) return
+    await onRenameSub(subId, editName.trim())
+    setEditingSubId(null)
+  }
+
+  const handleDeleteGroup = async (subId: string) => {
+    await onDeleteSub(subId)
+    if (activeGroupId === subId) {
+      setActiveGroupId('all')
+    }
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* One-Click Import Box */}
+      <form
+        onSubmit={handleSubmit}
+        className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 space-y-3"
+      >
+        <div>
+          <h2 className="text-sm font-semibold text-slate-100">一键导入订阅或节点</h2>
+          <p className="text-xs text-slate-400">
+            支持 /auto 订阅 URL、Clash proxy-providers、sing-box JSON、Base64 及 vless / vmess / trojan / ss / hy2 链接
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+          <input
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="分组备注（如：高速专线）"
+            className="rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500/60 focus:outline-none md:col-span-3"
+          />
+          <input
+            type="text"
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+            placeholder="粘贴 https://... 订阅地址或节点分享链接"
+            className="rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500/60 focus:outline-none md:col-span-7"
+          />
+          <button
+            type="submit"
+            disabled={importing || !content.trim()}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50 md:col-span-2"
+          >
+            {importing ? <Upload className="h-4 w-4 animate-bounce" /> : <Plus className="h-4 w-4" />}
+            导入
+          </button>
+        </div>
+      </form>
+
+      {/* Group Tabs & Subscription Management Bar */}
+      {subscriptions.length > 0 && (
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setActiveGroupId('all')}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                effectiveGroupId === 'all'
+                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                  : 'border-slate-800 bg-slate-900/70 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+              }`}
+            >
+              全部节点
+              <span className="rounded bg-slate-950/60 px-1.5 py-0.5 font-mono text-[10px]">
+                {nodes.length}
+              </span>
+            </button>
+
+            {subscriptions.map((sub) => {
+              const count = nodes.filter((n) => n.subscriptionId === sub.id).length
+              const active = effectiveGroupId === sub.id
+              const isRefreshing = refreshingSubId === sub.id
+              return (
+                <div
+                  key={sub.id}
+                  onClick={() => setActiveGroupId(sub.id)}
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                    active
+                      ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                      : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700 hover:text-slate-100'
+                  }`}
+                >
+                  <Folder className="h-3.5 w-3.5 opacity-80" />
+                  <span>{sub.name}</span>
+                  <span className="rounded bg-slate-950/60 px-1.5 py-0.5 font-mono text-[10px]">
+                    {count}
+                  </span>
+                  {sub.url && (
+                    <button
+                      type="button"
+                      disabled={isRefreshing}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        void handleRefresh(sub.id)
+                      }}
+                      title={`刷新「${sub.name}」分组的订阅节点`}
+                      className="ml-0.5 rounded p-0.5 text-slate-400 transition hover:bg-slate-800 hover:text-emerald-300 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${isRefreshing ? 'animate-spin text-emerald-400' : ''}`} />
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+
+          {/* Active Group Action Bar (Rename / Refresh / Delete Group) */}
+          {currentSub && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800/90 bg-slate-900/50 px-4 py-2.5 text-xs">
+              <div className="flex min-w-0 items-center gap-2.5">
+                {editingSubId === currentSub.id ? (
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void saveRename(currentSub.id)
+                        if (e.key === 'Escape') setEditingSubId(null)
+                      }}
+                      autoFocus
+                      className="rounded-lg border border-emerald-500/60 bg-slate-950 px-2.5 py-1 text-xs text-slate-100 focus:outline-none"
+                    />
+                    <button
+                      onClick={() => void saveRename(currentSub.id)}
+                      className="rounded-lg bg-emerald-500 px-2 py-1 font-medium text-slate-950 hover:bg-emerald-400"
+                    >
+                      保存
+                    </button>
+                    <button
+                      onClick={() => setEditingSubId(null)}
+                      className="rounded-lg p-1 text-slate-400 hover:bg-slate-800"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <span className="font-semibold text-slate-100">分组：{currentSub.name}</span>
+                    <button
+                      onClick={() => {
+                        setEditingSubId(currentSub.id)
+                        setEditName(currentSub.name)
+                      }}
+                      title="修改分组备注"
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      改名
+                    </button>
+                    {currentSub.url && (
+                      <span className="hidden truncate font-mono text-[11px] text-slate-500 md:inline">
+                        · 远程订阅
+                      </span>
+                    )}
+                  </>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                {currentSub.url && (
+                  <button
+                    disabled={refreshingSubId === currentSub.id}
+                    onClick={() => void handleRefresh(currentSub.id)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 font-medium text-slate-200 transition hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3 w-3 ${refreshingSubId === currentSub.id ? 'animate-spin' : ''}`}
+                    />
+                    刷新订阅
+                  </button>
+                )}
+                <button
+                  onClick={() => void handleDeleteGroup(currentSub.id)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 font-medium text-rose-300 transition hover:bg-rose-500/20"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  删除整组
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Node List Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="text-sm font-medium text-slate-300">
+          {currentSub ? `分组「${currentSub.name}」节点` : '可用节点'}{' '}
+          <span className="ml-1 rounded-md bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
+            {filteredNodes.length}
+          </span>
+          {testing && (
+            <span className="ml-2 text-xs text-sky-300">
+              {testingMode === 'latency'
+                ? '正在并发探测真实代理延迟（约 1~2 秒）...'
+                : '正在逐个采样真实下载带宽（每个可用节点约 2 秒）...'}
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            disabled={testing || filteredNodes.length === 0}
+            onClick={() => onTestLatencyGroup(effectiveGroupId)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:border-slate-700 disabled:opacity-50"
+          >
+            <Zap
+              className={`h-3.5 w-3.5 text-emerald-400 ${
+                testingMode === 'latency' ? 'animate-pulse' : ''
+              }`}
+            />
+            {testingMode === 'latency'
+              ? '测延迟中...'
+              : currentSub
+                ? '测本组延迟'
+                : '极速测延迟'}
+          </button>
+          <button
+            disabled={testing || filteredNodes.length === 0}
+            onClick={() => onTestSpeedGroup(effectiveGroupId)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/35 bg-sky-500/10 px-3.5 py-2 text-xs font-medium text-sky-200 transition hover:bg-sky-500/20 disabled:opacity-50"
+          >
+            <Gauge className={`h-3.5 w-3.5 ${testingMode === 'speed' ? 'animate-spin' : ''}`} />
+            {testingMode === 'speed' ? '测网速中...' : currentSub ? '测本组网速' : '真测网速'}
+          </button>
+          <button
+            disabled={testing || nodes.length === 0}
+            onClick={onSelectFastest}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-50"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            自动选最快
+          </button>
+        </div>
+      </div>
+
+      {/* Node Cards Grid */}
+      {filteredNodes.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-800 p-12 text-center text-sm text-slate-400">
+          {nodes.length === 0
+            ? '还没有任何节点，在上方粘贴订阅链接或分享链接即可一键导入。'
+            : '当前分组下暂无节点。'}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          {filteredNodes.map((node) => {
+            const active = node.id === selectedNodeId
+            const isRowTesting = testingNodeId === node.id
+            const lat = latencyBadge(node.latencyMs)
+            const spd = speedBadge(node.speedBps)
+            const groupLabel =
+              node.groupName || (node.subscriptionId ? subNameById.get(node.subscriptionId) : '')
+
+            return (
+              <div
+                key={node.id}
+                onClick={() => onSelect(node.id)}
+                className={`group flex cursor-pointer flex-col justify-between gap-3 rounded-2xl border p-4 transition-all ${
+                  active
+                    ? 'border-emerald-500/60 bg-emerald-500/10 shadow-sm shadow-emerald-500/10'
+                    : 'border-slate-800/90 bg-slate-900/60 hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      {active && (
+                        <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-slate-950">
+                          <Check className="h-3 w-3 stroke-[3]" />
+                        </span>
+                      )}
+                      <span className="truncate text-sm font-semibold text-slate-100">
+                        {node.name}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] uppercase text-slate-300">
+                        {node.protocol}
+                      </span>
+                      {groupLabel && effectiveGroupId === 'all' && (
+                        <span className="inline-flex items-center gap-1 rounded bg-slate-800/90 px-1.5 py-0.5 text-[11px] text-emerald-300/90">
+                          <Folder className="h-2.5 w-2.5" />
+                          {groupLabel}
+                        </span>
+                      )}
+                      <span className="truncate font-mono">
+                        {node.server}:{node.port}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      disabled={testing || isRowTesting}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onTestSingle(node.id)
+                      }}
+                      title="单独测试该节点的延迟与真实下载网速"
+                      className="rounded-lg p-1.5 text-slate-400 transition hover:bg-sky-500/15 hover:text-sky-300 disabled:opacity-50"
+                    >
+                      <Gauge
+                        className={`h-4 w-4 ${isRowTesting ? 'animate-spin text-sky-400' : ''}`}
+                      />
+                    </button>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onDelete(node.id)
+                      }}
+                      title="删除节点"
+                      className="rounded-lg p-1.5 text-slate-500 opacity-0 transition hover:bg-rose-500/15 hover:text-rose-300 group-hover:opacity-100"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Dual Metrics: Latency + Real Download Speed */}
+                <div className="flex items-center justify-between gap-2 border-t border-slate-800/70 pt-2.5">
+                  <div className="flex items-center gap-2">
+                    <span className={`rounded-lg border px-2 py-0.5 font-mono text-xs ${lat.cls}`}>
+                      {isRowTesting ? '测延迟...' : lat.text}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 font-mono text-xs ${spd.cls}`}
+                    >
+                      <ArrowDownToLine className="h-3 w-3" />
+                      {isRowTesting ? '测网速...' : spd.text}
+                    </span>
+                  </div>
+                  {active && (
+                    <span className="text-[11px] font-medium text-emerald-400">当前节点</span>
+                  )}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}

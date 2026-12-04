@@ -1,0 +1,296 @@
+import { useState } from 'react'
+import { Code2, Plus, ShieldBan, Split, Trash2, X } from 'lucide-react'
+import type { RoutingConfig, RoutingRule, RuleAction, RuleMatchType } from '../types'
+
+interface Props {
+  routing: RoutingConfig
+  onUpdateRouting: (cfg: RoutingConfig) => void
+  onPreviewConfig: () => Promise<string>
+}
+
+const MATCH_LABELS: Record<RuleMatchType, string> = {
+  domain_suffix: '域名后缀',
+  domain_keyword: '域名关键词',
+  domain: '精确域名',
+  ip_cidr: 'IP 网段',
+  process_name: '进程名',
+}
+
+const ACTION_META: Record<RuleAction, { label: string; cls: string }> = {
+  proxy: { label: '走代理（黑名单）', cls: 'bg-sky-500/15 text-sky-300 border-sky-500/30' },
+  direct: { label: '直连（白名单）', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
+  block: { label: '拦截屏蔽', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/30' },
+}
+
+export function RoutingView({ routing, onUpdateRouting, onPreviewConfig }: Props) {
+  const [filterAction, setFilterAction] = useState<'all' | RuleAction>('all')
+  const [matchType, setMatchType] = useState<RuleMatchType>('domain_suffix')
+  const [value, setValue] = useState('')
+  const [action, setAction] = useState<RuleAction>('proxy')
+  const [note, setNote] = useState('')
+  const [previewJson, setPreviewJson] = useState<string | null>(null)
+
+  const toggleFlag = (key: 'bypassLan' | 'bypassCn' | 'blockAds') => {
+    onUpdateRouting({ ...routing, [key]: !routing[key] })
+  }
+
+  const addRule = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!value.trim()) return
+    const newRule: RoutingRule = {
+      id: `rule-${Date.now()}`,
+      enabled: true,
+      matchType,
+      value: value.trim(),
+      action,
+      note: note.trim() || undefined,
+    }
+    onUpdateRouting({
+      ...routing,
+      customRules: [newRule, ...routing.customRules],
+    })
+    setValue('')
+    setNote('')
+  }
+
+  const toggleRule = (id: string) => {
+    onUpdateRouting({
+      ...routing,
+      customRules: routing.customRules.map((r) =>
+        r.id === id ? { ...r, enabled: !r.enabled } : r,
+      ),
+    })
+  }
+
+  const deleteRule = (id: string) => {
+    onUpdateRouting({
+      ...routing,
+      customRules: routing.customRules.filter((r) => r.id !== id),
+    })
+  }
+
+  const openPreview = async () => {
+    try {
+      const txt = await onPreviewConfig()
+      setPreviewJson(txt)
+    } catch (err) {
+      setPreviewJson(`无法生成预览：${String(err)}`)
+    }
+  }
+
+  const filteredRules =
+    filterAction === 'all'
+      ? routing.customRules
+      : routing.customRules.filter((r) => r.action === filterAction)
+
+  return (
+    <div className="space-y-6">
+      {/* Header & Built-in Smart Switches */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-base font-semibold text-slate-100">可视化智能分流</h2>
+          <p className="text-xs text-slate-400">
+            告别繁琐的白名单/黑名单 JSON，勾选预设并添加自定义域名即可自动编译生效
+          </p>
+        </div>
+        <button
+          onClick={openPreview}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-300 transition hover:border-slate-700 hover:text-slate-100"
+        >
+          <Code2 className="h-3.5 w-3.5" />
+          预览编译配置
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        {[
+          {
+            key: 'bypassCn' as const,
+            title: '国内常用网站直连',
+            desc: '百度/微信/淘宝/B站等自动直连不绕路',
+            active: routing.bypassCn,
+          },
+          {
+            key: 'bypassLan' as const,
+            title: '局域网与内网直连',
+            desc: '路由器、NAS、192.168.* 永不走代理',
+            active: routing.bypassLan,
+          },
+          {
+            key: 'blockAds' as const,
+            title: '常见广告与追踪拦截',
+            desc: '内核层拦截主流广告域名请求',
+            active: routing.blockAds,
+          },
+        ].map((item) => (
+          <button
+            key={item.key}
+            onClick={() => toggleFlag(item.key)}
+            className={`flex items-start justify-between rounded-2xl border p-4 text-left transition ${
+              item.active
+                ? 'border-emerald-500/40 bg-emerald-500/10'
+                : 'border-slate-800 bg-slate-900/60 hover:border-slate-700'
+            }`}
+          >
+            <div className="pr-3">
+              <div className="text-sm font-medium text-slate-100">{item.title}</div>
+              <div className="mt-1 text-xs text-slate-400">{item.desc}</div>
+            </div>
+            <span
+              className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                item.active ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-400'
+              }`}
+            >
+              {item.active ? '开启' : '关闭'}
+            </span>
+          </button>
+        ))}
+      </div>
+
+      {/* Add Custom Rule Form */}
+      <form
+        onSubmit={addRule}
+        className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 space-y-3"
+      >
+        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+          <Split className="h-3.5 w-3.5 text-emerald-400" />
+          添加白名单 / 黑名单规则
+        </div>
+        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12">
+          <select
+            value={action}
+            onChange={(e) => setAction(e.target.value as RuleAction)}
+            className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-emerald-500/60 focus:outline-none md:col-span-3"
+          >
+            <option value="proxy">走代理（黑名单）</option>
+            <option value="direct">直连（白名单）</option>
+            <option value="block">拦截屏蔽</option>
+          </select>
+          <select
+            value={matchType}
+            onChange={(e) => setMatchType(e.target.value as RuleMatchType)}
+            className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-emerald-500/60 focus:outline-none md:col-span-2"
+          >
+            {Object.entries(MATCH_LABELS).map(([k, label]) => (
+              <option key={k} value={k}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <input
+            type="text"
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            placeholder="例如：claude.ai 或 company.internal"
+            className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500/60 focus:outline-none md:col-span-3"
+          />
+          <input
+            type="text"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="备注（可选）"
+            className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500/60 focus:outline-none md:col-span-2"
+          />
+          <button
+            type="submit"
+            disabled={!value.trim()}
+            className="inline-flex items-center justify-center gap-1 rounded-xl bg-emerald-500 px-3 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50 md:col-span-2"
+          >
+            <Plus className="h-4 w-4" />
+            添加
+          </button>
+        </div>
+      </form>
+
+      {/* Filter Pills + Rules List */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {(['all', 'proxy', 'direct', 'block'] as const).map((tab) => (
+            <button
+              key={tab}
+              onClick={() => setFilterAction(tab)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                filterAction === tab
+                  ? 'bg-slate-100 text-slate-950'
+                  : 'bg-slate-900 text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              {tab === 'all' ? `全部 (${routing.customRules.length})` : ACTION_META[tab].label}
+            </button>
+          ))}
+        </div>
+
+        <div className="space-y-2">
+          {filteredRules.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-800 p-8 text-center text-xs text-slate-500">
+              当前分类下暂无自定义规则
+            </div>
+          ) : (
+            filteredRules.map((rule) => (
+              <div
+                key={rule.id}
+                className={`flex items-center justify-between rounded-xl border px-4 py-3 transition ${
+                  rule.enabled
+                    ? 'border-slate-800 bg-slate-900/60'
+                    : 'border-slate-800/50 bg-slate-950/40 opacity-60'
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <input
+                    type="checkbox"
+                    checked={rule.enabled}
+                    onChange={() => toggleRule(rule.id)}
+                    className="h-4 w-4 rounded accent-emerald-500"
+                  />
+                  <span
+                    className={`shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-medium ${ACTION_META[rule.action].cls}`}
+                  >
+                    {ACTION_META[rule.action].label}
+                  </span>
+                  <span className="shrink-0 rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
+                    {MATCH_LABELS[rule.matchType]}
+                  </span>
+                  <span className="truncate font-mono text-sm text-slate-100">{rule.value}</span>
+                  {rule.note && (
+                    <span className="hidden truncate text-xs text-slate-500 sm:inline">
+                      — {rule.note}
+                    </span>
+                  )}
+                </div>
+                <button
+                  onClick={() => deleteRule(rule.id)}
+                  className="ml-2 rounded-lg p-1.5 text-slate-500 transition hover:bg-rose-500/15 hover:text-rose-300"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+
+      {/* Compiled sing-box JSON Preview Modal */}
+      {previewJson !== null && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-6 backdrop-blur-sm">
+          <div className="flex max-h-[80vh] w-full max-w-3xl flex-col rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                <ShieldBan className="h-4 w-4 text-emerald-400" />
+                自动编译的 sing-box 运行配置（只读预览）
+              </div>
+              <button
+                onClick={() => setPreviewJson(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <pre className="overflow-auto p-5 font-mono text-xs leading-relaxed text-emerald-200/90">
+              {previewJson}
+            </pre>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

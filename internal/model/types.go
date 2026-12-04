@@ -1,0 +1,170 @@
+package model
+
+import "time"
+
+// RoutingMode defines the high-level traffic routing preset.
+type RoutingMode string
+
+const (
+	RoutingModeRule   RoutingMode = "rule"   // 智能分流
+	RoutingModeGlobal RoutingMode = "global" // 全局代理
+	RoutingModeDirect RoutingMode = "direct" // 仅直连
+)
+
+// RuleAction defines what happens when a routing rule matches.
+type RuleAction string
+
+const (
+	RuleActionProxy  RuleAction = "proxy"
+	RuleActionDirect RuleAction = "direct"
+	RuleActionBlock  RuleAction = "block"
+)
+
+// RuleMatchType defines how a custom rule matches traffic.
+type RuleMatchType string
+
+const (
+	RuleMatchDomainSuffix  RuleMatchType = "domain_suffix"
+	RuleMatchDomainKeyword RuleMatchType = "domain_keyword"
+	RuleMatchDomainExact   RuleMatchType = "domain"
+	RuleMatchIPCIDR        RuleMatchType = "ip_cidr"
+	RuleMatchProcessName   RuleMatchType = "process_name"
+)
+
+// Node represents a normalized proxy server node.
+type Node struct {
+	ID             string            `json:"id"`
+	Name           string            `json:"name"`
+	Protocol       string            `json:"protocol"` // vless, vmess, trojan, shadowsocks, hysteria2
+	Server         string            `json:"server"`
+	Port           int               `json:"port"`
+	UUID           string            `json:"uuid,omitempty"`
+	Password       string            `json:"password,omitempty"`
+	Method         string            `json:"method,omitempty"` // shadowsocks cipher or vmess security
+	AlterID        int               `json:"alterId,omitempty"`
+	Flow           string            `json:"flow,omitempty"` // xtls-rprx-vision
+	Network        string            `json:"network,omitempty"` // tcp, ws, grpc, h2
+	Path           string            `json:"path,omitempty"`
+	Host           string            `json:"host,omitempty"`
+	ServiceName    string            `json:"serviceName,omitempty"`
+	TLS            bool              `json:"tls"`
+	SNI            string            `json:"sni,omitempty"`
+	Fingerprint    string            `json:"fingerprint,omitempty"`
+	RealityPubKey  string            `json:"realityPubKey,omitempty"`
+	RealityShortID string            `json:"realityShortId,omitempty"`
+	AllowInsecure  bool              `json:"allowInsecure,omitempty"`
+	ALPN           []string          `json:"alpn,omitempty"`
+	Obfs           string            `json:"obfs,omitempty"`
+	ObfsPassword   string            `json:"obfsPassword,omitempty"`
+	SubscriptionID string            `json:"subscriptionId,omitempty"`
+	GroupName      string            `json:"groupName,omitempty"`
+	LatencyMs      int               `json:"latencyMs"` // -1 = unreachable, 0 = untested
+	SpeedBps       int64             `json:"speedBps"`  // -1 = failed, 0 = untested, >0 = bytes/sec
+	Extra          map[string]string `json:"extra,omitempty"`
+}
+
+// Subscription represents a remote or imported node group.
+type Subscription struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	URL       string    `json:"url"`
+	UpdatedAt time.Time `json:"updatedAt"`
+	NodeCount int       `json:"nodeCount"`
+}
+
+// RoutingRule represents a single user-friendly routing rule (whitelist/blacklist/block).
+type RoutingRule struct {
+	ID        string        `json:"id"`
+	Enabled   bool          `json:"enabled"`
+	MatchType RuleMatchType `json:"matchType"`
+	Value     string        `json:"value"`
+	Action    RuleAction    `json:"action"`
+	Note      string        `json:"note,omitempty"`
+}
+
+// RoutingConfig holds user-friendly routing preferences without exposing raw JSON.
+type RoutingConfig struct {
+	Mode          RoutingMode   `json:"mode"`
+	BypassLAN     bool          `json:"bypassLan"`
+	BypassCN      bool          `json:"bypassCn"`
+	BlockAds      bool          `json:"blockAds"`
+	CustomRules   []RoutingRule `json:"customRules"`
+}
+
+// AppSettings holds runtime and safety settings.
+type AppSettings struct {
+	MixedPort        int    `json:"mixedPort"`
+	ClashAPIPort     int    `json:"clashApiPort"`
+	SystemProxy      bool   `json:"systemProxy"`
+	TunEnabled       bool   `json:"tunEnabled"`
+	TunStack         string `json:"tunStack"` // gvisor, mixed, system
+	TunStrictRoute   bool   `json:"tunStrictRoute"`
+	AutoHealthCheck  bool   `json:"autoHealthCheck"`  // 防断网健康自检
+	AutoRollback     bool   `json:"autoRollback"`     // 自检失败自动回滚网络
+	AutoSelectBest     bool   `json:"autoSelectBest"`     // 启动时自动选择延迟最低节点
+	MinimizeToTray     bool   `json:"minimizeToTray"`     // 点击关闭按钮最小化到系统托盘后台运行
+	AutoStart          bool   `json:"autoStart"`          // Windows 开机自动启动
+	AutoConnectOnStart bool   `json:"autoConnectOnStart"` // 软件启动时自动连接代理
+	AllowLAN           bool   `json:"allowLan"`
+	CorePath         string `json:"corePath"`
+	Theme            string `json:"theme"` // system, dark, light
+	LogLevel         string `json:"logLevel"`
+}
+
+// AppState is the persisted application configuration state.
+type AppState struct {
+	SelectedNodeID string         `json:"selectedNodeId"`
+	Nodes          []Node         `json:"nodes"`
+	Subscriptions  []Subscription `json:"subscriptions"`
+	Routing        RoutingConfig  `json:"routing"`
+	Settings       AppSettings    `json:"settings"`
+}
+
+// RuntimeStatus reports live connection and guard state to the UI.
+type RuntimeStatus struct {
+	Connected       bool   `json:"connected"`
+	Connecting      bool   `json:"connecting"`
+	CoreInstalled   bool   `json:"coreInstalled"`
+	CorePath        string `json:"corePath"`
+	ActiveNodeID    string `json:"activeNodeId"`
+	ActiveNodeName  string `json:"activeNodeName"`
+	RoutingMode     string `json:"routingMode"`
+	SystemProxyOn   bool   `json:"systemProxyOn"`
+	TunActive       bool   `json:"tunActive"`
+	IsAdmin         bool   `json:"isAdmin"`
+	HealthStatus    string `json:"healthStatus"` // idle, healthy, degraded, rolled_back
+	LastError       string `json:"lastError,omitempty"`
+	UptimeSeconds   int64  `json:"uptimeSeconds"`
+	UploadSpeed     int64  `json:"uploadSpeed"`
+	DownloadSpeed   int64  `json:"downloadSpeed"`
+	UploadTotal     int64  `json:"uploadTotal"`
+	DownloadTotal   int64  `json:"downloadTotal"`
+}
+
+// ConnectionInfo represents an active connection from Clash API.
+type ConnectionInfo struct {
+	ID          string `json:"id"`
+	Host        string `json:"host"`
+	Destination string `json:"destination"`
+	Network     string `json:"network"`
+	Rule        string `json:"rule"`
+	Chain       string `json:"chain"`
+	Upload      int64  `json:"upload"`
+	Download    int64  `json:"download"`
+	Start       string `json:"start"`
+}
+
+// LogEntry represents a structured log line shown in the diagnostics panel.
+type LogEntry struct {
+	Time    string `json:"time"`
+	Level   string `json:"level"` // info, warn, error
+	Source  string `json:"source"`
+	Message string `json:"message"`
+}
+
+// EmergencyResult reports what the one-click network recovery cleaned up.
+type EmergencyResult struct {
+	Success            bool     `json:"success"`
+	Actions            []string `json:"actions"`
+	Message            string   `json:"message"`
+}

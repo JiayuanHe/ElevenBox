@@ -1,0 +1,567 @@
+import type {
+  AppSettings,
+  AppState,
+  ConnectionInfo,
+  EmergencyResult,
+  LogEntry,
+  NodeItem,
+  ProxyTakeoverMode,
+  RoutingConfig,
+  RoutingMode,
+  RuntimeStatus,
+} from '../types'
+
+interface WailsAppBinding {
+  GetState: () => Promise<AppState>
+  GetRuntimeStatus: () => Promise<RuntimeStatus>
+  GetConnections: () => Promise<ConnectionInfo[]>
+  GetLogs: () => Promise<LogEntry[]>
+  Connect: () => Promise<void>
+  Disconnect: () => Promise<void>
+  ImportContent: (name: string, content: string) => Promise<number>
+  RefreshSubscription: (subId: string) => Promise<number>
+  RenameSubscription: (subId: string, newName: string) => Promise<void>
+  DeleteSubscription: (subId: string) => Promise<void>
+  SelectNode: (nodeId: string) => Promise<void>
+  DeleteNode: (nodeId: string) => Promise<void>
+  TestLatencyAll: () => Promise<NodeItem[]>
+  TestLatencyGroup: (subId: string) => Promise<NodeItem[]>
+  TestAllNodes: () => Promise<NodeItem[]>
+  TestSpeedGroup: (subId: string) => Promise<NodeItem[]>
+  TestNode: (nodeId: string) => Promise<NodeItem>
+  SelectFastestNode: () => Promise<string>
+  SetRoutingMode: (mode: RoutingMode) => Promise<void>
+  SetProxyTakeoverMode: (mode: ProxyTakeoverMode) => Promise<void>
+  RelaunchAsAdmin: () => Promise<void>
+  UpdateRouting: (cfg: RoutingConfig) => Promise<void>
+  UpdateSettings: (settings: AppSettings) => Promise<void>
+  EmergencyNetworkRecover: () => Promise<EmergencyResult>
+  ExportSingBoxPreview: () => Promise<string>
+}
+
+declare global {
+  interface Window {
+    go?: {
+      main?: {
+        App?: WailsAppBinding
+      }
+    }
+  }
+}
+
+export function isWailsRuntime(): boolean {
+  return Boolean(window.go?.main?.App)
+}
+
+function getWailsApp(): WailsAppBinding | null {
+  return window.go?.main?.App ?? null
+}
+
+// High-fidelity local mock engine so `npm run dev` can preview all flows before Go/Wails is installed.
+const mockState: AppState = {
+  selectedNodeId: 'demo-hk-01',
+  nodes: [
+    {
+      id: 'demo-hk-01',
+      name: '香港 IEPL 极速 01',
+      protocol: 'vless',
+      server: 'hk-iepl-01.example.com',
+      port: 443,
+      tls: true,
+      network: 'tcp',
+      latencyMs: 36,
+      speedBps: 18_400_000,
+    },
+    {
+      id: 'demo-jp-02',
+      name: '日本东京 BGP 02',
+      protocol: 'hysteria2',
+      server: 'jp-tyo-02.example.com',
+      port: 443,
+      tls: true,
+      network: 'udp',
+      latencyMs: 58,
+      speedBps: 24_200_000,
+    },
+    {
+      id: 'demo-sg-03',
+      name: '新加坡低延迟 03',
+      protocol: 'trojan',
+      server: 'sg-sin-03.example.com',
+      port: 443,
+      tls: true,
+      network: 'ws',
+      latencyMs: 74,
+      speedBps: 11_600_000,
+    },
+    {
+      id: 'demo-us-04',
+      name: '美国硅谷 AI 专线 04',
+      protocol: 'vless',
+      server: 'us-sjc-04.example.com',
+      port: 443,
+      tls: true,
+      network: 'grpc',
+      latencyMs: 148,
+      speedBps: 9_800_000,
+    },
+  ],
+  subscriptions: [],
+  routing: {
+    mode: 'rule',
+    bypassLan: true,
+    bypassCn: true,
+    blockAds: true,
+    customRules: [
+      {
+        id: 'rule-openai',
+        enabled: true,
+        matchType: 'domain_suffix',
+        value: 'openai.com',
+        action: 'proxy',
+        note: 'AI 服务强制走代理',
+      },
+      {
+        id: 'rule-github',
+        enabled: true,
+        matchType: 'domain_suffix',
+        value: 'github.com',
+        action: 'proxy',
+        note: 'GitHub 加速访问',
+      },
+      {
+        id: 'rule-local',
+        enabled: true,
+        matchType: 'domain_suffix',
+        value: 'local',
+        action: 'direct',
+        note: '内网域名直连',
+      },
+      {
+        id: 'rule-ads',
+        enabled: true,
+        matchType: 'domain_keyword',
+        value: 'doubleclick',
+        action: 'block',
+        note: '屏蔽常见广告追踪',
+      },
+    ],
+  },
+  settings: {
+    mixedPort: 7890,
+    clashApiPort: 9090,
+    systemProxy: true,
+    tunEnabled: false,
+    tunStack: 'gvisor',
+    tunStrictRoute: false,
+    autoHealthCheck: true,
+    autoRollback: true,
+    autoSelectBest: true,
+    minimizeToTray: true,
+    autoStart: true,
+    autoConnectOnStart: true,
+    allowLan: false,
+    corePath: 'core/sing-box.exe',
+    theme: 'dark',
+    logLevel: 'info',
+  },
+}
+
+let mockConnected = false
+let mockStartedAt = 0
+let mockUploadTotal = 18 * 1024 * 1024
+let mockDownloadTotal = 142 * 1024 * 1024
+const mockLogs: LogEntry[] = [
+  {
+    time: new Date().toTimeString().slice(0, 8),
+    level: 'info',
+    source: 'app',
+    message: 'ElevenBox 前端预览模式已就绪（安装 Go + Wails 后将自动接入原生 sing-box 内核）',
+  },
+  {
+    time: new Date().toTimeString().slice(0, 8),
+    level: 'info',
+    source: 'guard',
+    message: '防断网护航模块已启用：连通性自检 + 自动回滚保护就绪',
+  },
+]
+
+function pushMockLog(level: LogEntry['level'], source: string, message: string) {
+  mockLogs.push({
+    time: new Date().toTimeString().slice(0, 8),
+    level,
+    source,
+    message,
+  })
+  if (mockLogs.length > 200) mockLogs.shift()
+}
+
+export const bridge = {
+  async getState(): Promise<AppState> {
+    const app = getWailsApp()
+    if (app) {
+      const s = await app.GetState()
+      return {
+        ...s,
+        nodes: Array.isArray(s.nodes) ? s.nodes : [],
+        subscriptions: Array.isArray(s.subscriptions) ? s.subscriptions : [],
+        routing: {
+          ...s.routing,
+          customRules: Array.isArray(s.routing?.customRules) ? s.routing.customRules : [],
+        },
+      }
+    }
+    return structuredClone(mockState)
+  },
+
+  async getRuntimeStatus(): Promise<RuntimeStatus> {
+    const app = getWailsApp()
+    if (app) return app.GetRuntimeStatus()
+
+    const active = mockState.nodes.find((n) => n.id === mockState.selectedNodeId)
+    const upSpeed = mockConnected ? Math.floor(45_000 + Math.random() * 240_000) : 0
+    const downSpeed = mockConnected ? Math.floor(320_000 + Math.random() * 2_800_000) : 0
+    if (mockConnected) {
+      mockUploadTotal += upSpeed
+      mockDownloadTotal += downSpeed
+    }
+    return {
+      connected: mockConnected,
+      connecting: false,
+      coreInstalled: true,
+      corePath: mockState.settings.corePath,
+      activeNodeId: mockState.selectedNodeId,
+      activeNodeName: active?.name ?? '未选择节点',
+      routingMode: mockState.routing.mode,
+      systemProxyOn: mockConnected && mockState.settings.systemProxy && !mockState.settings.tunEnabled,
+      tunActive: mockConnected && mockState.settings.tunEnabled,
+      isAdmin: true,
+      healthStatus: mockConnected ? 'healthy' : 'idle',
+      uptimeSeconds: mockConnected ? Math.floor((Date.now() - mockStartedAt) / 1000) : 0,
+      uploadSpeed: upSpeed,
+      downloadSpeed: downSpeed,
+      uploadTotal: mockUploadTotal,
+      downloadTotal: mockDownloadTotal,
+    }
+  },
+
+  async getConnections(): Promise<ConnectionInfo[]> {
+    const app = getWailsApp()
+    if (app) {
+      const list = await app.GetConnections()
+      return Array.isArray(list) ? list : []
+    }
+    if (!mockConnected) return []
+    const active = mockState.nodes.find((n) => n.id === mockState.selectedNodeId)?.name ?? 'proxy'
+    return [
+      {
+        id: 'c-1',
+        host: 'api.github.com',
+        destination: '140.82.114.6:443',
+        network: 'TCP',
+        rule: 'domain_suffix: github.com',
+        chain: active,
+        upload: 128_400,
+        download: 2_840_200,
+        start: new Date().toISOString(),
+      },
+      {
+        id: 'c-2',
+        host: 'chatgpt.com',
+        destination: '104.18.32.47:443',
+        network: 'TCP',
+        rule: 'domain_suffix: openai.com',
+        chain: active,
+        upload: 64_100,
+        download: 1_120_000,
+        start: new Date().toISOString(),
+      },
+      {
+        id: 'c-3',
+        host: 'www.bilibili.com',
+        destination: '119.29.29.29:443',
+        network: 'TCP',
+        rule: 'CN 直连规则',
+        chain: 'direct',
+        upload: 24_800,
+        download: 8_420_000,
+        start: new Date().toISOString(),
+      },
+    ]
+  },
+
+  async getLogs(): Promise<LogEntry[]> {
+    const app = getWailsApp()
+    if (app) {
+      const list = await app.GetLogs()
+      return Array.isArray(list) ? list : []
+    }
+    return [...mockLogs]
+  },
+
+  async connect(): Promise<void> {
+    const app = getWailsApp()
+    if (app) return app.Connect()
+    await new Promise((r) => setTimeout(r, 450))
+    mockConnected = true
+    mockStartedAt = Date.now()
+    const active = mockState.nodes.find((n) => n.id === mockState.selectedNodeId)
+    pushMockLog('info', 'core', `已连接至节点 ${active?.name ?? '默认节点'}，系统代理 127.0.0.1:${mockState.settings.mixedPort}`)
+    if (mockState.settings.autoHealthCheck) {
+      pushMockLog('info', 'guard', '防断网连通性自检通过（延迟正常，无路由回环）')
+    }
+  },
+
+  async disconnect(): Promise<void> {
+    const app = getWailsApp()
+    if (app) return app.Disconnect()
+    mockConnected = false
+    pushMockLog('info', 'guard', '已断开代理并恢复系统直连网络')
+  },
+
+  async importContent(name: string, content: string): Promise<number> {
+    const app = getWailsApp()
+    if (app) return app.ImportContent(name, content)
+    const lines = content
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+    if (lines.length === 0) throw new Error('请输入有效的订阅链接或分享链接')
+    const id = `imported-${Date.now()}`
+    const subId = `sub-${Date.now()}`
+    const groupName = name.trim() || `分组 ${mockState.subscriptions.length + 1}`
+    mockState.subscriptions.unshift({
+      id: subId,
+      name: groupName,
+      url: lines[0].startsWith('http') ? lines[0] : '',
+      updatedAt: new Date().toISOString(),
+      nodeCount: 1,
+    })
+    mockState.nodes.unshift({
+      id,
+      name: name.trim() || `导入节点 ${mockState.nodes.length + 1}`,
+      protocol: lines[0].startsWith('hy2://') || lines[0].startsWith('hysteria2://')
+        ? 'hysteria2'
+        : lines[0].startsWith('trojan://')
+          ? 'trojan'
+          : lines[0].startsWith('vmess://')
+            ? 'vmess'
+            : lines[0].startsWith('ss://')
+              ? 'shadowsocks'
+              : 'vless',
+      server: 'imported.node.example',
+      port: 443,
+      tls: true,
+      network: 'tcp',
+      subscriptionId: subId,
+      groupName,
+      latencyMs: 0,
+      speedBps: 0,
+    })
+    pushMockLog('info', 'sub', `已导入 1 个节点到分组「${groupName}」`)
+    return 1
+  },
+
+  async refreshSubscription(subId: string): Promise<number> {
+    const app = getWailsApp()
+    if (app) return app.RefreshSubscription(subId)
+    await new Promise((r) => setTimeout(r, 350))
+    const sub = mockState.subscriptions.find((s) => s.id === subId)
+    if (!sub) throw new Error('未找到该分组')
+    sub.updatedAt = new Date().toISOString()
+    return sub.nodeCount
+  },
+
+  async renameSubscription(subId: string, newName: string): Promise<void> {
+    const app = getWailsApp()
+    if (app) return app.RenameSubscription(subId, newName)
+    const sub = mockState.subscriptions.find((s) => s.id === subId)
+    if (sub) sub.name = newName
+    mockState.nodes.forEach((n) => {
+      if (n.subscriptionId === subId) n.groupName = newName
+    })
+  },
+
+  async deleteSubscription(subId: string): Promise<void> {
+    const app = getWailsApp()
+    if (app) return app.DeleteSubscription(subId)
+    mockState.subscriptions = mockState.subscriptions.filter((s) => s.id !== subId)
+    mockState.nodes = mockState.nodes.filter((n) => n.subscriptionId !== subId)
+    if (!mockState.nodes.some((n) => n.id === mockState.selectedNodeId)) {
+      mockState.selectedNodeId = mockState.nodes[0]?.id ?? ''
+    }
+  },
+
+  async selectNode(nodeId: string): Promise<void> {
+    const app = getWailsApp()
+    if (app) return app.SelectNode(nodeId)
+    mockState.selectedNodeId = nodeId
+    const target = mockState.nodes.find((n) => n.id === nodeId)
+    pushMockLog('info', 'app', `已切换节点为：${target?.name ?? nodeId}`)
+  },
+
+  async deleteNode(nodeId: string): Promise<void> {
+    const app = getWailsApp()
+    if (app) return app.DeleteNode(nodeId)
+    mockState.nodes = mockState.nodes.filter((n) => n.id !== nodeId)
+    if (mockState.selectedNodeId === nodeId) {
+      mockState.selectedNodeId = mockState.nodes[0]?.id ?? ''
+    }
+  },
+
+  async testLatencyGroup(subId: string): Promise<NodeItem[]> {
+    const app = getWailsApp()
+    if (app) {
+      const list = await app.TestLatencyGroup(subId)
+      return Array.isArray(list) ? list : []
+    }
+    await new Promise((r) => setTimeout(r, 350))
+    mockState.nodes = mockState.nodes.map((n) =>
+      subId === 'all' || n.subscriptionId === subId
+        ? { ...n, latencyMs: Math.floor(28 + Math.random() * 140) }
+        : n,
+    )
+    return structuredClone(mockState.nodes)
+  },
+
+  async testSpeedGroup(subId: string): Promise<NodeItem[]> {
+    const app = getWailsApp()
+    if (app) {
+      const list = await app.TestSpeedGroup(subId)
+      return Array.isArray(list) ? list : []
+    }
+    await new Promise((r) => setTimeout(r, 600))
+    mockState.nodes = mockState.nodes.map((n) =>
+      subId === 'all' || n.subscriptionId === subId
+        ? {
+            ...n,
+            latencyMs: Math.floor(28 + Math.random() * 140),
+            speedBps: Math.floor(4_000_000 + Math.random() * 22_000_000),
+          }
+        : n,
+    )
+    return structuredClone(mockState.nodes)
+  },
+
+  async testAllNodes(): Promise<NodeItem[]> {
+    const app = getWailsApp()
+    if (app) {
+      const list = await app.TestAllNodes()
+      return Array.isArray(list) ? list : []
+    }
+    await new Promise((r) => setTimeout(r, 600))
+    mockState.nodes = mockState.nodes.map((n) => ({
+      ...n,
+      latencyMs: Math.floor(28 + Math.random() * 140),
+      speedBps: Math.floor(4_000_000 + Math.random() * 22_000_000),
+    }))
+    pushMockLog('info', 'speedtest', `已完成 ${mockState.nodes.length} 个节点的延迟与真实网速测试`)
+    return structuredClone(mockState.nodes)
+  },
+
+  async testNode(nodeId: string): Promise<NodeItem> {
+    const app = getWailsApp()
+    if (app) return app.TestNode(nodeId)
+    await new Promise((r) => setTimeout(r, 450))
+    const idx = mockState.nodes.findIndex((n) => n.id === nodeId)
+    if (idx < 0) throw new Error('节点不存在')
+    mockState.nodes[idx] = {
+      ...mockState.nodes[idx],
+      latencyMs: Math.floor(28 + Math.random() * 140),
+      speedBps: Math.floor(5_000_000 + Math.random() * 20_000_000),
+    }
+    return structuredClone(mockState.nodes[idx])
+  },
+
+  async setProxyTakeoverMode(mode: ProxyTakeoverMode): Promise<void> {
+    const app = getWailsApp()
+    if (app) return app.SetProxyTakeoverMode(mode)
+    mockState.settings.systemProxy = mode === 'system'
+    mockState.settings.tunEnabled = mode === 'tun'
+    pushMockLog('info', 'app', `接管模式已切换为：${mode === 'tun' ? 'TUN 全局接管' : mode === 'system' ? '系统代理' : '仅本地端口'}`)
+  },
+
+  async relaunchAsAdmin(): Promise<void> {
+    const app = getWailsApp()
+    if (app) return app.RelaunchAsAdmin()
+    pushMockLog('info', 'app', '预览模式无需管理员重启')
+  },
+
+  async selectFastestNode(): Promise<string> {
+    const app = getWailsApp()
+    if (app) return app.SelectFastestNode()
+    const tested = await this.testAllNodes()
+    const sorted = [...tested].filter((n) => n.latencyMs > 0).sort((a, b) => a.latencyMs - b.latencyMs)
+    if (!sorted[0]) throw new Error('暂无可连通节点')
+    mockState.selectedNodeId = sorted[0].id
+    pushMockLog('info', 'speedtest', `已自动优选最快节点：${sorted[0].name} (${sorted[0].latencyMs} ms)`)
+    return sorted[0].id
+  },
+
+  async setRoutingMode(mode: RoutingMode): Promise<void> {
+    const app = getWailsApp()
+    if (app) return app.SetRoutingMode(mode)
+    mockState.routing.mode = mode
+    pushMockLog('info', 'routing', `分流模式已切换为：${mode}`)
+  },
+
+  async updateRouting(cfg: RoutingConfig): Promise<void> {
+    const app = getWailsApp()
+    if (app) return app.UpdateRouting(cfg)
+    mockState.routing = structuredClone(cfg)
+    pushMockLog('info', 'routing', '可视化分流规则已更新并重新编译')
+  },
+
+  async updateSettings(settings: AppSettings): Promise<void> {
+    const app = getWailsApp()
+    if (app) return app.UpdateSettings(settings)
+    mockState.settings = structuredClone(settings)
+    pushMockLog('info', 'settings', '系统设置已保存')
+  },
+
+  async emergencyNetworkRecover(): Promise<EmergencyResult> {
+    const app = getWailsApp()
+    if (app) return app.EmergencyNetworkRecover()
+    mockConnected = false
+    const result: EmergencyResult = {
+      success: true,
+      actions: [
+        '已强制停止内核并释放虚拟网卡',
+        '已清除系统代理配置并恢复直连',
+        '已刷新系统 DNS 缓存',
+      ],
+      message: '网络状态已恢复正常（代理已清除、DNS 已刷新）',
+    }
+    pushMockLog('warn', 'guard', '已执行一键网络急救：' + result.message)
+    return result
+  },
+
+  async exportSingBoxPreview(): Promise<string> {
+    const app = getWailsApp()
+    if (app) return app.ExportSingBoxPreview()
+    const active = mockState.nodes.find((n) => n.id === mockState.selectedNodeId) ?? mockState.nodes[0]
+    return JSON.stringify(
+      {
+        log: { level: mockState.settings.logLevel, timestamp: true },
+        inbounds: [
+          { type: 'mixed', tag: 'mixed-in', listen: '127.0.0.1', listen_port: mockState.settings.mixedPort },
+          ...(mockState.settings.tunEnabled
+            ? [{ type: 'tun', tag: 'tun-in', stack: mockState.settings.tunStack, auto_route: true, strict_route: mockState.settings.tunStrictRoute }]
+            : []),
+        ],
+        outbounds: [
+          { tag: 'proxy', type: active?.protocol ?? 'vless', server: active?.server, server_port: active?.port },
+          { tag: 'direct', type: 'direct' },
+        ],
+        route: {
+          auto_detect_interface: true,
+          mode_preset: mockState.routing.mode,
+          custom_rules_count: mockState.routing.customRules.filter((r) => r.enabled).length,
+          final: mockState.routing.mode === 'direct' ? 'direct' : 'proxy',
+        },
+      },
+      null,
+      2,
+    )
+  },
+}

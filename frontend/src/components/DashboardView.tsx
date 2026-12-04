@@ -1,0 +1,366 @@
+import {
+  Activity,
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  CheckCircle2,
+  Globe,
+  LifeBuoy,
+  Power,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Wifi,
+  Zap,
+} from 'lucide-react'
+import type { AppState, ProxyTakeoverMode, RoutingMode, RuntimeStatus } from '../types'
+import { formatBytes, formatDuration, formatSpeed } from '../lib/format'
+import { TrafficSparkline } from './TrafficSparkline'
+
+interface Props {
+  state: AppState
+  status: RuntimeStatus
+  downHistory: number[]
+  upHistory: number[]
+  busy: boolean
+  onToggleConnect: () => void
+  onChangeMode: (mode: RoutingMode) => void
+  onChangeTakeoverMode: (mode: ProxyTakeoverMode) => void
+  onRelaunchAsAdmin: () => void
+  onSelectFastest: () => void
+  onEmergencyRecover: () => void
+  onGoNodes: () => void
+}
+
+const MODE_OPTIONS: { id: RoutingMode; label: string }[] = [
+  { id: 'rule', label: '智能分流' },
+  { id: 'global', label: '全局代理' },
+  { id: 'direct', label: '仅直连' },
+]
+
+export function DashboardView({
+  state,
+  status,
+  downHistory,
+  upHistory,
+  busy,
+  onToggleConnect,
+  onChangeMode,
+  onChangeTakeoverMode,
+  onRelaunchAsAdmin,
+  onSelectFastest,
+  onEmergencyRecover,
+  onGoNodes,
+}: Props) {
+  const activeNode = state.nodes.find((n) => n.id === state.selectedNodeId)
+  const takeoverMode: ProxyTakeoverMode = state.settings.tunEnabled
+    ? 'tun'
+    : state.settings.systemProxy
+      ? 'system'
+      : 'local'
+
+  return (
+    <div className="space-y-6">
+      {/* Top Routing Mode Switcher + Guard Status */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="inline-flex rounded-xl border border-slate-800 bg-slate-900/80 p-1">
+          {MODE_OPTIONS.map((m) => {
+            const active = state.routing.mode === m.id
+            return (
+              <button
+                key={m.id}
+                onClick={() => onChangeMode(m.id)}
+                className={`rounded-lg px-4 py-2 text-sm font-medium transition-all ${
+                  active
+                    ? 'bg-emerald-500 text-slate-950 shadow-sm shadow-emerald-500/30'
+                    : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                {m.label}
+              </button>
+            )
+          })}
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium ${
+              status.healthStatus === 'healthy'
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                : status.healthStatus === 'rolled_back'
+                  ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                  : 'border-slate-800 bg-slate-900 text-slate-400'
+            }`}
+          >
+            {status.healthStatus === 'rolled_back' ? (
+              <ShieldAlert className="h-3.5 w-3.5" />
+            ) : (
+              <ShieldCheck className="h-3.5 w-3.5" />
+            )}
+            {status.healthStatus === 'healthy'
+              ? '防断网护航：网络健康'
+              : status.healthStatus === 'rolled_back'
+                ? '防断网护航：已自动回滚保护'
+                : '防断网护航：就绪'}
+          </span>
+
+          <button
+            onClick={onEmergencyRecover}
+            title="强制清除系统代理并刷新 DNS，解决任何异常断网"
+            className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/20"
+          >
+            <LifeBuoy className="h-3.5 w-3.5" />
+            网络急救
+          </button>
+        </div>
+      </div>
+
+      {status.lastError && (
+        <div className="flex items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+          <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400" />
+          <span>{status.lastError}</span>
+        </div>
+      )}
+
+      {/* Hero One-Click Connect Card + Telemetry */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <div className="relative flex flex-col items-center justify-center overflow-hidden rounded-2xl border border-slate-800/90 bg-gradient-to-b from-slate-900/90 to-slate-950 p-8 lg:col-span-5">
+          <div
+            className={`pointer-events-none absolute -top-24 h-56 w-56 rounded-full blur-3xl transition-opacity duration-500 ${
+              status.connected ? 'bg-emerald-500/20 opacity-100' : 'bg-sky-500/10 opacity-40'
+            }`}
+          />
+
+          <button
+            disabled={busy || status.connecting}
+            onClick={onToggleConnect}
+            className={`group relative flex h-36 w-36 items-center justify-center rounded-full border-2 transition-all duration-300 active:scale-95 disabled:opacity-60 ${
+              status.connected
+                ? 'border-emerald-400/70 bg-emerald-500/15 text-emerald-300 shadow-[0_0_50px_-10px_rgba(16,185,129,0.55)] hover:bg-emerald-500/25'
+                : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-emerald-500/50 hover:text-emerald-300'
+            }`}
+          >
+            <Power
+              className={`h-14 w-14 transition-transform duration-300 ${
+                busy ? 'animate-pulse' : 'group-hover:scale-105'
+              }`}
+            />
+          </button>
+
+          <div className="mt-5 text-center">
+            <div className="text-lg font-semibold text-slate-100">
+              {busy || status.connecting
+                ? '正在建立安全连接...'
+                : status.connected
+                  ? '已开启智能保护'
+                  : '点击一键开启代理'}
+            </div>
+            <div className="mt-1 text-xs text-slate-400">
+              {status.connected
+                ? `已稳定运行 ${formatDuration(status.uptimeSeconds)} · ${
+                    takeoverMode === 'tun' ? 'TUN 全局接管中' : '系统代理接管中'
+                  }`
+                : '零配置开箱即用 · 自动规避断网风险'}
+            </div>
+          </div>
+
+          {/* Current Node Quick Pill */}
+          <div className="mt-6 flex w-full items-center justify-between rounded-xl border border-slate-800 bg-slate-900/80 px-3.5 py-2.5">
+            <button onClick={onGoNodes} className="flex min-w-0 items-center gap-2.5 text-left">
+              <Globe className="h-4 w-4 shrink-0 text-emerald-400" />
+              <div className="min-w-0">
+                <div className="truncate text-sm font-medium text-slate-100">
+                  {activeNode ? activeNode.name : '尚未导入节点'}
+                </div>
+                <div className="flex items-center gap-2 text-xs text-slate-400">
+                  {activeNode ? (
+                    <>
+                      <span>{activeNode.protocol.toUpperCase()}</span>
+                      <span>·</span>
+                      <span>
+                        {activeNode.latencyMs > 0 ? `${activeNode.latencyMs} ms` : '待测速'}
+                      </span>
+                      {activeNode.speedBps > 0 && (
+                        <>
+                          <span>·</span>
+                          <span className="text-sky-300">{formatSpeed(activeNode.speedBps)}</span>
+                        </>
+                      )}
+                    </>
+                  ) : (
+                    <span>点击前往导入订阅或分享链接</span>
+                  )}
+                </div>
+              </div>
+            </button>
+            <button
+              onClick={onSelectFastest}
+              title="同时测试延迟与真实网速并自动切换最快节点"
+              className="ml-2 inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-emerald-500/50 hover:text-emerald-300"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              自动优选
+            </button>
+          </div>
+        </div>
+
+        {/* Live Telemetry & Mutually Exclusive Proxy vs TUN Selector */}
+        <div className="flex flex-col justify-between gap-5 lg:col-span-7">
+          <div className="rounded-2xl border border-slate-800/90 bg-slate-900/60 p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-medium text-slate-200">
+                <Activity className="h-4 w-4 text-emerald-400" />
+                实时网络流量
+              </div>
+              <div className="flex items-center gap-4 text-xs">
+                <span className="flex items-center gap-1.5 text-emerald-400">
+                  <ArrowDownToLine className="h-3.5 w-3.5" />
+                  {formatSpeed(status.downloadSpeed)}
+                </span>
+                <span className="flex items-center gap-1.5 text-sky-400">
+                  <ArrowUpFromLine className="h-3.5 w-3.5" />
+                  {formatSpeed(status.uploadSpeed)}
+                </span>
+              </div>
+            </div>
+
+            <TrafficSparkline downHistory={downHistory} upHistory={upHistory} />
+
+            <div className="mt-3 grid grid-cols-2 gap-3 border-t border-slate-800/80 pt-3 text-xs">
+              <div className="flex items-center justify-between rounded-lg bg-slate-950/60 px-3 py-2">
+                <span className="text-slate-400">累计下载</span>
+                <span className="font-mono font-medium text-slate-200">
+                  {formatBytes(status.downloadTotal)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between rounded-lg bg-slate-950/60 px-3 py-2">
+                <span className="text-slate-400">累计上传</span>
+                <span className="font-mono font-medium text-slate-200">
+                  {formatBytes(status.uploadTotal)}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Mutually Exclusive Takeover Mode Selector */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-xs font-medium text-slate-300">代理接管方式（二选一）</span>
+              <span className="text-[11px] text-slate-500">
+                日常上网选系统代理；终端/游戏全局加速选 TUN
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {/* System Proxy Option */}
+              <button
+                onClick={() => onChangeTakeoverMode('system')}
+                className={`relative flex flex-col justify-between rounded-2xl border p-4 text-left transition ${
+                  takeoverMode === 'system'
+                    ? 'border-emerald-500/60 bg-emerald-500/10 shadow-sm shadow-emerald-500/10'
+                    : 'border-slate-800 bg-slate-900/60 hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-3">
+                    <div
+                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                        takeoverMode === 'system'
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      <Wifi className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-100">
+                        系统代理
+                        <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                          日常推荐
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-xs text-slate-400">
+                        接管浏览器与常规软件，免管理员权限
+                      </div>
+                    </div>
+                  </div>
+                  {takeoverMode === 'system' && (
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                  )}
+                </div>
+                <div className="mt-3 text-[11px] font-mono text-slate-500">
+                  HTTP/SOCKS5 · 127.0.0.1:{state.settings.mixedPort}
+                </div>
+              </button>
+
+              {/* TUN Global Mode Option */}
+              <div
+                onClick={() => {
+                  if (status.isAdmin) {
+                    onChangeTakeoverMode('tun')
+                  }
+                }}
+                className={`relative flex flex-col justify-between rounded-2xl border p-4 text-left transition ${
+                  takeoverMode === 'tun'
+                    ? 'border-sky-500/60 bg-sky-500/10 shadow-sm shadow-sky-500/10'
+                    : status.isAdmin
+                      ? 'cursor-pointer border-slate-800 bg-slate-900/60 hover:border-slate-700'
+                      : 'border-slate-800/80 bg-slate-900/40'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-3">
+                    <div
+                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                        takeoverMode === 'tun'
+                          ? 'bg-sky-500/20 text-sky-300'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      <Zap className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-100">
+                        TUN 全局接管
+                        <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                          全部应用
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-xs text-slate-400">
+                        接管命令行、游戏与所有应用，防断网护航
+                      </div>
+                    </div>
+                  </div>
+                  {takeoverMode === 'tun' && (
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-sky-400" />
+                  )}
+                </div>
+
+                <div className="mt-3 flex items-center justify-between gap-2">
+                  {status.isAdmin ? (
+                    <span className="text-[11px] font-mono text-sky-300/80">
+                      管理员权限已就绪 · {state.settings.tunStack} 栈
+                    </span>
+                  ) : (
+                    <>
+                      <span className="text-[11px] text-amber-300/90">需管理员权限启用</span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onRelaunchAsAdmin()
+                        }}
+                        className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-200 transition hover:bg-sky-500/25"
+                      >
+                        以管理员重启
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

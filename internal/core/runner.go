@@ -1,0 +1,437 @@
+package core
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"elevenbox/internal/model"
+)
+
+var ansiRegexp = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+
+// Runner manages the lifecycle of the sing-box core process and reads telemetry via Clash API.
+type Runner struct {
+	mu           sync.RWMutex
+	cmd          *exec.Cmd
+	exitDone     chan struct{}
+	running      bool
+	tunSession   bool
+	startedAt    time.Time
+	baseDir      string
+	clashAPIPort int
+	logs         []model.LogEntry
+	onUnexpected func(err error)
+
+	lastUpTotal   int64
+	lastDownTotal int64
+	lastSampleAt  time.Time
+	upSpeed       int64
+	downSpeed     int64
+}
+
+// NewRunner creates a sing-box core manager.
+func NewRunner(baseDir string) *Runner {
+	return &Runner{
+		baseDir: baseDir,
+		logs:    make([]model.LogEntry, 0, 200),
+	}
+}
+
+// SetUnexpectedExitHandler registers a callback invoked if sing-box crashes while expected to run.
+func (r *Runner) SetUnexpectedExitHandler(fn func(err error)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.onUnexpected = fn
+}
+
+// ResolveCorePath searches for sing-box executable in custom path, local folder, bundled embedded core, and PATH.
+func (r *Runner) ResolveCorePath(customPath string) (string, bool) {
+	binName := "sing-box"
+	if runtime.GOOS == "windows" {
+		binName = "sing-box.exe"
+	}
+
+	// 1. Respect explicit custom core path if provided and valid
+	if strings.TrimSpace(customPath) != "" {
+		if st, err := os.Stat(customPath); err == nil && !st.IsDir() {
+			if abs, err := filepath.Abs(customPath); err == nil {
+				return abs, true
+			}
+			return customPath, true
+		}
+	}
+
+	// 2. Check alongside executable or local working folder
+	candidates := []string{}
+	if exePath, err := os.Executable(); err == nil {
+		exeDir := filepath.Dir(exePath)
+		candidates = append(candidates,
+			filepath.Join(exeDir, "core", binName),
+			filepath.Join(exeDir, binName),
+		)
+	}
+	candidates = append(candidates,
+		filepath.Join("core", binName),
+		filepath.Join(r.baseDir, "core", binName),
+	)
+
+	for _, c := range candidates {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+			if abs, err := filepath.Abs(c); err == nil {
+				return abs, true
+			}
+			return c, true
+		}
+	}
+
+	// 3. Auto-extract bundled sing-box binary embedded inside ElevenBox.exe
+	if embeddedPath, ok := ensureEmbeddedCore(r.baseDir); ok {
+		return embeddedPath, true
+	}
+
+	// 4. Fallback to system PATH
+	if p, err := exec.LookPath(binName); err == nil {
+		return p, true
+	}
+
+	return filepath.Join("core", binName), false
+}
+
+// Start writes the compiled sing-box config and launches the core process.
+// It waits cleanly for any previous core instance to exit and verifies the new instance stays alive.
+func (r *Runner) Start(customCorePath string, configJSON []byte, clashAPIPort int, isTun bool) error {
+	// Ensure any previous sing-box process has fully exited and released ports & Wintun adapter
+	_ = r.Stop()
+
+	r.mu.Lock()
+	corePath, ok := r.ResolveCorePath(customCorePath)
+	if !ok {
+		r.mu.Unlock()
+		return fmt.Errorf("未找到 sing-box 内核文件，请下载并放置到 %s", corePath)
+	}
+
+	cfgPath := filepath.Join(r.baseDir, "runtime-sing-box.json")
+	if err := os.WriteFile(cfgPath, configJSON, 0o600); err != nil {
+		r.mu.Unlock()
+		return fmt.Errorf("写入运行时配置失败: %w", err)
+	}
+
+	cmd := exec.Command(corePath, "run", "-c", cfgPath)
+	configureCommandWindow(cmd)
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		r.mu.Unlock()
+		return err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		r.mu.Unlock()
+		return err
+	}
+
+	if err := cmd.Start(); err != nil {
+		r.mu.Unlock()
+		return fmt.Errorf("启动 sing-box 内核失败: %w", err)
+	}
+
+	exitDone := make(chan struct{})
+	r.cmd = cmd
+	r.exitDone = exitDone
+	r.running = true
+	r.tunSession = isTun
+	r.startedAt = time.Now()
+	r.clashAPIPort = clashAPIPort
+	r.lastUpTotal = 0
+	r.lastDownTotal = 0
+	r.upSpeed = 0
+	r.downSpeed = 0
+	r.lastSampleAt = time.Now()
+	r.appendLogLocked("info", "core", fmt.Sprintf("sing-box 已启动 (PID: %d, TUN: %v)", cmd.Process.Pid, isTun))
+	r.mu.Unlock()
+
+	go r.streamOutput("core", stdout)
+	go r.streamOutput("core", stderr)
+
+	earlyExit := make(chan error, 1)
+
+	// Watch process exit
+	go func(c *exec.Cmd, done chan struct{}) {
+		waitErr := c.Wait()
+		close(done)
+
+		r.mu.Lock()
+		wasRunning := r.running && r.cmd == c
+		if wasRunning {
+			r.running = false
+			r.cmd = nil
+			r.upSpeed = 0
+			r.downSpeed = 0
+			r.appendLogLocked("error", "guard", fmt.Sprintf("sing-box 意外退出: %v", waitErr))
+		}
+		handler := r.onUnexpected
+		r.mu.Unlock()
+
+		select {
+		case earlyExit <- waitErr:
+		default:
+		}
+
+		if wasRunning && handler != nil {
+			if waitErr == nil {
+				waitErr = errors.New("sing-box 进程提前结束")
+			}
+			handler(waitErr)
+		}
+	}(cmd, exitDone)
+
+	// Observe brief startup window so immediate FATAL errors (port/TUN/config) are returned with real reason
+	observeWait := 650 * time.Millisecond
+	if isTun {
+		observeWait = 1200 * time.Millisecond
+	}
+	select {
+	case exitErr := <-earlyExit:
+		time.Sleep(80 * time.Millisecond) // let stderr pipe flush last FATAL line
+		detail := r.LastErrorLine()
+		if detail != "" {
+			return fmt.Errorf("sing-box 启动失败：%s", detail)
+		}
+		return fmt.Errorf("sing-box 启动后立即退出: %v", exitErr)
+	case <-time.After(observeWait):
+		return nil
+	}
+}
+
+// Stop terminates the running sing-box process and waits until it has completely exited.
+func (r *Runner) Stop() error {
+	r.mu.Lock()
+	if !r.running || r.cmd == nil {
+		r.running = false
+		r.cmd = nil
+		r.upSpeed = 0
+		r.downSpeed = 0
+		r.mu.Unlock()
+		return nil
+	}
+	cmd := r.cmd
+	done := r.exitDone
+	wasTun := r.tunSession
+	r.running = false
+	r.tunSession = false
+	r.cmd = nil
+	r.exitDone = nil
+	r.upSpeed = 0
+	r.downSpeed = 0
+	r.appendLogLocked("info", "core", "正在停止 sing-box 内核")
+	r.mu.Unlock()
+
+	if cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+		}
+	}
+	// Give Windows Wintun driver a short grace window to destroy the virtual interface cleanly
+	if wasTun {
+		time.Sleep(450 * time.Millisecond)
+	} else {
+		time.Sleep(120 * time.Millisecond)
+	}
+	return nil
+}
+
+// LastErrorLine returns the most recent error/fatal line emitted by sing-box.
+func (r *Runner) LastErrorLine() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for i := len(r.logs) - 1; i >= 0; i-- {
+		if r.logs[i].Source == "core" && (r.logs[i].Level == "error" || strings.Contains(strings.ToLower(r.logs[i].Message), "fatal")) {
+			return r.logs[i].Message
+		}
+	}
+	return ""
+}
+
+// IsRunning returns whether sing-box is currently active.
+func (r *Runner) IsRunning() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.running
+}
+
+// UptimeSeconds returns elapsed seconds since the current core session started.
+func (r *Runner) UptimeSeconds() int64 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if !r.running {
+		return 0
+	}
+	return int64(time.Since(r.startedAt).Seconds())
+}
+
+// AddLog records a structured application log entry.
+func (r *Runner) AddLog(level, source, msg string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.appendLogLocked(level, source, msg)
+}
+
+func (r *Runner) appendLogLocked(level, source, msg string) {
+	cleaned := strings.TrimSpace(ansiRegexp.ReplaceAllString(msg, ""))
+	entry := model.LogEntry{
+		Time:    time.Now().Format("15:04:05"),
+		Level:   level,
+		Source:  source,
+		Message: cleaned,
+	}
+	if entry.Message == "" {
+		return
+	}
+	r.logs = append(r.logs, entry)
+	if len(r.logs) > 300 {
+		r.logs = r.logs[len(r.logs)-300:]
+	}
+}
+
+// GetLogs returns recent log lines.
+func (r *Runner) GetLogs() []model.LogEntry {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]model.LogEntry, len(r.logs))
+	copy(out, r.logs)
+	return out
+}
+
+func (r *Runner) streamOutput(source string, reader io.Reader) {
+	scanner := bufio.NewScanner(reader)
+	for scanner.Scan() {
+		line := scanner.Text()
+		level := "info"
+		lower := strings.ToLower(line)
+		if strings.Contains(lower, "error") || strings.Contains(lower, "fatal") {
+			level = "error"
+		} else if strings.Contains(lower, "warn") {
+			level = "warn"
+		}
+		r.AddLog(level, source, line)
+	}
+}
+
+type clashConnectionsResp struct {
+	DownloadTotal int64 `json:"downloadTotal"`
+	UploadTotal   int64 `json:"uploadTotal"`
+	Connections   []struct {
+		ID       string `json:"id"`
+		Metadata struct {
+			Network         string `json:"network"`
+			Host            string `json:"host"`
+			DestinationIP   string `json:"destinationIP"`
+			DestinationPort string `json:"destinationPort"`
+		} `json:"metadata"`
+		Upload   int64    `json:"upload"`
+		Download int64    `json:"download"`
+		Start    string   `json:"start"`
+		Chains   []string `json:"chains"`
+		Rule     string   `json:"rule"`
+	} `json:"connections"`
+}
+
+// PollTelemetry fetches live traffic and active connections from sing-box Clash API.
+func (r *Runner) PollTelemetry() (upSpeed, downSpeed, upTotal, downTotal int64, conns []model.ConnectionInfo) {
+	r.mu.RLock()
+	running := r.running
+	port := r.clashAPIPort
+	r.mu.RUnlock()
+
+	if !running || port <= 0 {
+		return 0, 0, 0, 0, []model.ConnectionInfo{}
+	}
+
+	client := &http.Client{Timeout: 800 * time.Millisecond}
+	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/connections", port))
+	if err != nil {
+		return r.cachedTraffic(), r.cachedDownSpeed(), r.lastUpTotal, r.lastDownTotal, []model.ConnectionInfo{}
+	}
+	defer resp.Body.Close()
+
+	var payload clashConnectionsResp
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return 0, 0, 0, 0, []model.ConnectionInfo{}
+	}
+
+	now := time.Now()
+	r.mu.Lock()
+	elapsed := now.Sub(r.lastSampleAt).Seconds()
+	if elapsed >= 0.2 {
+		if payload.UploadTotal >= r.lastUpTotal {
+			r.upSpeed = int64(float64(payload.UploadTotal-r.lastUpTotal) / elapsed)
+		}
+		if payload.DownloadTotal >= r.lastDownTotal {
+			r.downSpeed = int64(float64(payload.DownloadTotal-r.lastDownTotal) / elapsed)
+		}
+		r.lastUpTotal = payload.UploadTotal
+		r.lastDownTotal = payload.DownloadTotal
+		r.lastSampleAt = now
+	}
+	upSpeed = r.upSpeed
+	downSpeed = r.downSpeed
+	upTotal = payload.UploadTotal
+	downTotal = payload.DownloadTotal
+	r.mu.Unlock()
+
+	conns = make([]model.ConnectionInfo, 0, len(payload.Connections))
+	for _, c := range payload.Connections {
+		host := c.Metadata.Host
+		if host == "" {
+			host = c.Metadata.DestinationIP
+		}
+		dest := c.Metadata.DestinationIP
+		if c.Metadata.DestinationPort != "" {
+			dest = dest + ":" + c.Metadata.DestinationPort
+		}
+		chain := "direct"
+		if len(c.Chains) > 0 {
+			chain = strings.Join(c.Chains, " → ")
+		}
+		conns = append(conns, model.ConnectionInfo{
+			ID:          c.ID,
+			Host:        host,
+			Destination: dest,
+			Network:     strings.ToUpper(c.Metadata.Network),
+			Rule:        c.Rule,
+			Chain:       chain,
+			Upload:      c.Upload,
+			Download:    c.Download,
+			Start:       c.Start,
+		})
+	}
+	return upSpeed, downSpeed, upTotal, downTotal, conns
+}
+
+func (r *Runner) cachedTraffic() int64 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.upSpeed
+}
+
+func (r *Runner) cachedDownSpeed() int64 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.downSpeed
+}

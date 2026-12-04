@@ -1,0 +1,421 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Activity, Gauge, Globe, Settings, Split } from 'lucide-react'
+import type {
+  AppSettings,
+  AppState,
+  ConnectionInfo,
+  LogEntry,
+  ProxyTakeoverMode,
+  RoutingConfig,
+  RoutingMode,
+  RuntimeStatus,
+} from './types'
+import { bridge, isWailsRuntime } from './lib/bridge'
+import { DashboardView } from './components/DashboardView'
+import { NodesView } from './components/NodesView'
+import { RoutingView } from './components/RoutingView'
+import { MonitorView } from './components/MonitorView'
+import { SettingsView } from './components/SettingsView'
+
+type NavTab = 'dashboard' | 'nodes' | 'routing' | 'monitor' | 'settings'
+
+const NAV_ITEMS: { id: NavTab; label: string; icon: typeof Gauge }[] = [
+  { id: 'dashboard', label: '一键总览', icon: Gauge },
+  { id: 'nodes', label: '节点与订阅', icon: Globe },
+  { id: 'routing', label: '可视化分流', icon: Split },
+  { id: 'monitor', label: '实时诊断', icon: Activity },
+  { id: 'settings', label: '安全与设置', icon: Settings },
+]
+
+const EMPTY_STATUS: RuntimeStatus = {
+  connected: false,
+  connecting: false,
+  coreInstalled: false,
+  corePath: '',
+  activeNodeId: '',
+  activeNodeName: '',
+  routingMode: 'rule',
+  systemProxyOn: false,
+  tunActive: false,
+  isAdmin: false,
+  healthStatus: 'idle',
+  uptimeSeconds: 0,
+  uploadSpeed: 0,
+  downloadSpeed: 0,
+  uploadTotal: 0,
+  downloadTotal: 0,
+}
+
+export default function App() {
+  const [tab, setTab] = useState<NavTab>('dashboard')
+  const [state, setState] = useState<AppState | null>(null)
+  const [status, setStatus] = useState<RuntimeStatus>(EMPTY_STATUS)
+  const [connections, setConnections] = useState<ConnectionInfo[]>([])
+  const [logs, setLogs] = useState<LogEntry[]>([])
+  const [downHistory, setDownHistory] = useState<number[]>(() => Array(24).fill(0))
+  const [upHistory, setUpHistory] = useState<number[]>(() => Array(24).fill(0))
+  const [busy, setBusy] = useState(false)
+  const [testingMode, setTestingMode] = useState<'idle' | 'latency' | 'speed'>('idle')
+  const [testingNodeId, setTestingNodeId] = useState<string | null>(null)
+  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
+
+  const notify = useCallback((type: 'ok' | 'err', text: string) => {
+    setToast({ type, text })
+    setTimeout(() => {
+      setToast((prev) => (prev?.text === text ? null : prev))
+    }, 3800)
+  }, [])
+
+  const refreshState = useCallback(async () => {
+    const s = await bridge.getState()
+    setState(s)
+  }, [])
+
+  const pollTelemetry = useCallback(async () => {
+    const st = await bridge.getRuntimeStatus()
+    setStatus(st)
+    setDownHistory((prev) => [...prev.slice(1), st.downloadSpeed])
+    setUpHistory((prev) => [...prev.slice(1), st.uploadSpeed])
+    if (tab === 'monitor') {
+      const [c, l] = await Promise.all([bridge.getConnections(), bridge.getLogs()])
+      setConnections(c)
+      setLogs(l)
+    }
+  }, [tab])
+
+  useEffect(() => {
+    void refreshState()
+    void pollTelemetry()
+  }, [refreshState, pollTelemetry])
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      void pollTelemetry()
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [pollTelemetry])
+
+  const handleToggleConnect = async () => {
+    setBusy(true)
+    try {
+      if (status.connected) {
+        await bridge.disconnect()
+        notify('ok', '已断开代理并恢复直连网络')
+      } else {
+        await bridge.connect()
+        notify('ok', '已开启代理，防断网自检通过')
+      }
+      await Promise.all([refreshState(), pollTelemetry()])
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleChangeMode = async (mode: RoutingMode) => {
+    try {
+      await bridge.setRoutingMode(mode)
+      await refreshState()
+      notify(
+        'ok',
+        `已切换为${mode === 'rule' ? '智能分流' : mode === 'global' ? '全局代理' : '仅直连'}模式`,
+      )
+    } catch (err) {
+      notify('err', String(err))
+    }
+  }
+
+  const handleChangeTakeoverMode = async (mode: ProxyTakeoverMode) => {
+    try {
+      await bridge.setProxyTakeoverMode(mode)
+      await Promise.all([refreshState(), pollTelemetry()])
+      notify('ok', mode === 'tun' ? '已切换为 TUN 全局接管模式' : '已切换为系统代理模式')
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const handleRelaunchAsAdmin = async () => {
+    try {
+      await bridge.relaunchAsAdmin()
+      notify('ok', '正在以管理员权限重启 ElevenBox...')
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const handleUpdateSettings = async (next: AppSettings) => {
+    try {
+      await bridge.updateSettings(next)
+      await refreshState()
+      notify('ok', '设置已更新')
+    } catch (err) {
+      notify('err', String(err))
+    }
+  }
+
+  const handleImport = async (name: string, content: string) => {
+    try {
+      const count = await bridge.importContent(name, content)
+      await refreshState()
+      notify('ok', `成功导入 ${count} 个节点`)
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const handleRefreshSub = async (subId: string) => {
+    try {
+      const count = await bridge.refreshSubscription(subId)
+      await refreshState()
+      notify('ok', `订阅已刷新，共更新 ${count} 个节点`)
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const handleRenameSub = async (subId: string, newName: string) => {
+    try {
+      await bridge.renameSubscription(subId, newName)
+      await refreshState()
+      notify('ok', `分组已重命名为「${newName}」`)
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const handleDeleteSub = async (subId: string) => {
+    try {
+      await bridge.deleteSubscription(subId)
+      await refreshState()
+      notify('ok', '已删除该分组及其节点')
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const handleSelectNode = async (id: string) => {
+    try {
+      await bridge.selectNode(id)
+      await refreshState()
+      notify('ok', '已切换当前节点')
+    } catch (err) {
+      notify('err', String(err))
+    }
+  }
+
+  const handleDeleteNode = async (id: string) => {
+    await bridge.deleteNode(id)
+    await refreshState()
+  }
+
+  const handleTestLatencyGroup = async (subId: string) => {
+    setTestingMode('latency')
+    try {
+      await bridge.testLatencyGroup(subId)
+      await refreshState()
+      notify('ok', subId === 'all' ? '全部节点极速延迟测速完成' : '当前分组延迟测速完成')
+    } catch (err) {
+      notify('err', String(err))
+    } finally {
+      setTestingMode('idle')
+    }
+  }
+
+  const handleTestSpeedGroup = async (subId: string) => {
+    setTestingMode('speed')
+    try {
+      await bridge.testSpeedGroup(subId)
+      await refreshState()
+      notify('ok', subId === 'all' ? '全部节点延迟与下载网速测试完成' : '当前分组延迟与网速测试完成')
+    } catch (err) {
+      notify('err', String(err))
+    } finally {
+      setTestingMode('idle')
+    }
+  }
+
+  const handleTestSingle = async (id: string) => {
+    setTestingNodeId(id)
+    try {
+      await bridge.testNode(id)
+      await refreshState()
+      notify('ok', '节点延迟与网速已更新')
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err))
+    } finally {
+      setTestingNodeId(null)
+    }
+  }
+
+  const handleSelectFastest = async () => {
+    setTestingMode('speed')
+    try {
+      await bridge.selectFastestNode()
+      await refreshState()
+      notify('ok', '已根据延迟与真实网速自动优选最快节点')
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err))
+    } finally {
+      setTestingMode('idle')
+    }
+  }
+
+  const handleUpdateRouting = async (cfg: RoutingConfig) => {
+    try {
+      await bridge.updateRouting(cfg)
+      await refreshState()
+      notify('ok', '分流规则已保存并生效')
+    } catch (err) {
+      notify('err', String(err))
+    }
+  }
+
+  const handleEmergencyRecover = async () => {
+    const res = await bridge.emergencyNetworkRecover()
+    await pollTelemetry()
+    notify(res.success ? 'ok' : 'err', res.message)
+  }
+
+  if (!state) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-slate-950 text-sm text-slate-400">
+        正在加载 ElevenBox...
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex h-screen bg-slate-950 text-slate-100">
+      {/* Sidebar */}
+      <aside className="flex w-56 shrink-0 flex-col border-r border-slate-800/80 bg-slate-950 px-3 py-5">
+        <div className="mb-6 flex items-center gap-3 px-2">
+          <img
+            src="/logo.png"
+            alt="ElevenBox"
+            className="h-10 w-10 rounded-xl shadow-lg shadow-emerald-500/20"
+          />
+          <div>
+            <div className="text-base font-bold tracking-tight text-slate-100">ElevenBox</div>
+            <div className="text-[11px] text-slate-400">
+              {isWailsRuntime()
+                ? status.isAdmin
+                  ? '管理员模式 · sing-box'
+                  : 'sing-box 原生版'
+                : '前端交互预览版'}
+            </div>
+          </div>
+        </div>
+
+        <nav className="flex-1 space-y-1">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon
+            const active = tab === item.id
+            return (
+              <button
+                key={item.id}
+                onClick={() => setTab(item.id)}
+                className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all ${
+                  active
+                    ? 'bg-slate-800/90 text-emerald-300 shadow-sm'
+                    : 'text-slate-400 hover:bg-slate-900 hover:text-slate-100'
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+                {item.label}
+              </button>
+            )
+          })}
+        </nav>
+
+        <div className="mt-auto rounded-xl border border-slate-800/80 bg-slate-900/50 p-3 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-slate-400">连接状态</span>
+            <span className="flex items-center gap-1.5 font-medium">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  status.connected ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]' : 'bg-slate-600'
+                }`}
+              />
+              {status.connected ? '已连接' : '未连接'}
+            </span>
+          </div>
+          <div className="mt-1.5 truncate text-[11px] text-slate-500">
+            {status.activeNodeName || '尚未选择节点'}
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <main className="relative flex-1 overflow-y-auto px-7 py-6">
+        <div className="mx-auto max-w-5xl">
+          {tab === 'dashboard' && (
+            <DashboardView
+              state={state}
+              status={status}
+              downHistory={downHistory}
+              upHistory={upHistory}
+              busy={busy}
+              onToggleConnect={handleToggleConnect}
+              onChangeMode={handleChangeMode}
+              onChangeTakeoverMode={handleChangeTakeoverMode}
+              onRelaunchAsAdmin={handleRelaunchAsAdmin}
+              onSelectFastest={handleSelectFastest}
+              onEmergencyRecover={handleEmergencyRecover}
+              onGoNodes={() => setTab('nodes')}
+            />
+          )}
+          {tab === 'nodes' && (
+            <NodesView
+              nodes={state.nodes}
+              subscriptions={state.subscriptions}
+              selectedNodeId={state.selectedNodeId}
+              testingMode={testingMode}
+              testingNodeId={testingNodeId}
+              onImport={handleImport}
+              onRefreshSub={handleRefreshSub}
+              onRenameSub={handleRenameSub}
+              onDeleteSub={handleDeleteSub}
+              onSelect={handleSelectNode}
+              onDelete={handleDeleteNode}
+              onTestLatencyGroup={handleTestLatencyGroup}
+              onTestSpeedGroup={handleTestSpeedGroup}
+              onTestSingle={handleTestSingle}
+              onSelectFastest={handleSelectFastest}
+            />
+          )}
+          {tab === 'routing' && (
+            <RoutingView
+              routing={state.routing}
+              onUpdateRouting={handleUpdateRouting}
+              onPreviewConfig={() => bridge.exportSingBoxPreview()}
+            />
+          )}
+          {tab === 'monitor' && <MonitorView connections={connections} logs={logs} />}
+          {tab === 'settings' && (
+            <SettingsView
+              settings={state.settings}
+              status={status}
+              onUpdateSettings={handleUpdateSettings}
+              onEmergencyRecover={handleEmergencyRecover}
+            />
+          )}
+        </div>
+
+        {/* Floating Toast */}
+        {toast && (
+          <div
+            className={`fixed bottom-5 right-5 z-50 rounded-xl border px-4 py-2.5 text-sm font-medium shadow-xl backdrop-blur-md ${
+              toast.type === 'ok'
+                ? 'border-emerald-500/40 bg-slate-900/95 text-emerald-300'
+                : 'border-rose-500/40 bg-slate-900/95 text-rose-300'
+            }`}
+          >
+            {toast.text}
+          </div>
+        )}
+      </main>
+    </div>
+  )
+}

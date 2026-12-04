@@ -1,0 +1,25 @@
+# Build outputs
+/build/bin/
+/bin/
+/dist/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Runtime & user data
+/data/
+/logs/
+/core/sing-box*
+*.log
+
+# Frontend
+/frontend/node_modules/
+/frontend/dist/
+/frontend/wailsjs/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

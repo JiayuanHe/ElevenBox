@@ -1,0 +1,927 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"elevenbox/internal/config"
+	"elevenbox/internal/core"
+	"elevenbox/internal/model"
+	"elevenbox/internal/network"
+	"elevenbox/internal/speedtest"
+	"elevenbox/internal/storage"
+	"elevenbox/internal/subscription"
+	"elevenbox/internal/tray"
+
+	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+// App exposes ElevenBox backend capabilities to the Wails frontend.
+type App struct {
+	ctx     context.Context
+	store   *storage.Store
+	runner  *core.Runner
+	guard   *network.Guard
+	trayMgr *tray.Manager
+
+	mu            sync.RWMutex
+	connecting    bool
+	systemProxyOn bool
+	tunActive     bool
+	quitting      bool
+	healthStatus  string
+	lastError     string
+}
+
+func NewApp() *App {
+	store, err := storage.NewStore()
+	if err != nil {
+		panic(fmt.Sprintf("初始化配置存储失败: %v", err))
+	}
+
+	runner := core.NewRunner(store.BaseDir())
+	guard := network.NewGuard()
+
+	app := &App{
+		store:        store,
+		runner:       runner,
+		guard:        guard,
+		healthStatus: "idle",
+	}
+
+	// Anti-disconnect protection: if sing-box crashes unexpectedly, immediately restore OS network!
+	runner.SetUnexpectedExitHandler(func(err error) {
+		time.Sleep(80 * time.Millisecond)
+		detail := runner.LastErrorLine()
+		reason := fmt.Sprintf("%v", err)
+		if detail != "" {
+			reason = detail
+		}
+		app.mu.Lock()
+		wasSysProxy := app.systemProxyOn
+		app.systemProxyOn = false
+		app.tunActive = false
+		app.healthStatus = "rolled_back"
+		app.lastError = fmt.Sprintf("内核意外退出，已自动恢复系统网络：%s", reason)
+		app.mu.Unlock()
+
+		if wasSysProxy {
+			_ = guard.DisableSystemProxy()
+		}
+		runner.AddLog("warn", "guard", "检测到内核异常退出，已触发防断网自动回滚")
+	})
+
+	app.trayMgr = tray.New(tray.Callbacks{
+		IsConnected: func() bool {
+			return app.runner.IsRunning()
+		},
+		OnShow: func() {
+			app.ShowMainWindow()
+		},
+		OnToggleProxy: func() {
+			if app.runner.IsRunning() {
+				_ = app.Disconnect()
+			} else {
+				_ = app.Connect()
+			}
+		},
+		OnEmergency: func() {
+			_ = app.EmergencyNetworkRecover()
+		},
+		OnQuit: func() {
+			app.QuitApp()
+		},
+	})
+
+	return app
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+	a.runner.AddLog("info", "app", "ElevenBox 已启动，防断网护航与托盘驻留就绪")
+
+	// Start native Windows system tray icon
+	if a.trayMgr != nil {
+		a.trayMgr.Start()
+	}
+
+	st := a.store.GetState()
+	// Sync Windows startup registry entry with saved setting (default enabled)
+	if err := network.SetAutoStart(st.Settings.AutoStart); err != nil {
+		a.runner.AddLog("warn", "app", fmt.Sprintf("同步开机自启设置失败: %v", err))
+	}
+
+	go func() {
+		if p, ok := a.runner.ResolveCorePath(st.Settings.CorePath); ok {
+			a.runner.AddLog("info", "core", fmt.Sprintf("sing-box 内核已就绪: %s", p))
+		}
+		// Auto-connect on launch if enabled and nodes exist
+		if st.Settings.AutoConnectOnStart && len(st.Nodes) > 0 {
+			if st.Settings.TunEnabled && !network.IsAdmin() {
+				a.runner.AddLog("warn", "app", "开机自启跳过 TUN 自动连接（需管理员权限），可在主界面手动切换")
+				return
+			}
+			time.Sleep(600 * time.Millisecond)
+			if err := a.Connect(); err != nil {
+				a.runner.AddLog("warn", "app", fmt.Sprintf("启动自动连接未成功: %v", err))
+			}
+		}
+	}()
+}
+
+// beforeClose intercepts the window close button (X): hides to system tray unless quitting explicitly.
+func (a *App) beforeClose(ctx context.Context) (prevent bool) {
+	a.mu.RLock()
+	quitting := a.quitting
+	a.mu.RUnlock()
+	if quitting {
+		return false
+	}
+
+	if a.store.GetState().Settings.MinimizeToTray {
+		wailsRuntime.WindowHide(ctx)
+		return true
+	}
+	return false
+}
+
+// ShowMainWindow restores and focuses the main window from the system tray.
+func (a *App) ShowMainWindow() {
+	if a.ctx == nil {
+		return
+	}
+	wailsRuntime.WindowUnminimise(a.ctx)
+	wailsRuntime.WindowShow(a.ctx)
+}
+
+// QuitApp truly terminates ElevenBox (invoked from system tray context menu).
+func (a *App) QuitApp() {
+	a.mu.Lock()
+	a.quitting = true
+	a.mu.Unlock()
+
+	if a.trayMgr != nil {
+		a.trayMgr.Stop()
+	}
+	_ = a.Disconnect()
+	if a.ctx != nil {
+		wailsRuntime.Quit(a.ctx)
+	}
+}
+
+func (a *App) shutdown(_ context.Context) {
+	if a.trayMgr != nil {
+		a.trayMgr.Stop()
+	}
+	_ = a.Disconnect()
+}
+
+// GetState returns the persisted nodes, subscriptions, routing rules, and settings.
+func (a *App) GetState() model.AppState {
+	return a.store.GetState()
+}
+
+// GetRuntimeStatus returns real-time status, traffic speeds, and health state.
+func (a *App) GetRuntimeStatus() model.RuntimeStatus {
+	state := a.store.GetState()
+	corePath, installed := a.runner.ResolveCorePath(state.Settings.CorePath)
+	upSpeed, downSpeed, upTotal, downTotal, _ := a.runner.PollTelemetry()
+
+	activeName := ""
+	for _, n := range state.Nodes {
+		if n.ID == state.SelectedNodeID {
+			activeName = n.Name
+			break
+		}
+	}
+
+	a.mu.RLock()
+	connecting := a.connecting
+	sysProxy := a.systemProxyOn
+	tunActive := a.tunActive
+	health := a.healthStatus
+	lastErr := a.lastError
+	a.mu.RUnlock()
+
+	return model.RuntimeStatus{
+		Connected:      a.runner.IsRunning(),
+		Connecting:     connecting,
+		CoreInstalled:  installed,
+		CorePath:       corePath,
+		ActiveNodeID:   state.SelectedNodeID,
+		ActiveNodeName: activeName,
+		RoutingMode:    string(state.Routing.Mode),
+		SystemProxyOn:  sysProxy,
+		TunActive:      tunActive,
+		IsAdmin:        network.IsAdmin(),
+		HealthStatus:   health,
+		LastError:      lastErr,
+		UptimeSeconds:  a.runner.UptimeSeconds(),
+		UploadSpeed:    upSpeed,
+		DownloadSpeed:  downSpeed,
+		UploadTotal:    upTotal,
+		DownloadTotal:  downTotal,
+	}
+}
+
+// GetConnections returns active proxy connections from Clash API.
+func (a *App) GetConnections() []model.ConnectionInfo {
+	_, _, _, _, conns := a.runner.PollTelemetry()
+	return conns
+}
+
+// GetLogs returns recent structured logs.
+func (a *App) GetLogs() []model.LogEntry {
+	return a.runner.GetLogs()
+}
+
+// Connect performs one-click connection with optional auto-best node selection and anti-disconnect self-check.
+func (a *App) Connect() error {
+	a.mu.Lock()
+	if a.connecting {
+		a.mu.Unlock()
+		return errors.New("正在连接中，请稍候")
+	}
+	a.connecting = true
+	a.lastError = ""
+	a.mu.Unlock()
+
+	defer func() {
+		a.mu.Lock()
+		a.connecting = false
+		a.mu.Unlock()
+	}()
+
+	state := a.store.GetState()
+	if len(state.Nodes) == 0 {
+		return errors.New("请先导入订阅链接或节点后再开启代理")
+	}
+
+	// Auto-select best node if none selected
+	selectedNode, found := findNodeByID(state.Nodes, state.SelectedNodeID)
+	if !found {
+		if state.Settings.AutoSelectBest {
+			corePath, installed := a.runner.ResolveCorePath(state.Settings.CorePath)
+			var tested []model.Node
+			if installed {
+				tested = speedtest.TestLatencyFast(corePath, filepath.Join(a.store.BaseDir(), "tmp"), state.Nodes)
+			} else {
+				tested = speedtest.TestAll(state.Nodes)
+			}
+			bestID := speedtest.PickBestNode(tested)
+			if bestID == "" {
+				bestID = tested[0].ID
+			}
+			_ = a.store.Update(func(s *model.AppState) {
+				s.Nodes = tested
+				s.SelectedNodeID = bestID
+			})
+			state = a.store.GetState()
+		} else {
+			_ = a.store.Update(func(s *model.AppState) {
+				s.SelectedNodeID = s.Nodes[0].ID
+			})
+			state = a.store.GetState()
+		}
+		selectedNode, _ = findNodeByID(state.Nodes, state.SelectedNodeID)
+	}
+
+	if state.Settings.TunEnabled && !network.IsAdmin() {
+		msg := "TUN 全局接管模式需要管理员权限，请点击「以管理员重启」或切换回「系统代理模式」"
+		a.setError(msg)
+		return errors.New(msg)
+	}
+
+	if state.Settings.TunEnabled {
+		corePath, _ := a.runner.ResolveCorePath(state.Settings.CorePath)
+		if conflict := network.DetectConflictingProxy(corePath); conflict != "" {
+			msg := fmt.Sprintf("检测到其他代理冲突：%s。请先关闭 v2rayN / Clash 等软件的 TUN 模式后再开启 ElevenBox TUN", conflict)
+			a.runner.AddLog("warn", "guard", msg)
+			a.setError(msg)
+			return errors.New(msg)
+		}
+	}
+
+	compiledJSON, err := config.CompileSingBox(state, selectedNode)
+	if err != nil {
+		a.setError(err.Error())
+		return err
+	}
+
+	a.runner.AddLog("info", "app", fmt.Sprintf("正在连接节点：%s (%s, TUN: %v)", selectedNode.Name, strings.ToUpper(selectedNode.Protocol), state.Settings.TunEnabled))
+	if err := a.runner.Start(state.Settings.CorePath, compiledJSON, state.Settings.ClashAPIPort, state.Settings.TunEnabled); err != nil {
+		a.setError(err.Error())
+		return err
+	}
+
+	sysProxyOn := false
+	if state.Settings.SystemProxy && !state.Settings.TunEnabled {
+		if err := a.guard.EnableSystemProxy(state.Settings.MixedPort); err != nil {
+			a.runner.AddLog("warn", "guard", fmt.Sprintf("启用系统代理失败: %v", err))
+		} else {
+			sysProxyOn = true
+			a.runner.AddLog("info", "guard", fmt.Sprintf("系统代理已指向 127.0.0.1:%d", state.Settings.MixedPort))
+		}
+	} else {
+		// Ensure stale system proxy is cleared when running in TUN or local-only mode.
+		_ = a.guard.DisableSystemProxy()
+	}
+
+	// Anti-disconnect health self-check (with retry for TUN route settle window)
+	healthStatus := "healthy"
+	if state.Settings.AutoHealthCheck {
+		a.runner.AddLog("info", "guard", "正在执行防断网连通性自检...")
+		var checkErr error
+		attempts := 1
+		if state.Settings.TunEnabled {
+			attempts = 2
+		}
+		for i := 0; i < attempts; i++ {
+			checkErr = a.guard.CheckConnectivity(state.Settings.MixedPort)
+			if checkErr == nil {
+				break
+			}
+			if i+1 < attempts {
+				time.Sleep(600 * time.Millisecond)
+			}
+		}
+		if checkErr != nil {
+			if state.Settings.AutoRollback {
+				a.runner.AddLog("error", "guard", fmt.Sprintf("连通性自检失败，自动回滚网络配置：%v", checkErr))
+				if sysProxyOn {
+					_ = a.guard.DisableSystemProxy()
+				}
+				_ = a.runner.Stop()
+				a.mu.Lock()
+				a.systemProxyOn = false
+				a.tunActive = false
+				a.healthStatus = "rolled_back"
+				a.lastError = "节点连通性自检失败，已自动回滚以防止断网。请切换节点或检查网络。"
+				a.mu.Unlock()
+				return errors.New(a.lastError)
+			}
+			healthStatus = "degraded"
+			a.runner.AddLog("warn", "guard", fmt.Sprintf("连通性自检异常（未开启自动回滚）：%v", checkErr))
+		} else {
+			a.runner.AddLog("info", "guard", "连通性自检通过，网络连接正常")
+		}
+	}
+
+	a.mu.Lock()
+	a.systemProxyOn = sysProxyOn
+	a.tunActive = state.Settings.TunEnabled
+	a.healthStatus = healthStatus
+	a.lastError = ""
+	a.mu.Unlock()
+
+	return nil
+}
+
+// Disconnect stops sing-box and restores OS system proxy cleanly.
+func (a *App) Disconnect() error {
+	a.mu.Lock()
+	wasSysProxy := a.systemProxyOn
+	a.systemProxyOn = false
+	a.tunActive = false
+	a.healthStatus = "idle"
+	a.mu.Unlock()
+
+	if wasSysProxy {
+		if err := a.guard.DisableSystemProxy(); err != nil {
+			a.runner.AddLog("warn", "guard", fmt.Sprintf("关闭系统代理时提示: %v", err))
+		} else {
+			a.runner.AddLog("info", "guard", "已关闭系统代理")
+		}
+	}
+
+	return a.runner.Stop()
+}
+
+// ImportContent imports a remote subscription URL or pasted share links / Clash YAML.
+func (a *App) ImportContent(name string, content string) (int, error) {
+	trimmed := strings.TrimSpace(content)
+	if trimmed == "" {
+		return 0, errors.New("请输入订阅链接或节点分享内容")
+	}
+
+	isRemote := strings.HasPrefix(strings.ToLower(trimmed), "http://") || strings.HasPrefix(strings.ToLower(trimmed), "https://")
+	subURL := ""
+	if isRemote {
+		subURL = trimmed
+	}
+
+	// Reuse existing subscription ID if the exact same remote URL is re-imported
+	existingState := a.store.GetState()
+	subID := fmt.Sprintf("sub-%d", time.Now().UnixMilli())
+	existingName := ""
+	if subURL != "" {
+		for _, sub := range existingState.Subscriptions {
+			if strings.EqualFold(strings.TrimSpace(sub.URL), subURL) {
+				subID = sub.ID
+				existingName = sub.Name
+				break
+			}
+		}
+	}
+
+	var nodes []model.Node
+	var err error
+	if isRemote {
+		nodes, err = subscription.FetchAndParse(trimmed, subID)
+	} else {
+		nodes, err = subscription.ParseContent(trimmed, subID)
+	}
+	if err != nil {
+		return 0, err
+	}
+
+	groupName := strings.TrimSpace(name)
+	if groupName == "" {
+		if existingName != "" {
+			groupName = existingName
+		} else if isRemote {
+			groupName = "远程订阅"
+		} else {
+			groupName = "手动导入"
+		}
+	}
+
+	for i := range nodes {
+		nodes[i].SubscriptionID = subID
+		nodes[i].GroupName = groupName
+	}
+
+	err = a.store.Update(func(s *model.AppState) {
+		// Update or append group/subscription entry (for both remote subscriptions and manual named imports)
+		updatedSub := false
+		for i := range s.Subscriptions {
+			if s.Subscriptions[i].ID == subID {
+				s.Subscriptions[i].Name = groupName
+				s.Subscriptions[i].UpdatedAt = time.Now()
+				s.Subscriptions[i].NodeCount = len(nodes)
+				updatedSub = true
+				break
+			}
+		}
+		if !updatedSub {
+			s.Subscriptions = append(s.Subscriptions, model.Subscription{
+				ID:        subID,
+				Name:      groupName,
+				URL:       subURL,
+				UpdatedAt: time.Now(),
+				NodeCount: len(nodes),
+			})
+		}
+
+		// Replace old nodes of the same subscription cleanly, keep other groups intact
+		kept := make([]model.Node, 0, len(s.Nodes)+len(nodes))
+		existingIdx := make(map[string]int, len(s.Nodes))
+		for _, n := range s.Nodes {
+			if subURL != "" && n.SubscriptionID == subID {
+				continue
+			}
+			existingIdx[n.ID] = len(kept)
+			kept = append(kept, n)
+		}
+		for _, n := range nodes {
+			if idx, ok := existingIdx[n.ID]; ok {
+				kept[idx] = n
+			} else {
+				existingIdx[n.ID] = len(kept)
+				kept = append(kept, n)
+			}
+		}
+		s.Nodes = kept
+
+		if s.SelectedNodeID == "" && len(s.Nodes) > 0 {
+			s.SelectedNodeID = s.Nodes[0].ID
+		}
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	a.runner.AddLog("info", "sub", fmt.Sprintf("成功导入 %d 个节点到分组「%s」", len(nodes), groupName))
+	return len(nodes), nil
+}
+
+// RefreshSubscription re-fetches a remote subscription group and updates its nodes.
+func (a *App) RefreshSubscription(subID string) (int, error) {
+	state := a.store.GetState()
+	var target *model.Subscription
+	for i := range state.Subscriptions {
+		if state.Subscriptions[i].ID == subID {
+			cp := state.Subscriptions[i]
+			target = &cp
+			break
+		}
+	}
+	if target == nil {
+		return 0, errors.New("未找到该订阅分组")
+	}
+	if strings.TrimSpace(target.URL) == "" {
+		return 0, errors.New("该分组为本地手动导入，无远程订阅地址可刷新")
+	}
+	return a.ImportContent(target.Name, target.URL)
+}
+
+// RenameSubscription updates the display name of a group and all its nodes.
+func (a *App) RenameSubscription(subID string, newName string) error {
+	trimmed := strings.TrimSpace(newName)
+	if trimmed == "" {
+		return errors.New("分组备注不能为空")
+	}
+	return a.store.Update(func(s *model.AppState) {
+		for i := range s.Subscriptions {
+			if s.Subscriptions[i].ID == subID {
+				s.Subscriptions[i].Name = trimmed
+				break
+			}
+		}
+		for i := range s.Nodes {
+			if s.Nodes[i].SubscriptionID == subID {
+				s.Nodes[i].GroupName = trimmed
+			}
+		}
+	})
+}
+
+// DeleteSubscription removes a group and all nodes belonging to it.
+func (a *App) DeleteSubscription(subID string) error {
+	return a.store.Update(func(s *model.AppState) {
+		subs := make([]model.Subscription, 0, len(s.Subscriptions))
+		for _, sub := range s.Subscriptions {
+			if sub.ID != subID {
+				subs = append(subs, sub)
+			}
+		}
+		s.Subscriptions = subs
+
+		kept := make([]model.Node, 0, len(s.Nodes))
+		selectedStillExists := false
+		for _, n := range s.Nodes {
+			if n.SubscriptionID == subID {
+				continue
+			}
+			if n.ID == s.SelectedNodeID {
+				selectedStillExists = true
+			}
+			kept = append(kept, n)
+		}
+		s.Nodes = kept
+		if !selectedStillExists {
+			if len(kept) > 0 {
+				s.SelectedNodeID = kept[0].ID
+			} else {
+				s.SelectedNodeID = ""
+			}
+		}
+	})
+}
+
+// SelectNode changes the active node and hot-reloads if currently connected.
+func (a *App) SelectNode(nodeID string) error {
+	if err := a.store.Update(func(s *model.AppState) {
+		s.SelectedNodeID = nodeID
+	}); err != nil {
+		return err
+	}
+	if a.runner.IsRunning() {
+		return a.Connect()
+	}
+	return nil
+}
+
+// DeleteNode removes a node from storage.
+func (a *App) DeleteNode(nodeID string) error {
+	return a.store.Update(func(s *model.AppState) {
+		filtered := make([]model.Node, 0, len(s.Nodes))
+		for _, n := range s.Nodes {
+			if n.ID != nodeID {
+				filtered = append(filtered, n)
+			}
+		}
+		s.Nodes = filtered
+		if s.SelectedNodeID == nodeID {
+			if len(filtered) > 0 {
+				s.SelectedNodeID = filtered[0].ID
+			} else {
+				s.SelectedNodeID = ""
+			}
+		}
+	})
+}
+
+// TestLatencyAll runs a 1-2s concurrent real-proxy latency test for all nodes.
+func (a *App) TestLatencyAll() ([]model.Node, error) {
+	return a.TestLatencyGroup("all")
+}
+
+// TestLatencyGroup tests real proxy latency for either all nodes ("all"/"") or a specific group ID.
+func (a *App) TestLatencyGroup(subID string) ([]model.Node, error) {
+	state := a.store.GetState()
+	targets := filterNodesByGroup(state.Nodes, subID)
+	if len(targets) == 0 {
+		return state.Nodes, nil
+	}
+	corePath, installed := a.runner.ResolveCorePath(state.Settings.CorePath)
+	a.runner.AddLog("info", "speedtest", fmt.Sprintf("开始极速测延迟，共 %d 个节点...", len(targets)))
+
+	var tested []model.Node
+	if installed {
+		tested = speedtest.TestLatencyFast(corePath, filepath.Join(a.store.BaseDir(), "tmp"), targets)
+	} else {
+		tested = speedtest.TestAll(targets)
+	}
+
+	err := a.store.Update(func(s *model.AppState) {
+		mergeNodeMetrics(s.Nodes, tested)
+	})
+	a.runner.AddLog("info", "speedtest", "延迟测试完成")
+	return a.store.GetState().Nodes, err
+}
+
+// TestAllNodes tests both latency and real download speed for all saved nodes.
+func (a *App) TestAllNodes() ([]model.Node, error) {
+	return a.TestSpeedGroup("all")
+}
+
+// TestSpeedGroup tests both latency and real download bandwidth for all or one group.
+func (a *App) TestSpeedGroup(subID string) ([]model.Node, error) {
+	state := a.store.GetState()
+	targets := filterNodesByGroup(state.Nodes, subID)
+	if len(targets) == 0 {
+		return state.Nodes, nil
+	}
+	corePath, installed := a.runner.ResolveCorePath(state.Settings.CorePath)
+	a.runner.AddLog("info", "speedtest", fmt.Sprintf("开始真实下载网速测试，共 %d 个节点...", len(targets)))
+
+	var tested []model.Node
+	if installed {
+		tested = speedtest.TestAllWithSpeed(corePath, filepath.Join(a.store.BaseDir(), "tmp"), targets)
+	} else {
+		tested = speedtest.TestAll(targets)
+	}
+
+	err := a.store.Update(func(s *model.AppState) {
+		mergeNodeMetrics(s.Nodes, tested)
+	})
+	a.runner.AddLog("info", "speedtest", "真实下载网速测试完成")
+	return a.store.GetState().Nodes, err
+}
+
+func filterNodesByGroup(nodes []model.Node, subID string) []model.Node {
+	if subID == "" || subID == "all" {
+		out := make([]model.Node, len(nodes))
+		copy(out, nodes)
+		return out
+	}
+	out := make([]model.Node, 0, len(nodes))
+	for _, n := range nodes {
+		if n.SubscriptionID == subID {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func mergeNodeMetrics(all []model.Node, tested []model.Node) {
+	byID := make(map[string]model.Node, len(tested))
+	for _, t := range tested {
+		byID[t.ID] = t
+	}
+	for i := range all {
+		if t, ok := byID[all[i].ID]; ok {
+			all[i].LatencyMs = t.LatencyMs
+			all[i].SpeedBps = t.SpeedBps
+		}
+	}
+}
+
+// TestNode tests both latency and real download bandwidth for a single node.
+func (a *App) TestNode(nodeID string) (model.Node, error) {
+	state := a.store.GetState()
+	target, ok := findNodeByID(state.Nodes, nodeID)
+	if !ok {
+		return model.Node{}, errors.New("未找到该节点")
+	}
+	corePath, installed := a.runner.ResolveCorePath(state.Settings.CorePath)
+	var tested model.Node
+	if installed {
+		tested = speedtest.TestSingleNode(corePath, filepath.Join(a.store.BaseDir(), "tmp"), target)
+	} else {
+		target.LatencyMs = speedtest.MeasureNode(target)
+		tested = target
+	}
+	err := a.store.Update(func(s *model.AppState) {
+		for i := range s.Nodes {
+			if s.Nodes[i].ID == nodeID {
+				s.Nodes[i] = tested
+				break
+			}
+		}
+	})
+	return tested, err
+}
+
+// SetProxyTakeoverMode switches cleanly between mutually exclusive proxy modes: "system", "tun", or "local".
+func (a *App) SetProxyTakeoverMode(mode string) error {
+	switch mode {
+	case "system":
+		err := a.store.Update(func(s *model.AppState) {
+			s.Settings.SystemProxy = true
+			s.Settings.TunEnabled = false
+		})
+		if err != nil {
+			return err
+		}
+	case "tun":
+		if !network.IsAdmin() {
+			return errors.New("开启 TUN 全局接管需要管理员权限，请点击「以管理员重启」")
+		}
+		err := a.store.Update(func(s *model.AppState) {
+			s.Settings.SystemProxy = false
+			s.Settings.TunEnabled = true
+		})
+		if err != nil {
+			return err
+		}
+	case "local":
+		err := a.store.Update(func(s *model.AppState) {
+			s.Settings.SystemProxy = false
+			s.Settings.TunEnabled = false
+		})
+		if err != nil {
+			return err
+		}
+	default:
+		return errors.New("不支持的代理接管模式")
+	}
+
+	if a.runner.IsRunning() {
+		return a.Connect()
+	}
+	return nil
+}
+
+// RelaunchAsAdmin prompts UAC to restart ElevenBox with administrator rights for TUN mode.
+func (a *App) RelaunchAsAdmin() error {
+	if a.trayMgr != nil {
+		a.trayMgr.Stop()
+	}
+	_ = a.Disconnect()
+	if err := network.RelaunchAsAdmin(); err != nil {
+		if a.trayMgr != nil {
+			a.trayMgr.Start()
+		}
+		return fmt.Errorf("提权重启失败（可能取消了管理员授权）: %w", err)
+	}
+	a.mu.Lock()
+	a.quitting = true
+	a.mu.Unlock()
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		os.Exit(0)
+	}()
+	return nil
+}
+
+// SelectFastestNode picks the best node fast: tests latency first, and also tests real speed when node count <= 6.
+func (a *App) SelectFastestNode() (string, error) {
+	state := a.store.GetState()
+	var tested []model.Node
+	var err error
+	if len(state.Nodes) <= 6 {
+		tested, err = a.TestAllNodes()
+	} else {
+		tested, err = a.TestLatencyAll()
+	}
+	if err != nil {
+		return "", err
+	}
+	bestID := speedtest.PickBestNode(tested)
+	if bestID == "" {
+		return "", errors.New("当前没有可连通的节点")
+	}
+	if err := a.SelectNode(bestID); err != nil {
+		return "", err
+	}
+	return bestID, nil
+}
+
+// SetRoutingMode switches between rule / global / direct presets.
+func (a *App) SetRoutingMode(mode string) error {
+	m := model.RoutingMode(mode)
+	if m != model.RoutingModeRule && m != model.RoutingModeGlobal && m != model.RoutingModeDirect {
+		return errors.New("无效的分流模式")
+	}
+	if err := a.store.Update(func(s *model.AppState) {
+		s.Routing.Mode = m
+	}); err != nil {
+		return err
+	}
+	if a.runner.IsRunning() {
+		return a.Connect()
+	}
+	return nil
+}
+
+// UpdateRouting updates routing toggles and custom rules.
+func (a *App) UpdateRouting(cfg model.RoutingConfig) error {
+	if err := a.store.Update(func(s *model.AppState) {
+		s.Routing = cfg
+	}); err != nil {
+		return err
+	}
+	if a.runner.IsRunning() {
+		return a.Connect()
+	}
+	return nil
+}
+
+// UpdateSettings persists runtime, tray, autostart, and safety settings.
+func (a *App) UpdateSettings(settings model.AppSettings) error {
+	prev := a.store.GetState().Settings
+
+	if prev.AutoStart != settings.AutoStart {
+		if err := network.SetAutoStart(settings.AutoStart); err != nil {
+			return fmt.Errorf("更新开机自启失败: %w", err)
+		}
+		a.runner.AddLog("info", "settings", fmt.Sprintf("开机自动启动已设置为: %v", settings.AutoStart))
+	}
+
+	if err := a.store.Update(func(s *model.AppState) {
+		s.Settings = settings
+	}); err != nil {
+		return err
+	}
+
+	// Only reload running sing-box core if network/core settings changed
+	needReload := prev.MixedPort != settings.MixedPort ||
+		prev.ClashAPIPort != settings.ClashAPIPort ||
+		prev.SystemProxy != settings.SystemProxy ||
+		prev.TunEnabled != settings.TunEnabled ||
+		prev.TunStack != settings.TunStack ||
+		prev.TunStrictRoute != settings.TunStrictRoute ||
+		prev.AllowLAN != settings.AllowLAN ||
+		prev.CorePath != settings.CorePath ||
+		prev.LogLevel != settings.LogLevel
+
+	if needReload && a.runner.IsRunning() {
+		return a.Connect()
+	}
+	return nil
+}
+
+// EmergencyNetworkRecover stops the core, resets OS proxy, and flushes DNS cache.
+func (a *App) EmergencyNetworkRecover() model.EmergencyResult {
+	_ = a.runner.Stop()
+	a.mu.Lock()
+	a.systemProxyOn = false
+	a.tunActive = false
+	a.healthStatus = "idle"
+	a.lastError = ""
+	a.mu.Unlock()
+
+	res := a.guard.EmergencyRecover()
+	a.runner.AddLog("warn", "guard", "已执行一键网络急救："+res.Message)
+	return res
+}
+
+// ExportSingBoxPreview compiles the current state into readable sing-box JSON for inspection.
+func (a *App) ExportSingBoxPreview() (string, error) {
+	state := a.store.GetState()
+	node, ok := findNodeByID(state.Nodes, state.SelectedNodeID)
+	if !ok {
+		if len(state.Nodes) == 0 {
+			return "", errors.New("暂无节点可生成配置预览")
+		}
+		node = state.Nodes[0]
+	}
+	raw, err := config.CompileSingBox(state, node)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func (a *App) setError(msg string) {
+	a.mu.Lock()
+	a.lastError = msg
+	a.mu.Unlock()
+}
+
+func findNodeByID(nodes []model.Node, id string) (model.Node, bool) {
+	for _, n := range nodes {
+		if n.ID == id {
+			return n, true
+		}
+	}
+	return model.Node{}, false
+}
