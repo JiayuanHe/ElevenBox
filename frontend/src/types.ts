@@ -122,3 +122,9 @@ export interface EmergencyResult {
   actions: string[]
   message: string
 }
+
+export interface RouteTestResult {
+  domain: string
+  action: 'direct' | 'proxy' | 'block' | 'unknown'
+  reason: string
+}

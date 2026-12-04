@@ -1,10 +1,12 @@
 import { useState } from 'react'
-import { Code2, Plus, ShieldBan, Split, Trash2, X } from 'lucide-react'
-import type { RoutingConfig, RoutingRule, RuleAction, RuleMatchType } from '../types'
+import { AlertCircle, Code2, Plus, Search, ShieldBan, Split, Trash2, X } from 'lucide-react'
+import type { RouteTestResult, RoutingConfig, RoutingMode, RoutingRule, RuleAction, RuleMatchType } from '../types'
 
 interface Props {
   routing: RoutingConfig
   onUpdateRouting: (cfg: RoutingConfig) => void
+  onChangeMode: (mode: RoutingMode) => void
+  onTestDomain: (input: string) => Promise<RouteTestResult>
   onPreviewConfig: () => Promise<string>
 }
 
@@ -16,19 +18,49 @@ const MATCH_LABELS: Record<RuleMatchType, string> = {
   process_name: '进程名',
 }
 
-const ACTION_META: Record<RuleAction, { label: string; cls: string }> = {
-  proxy: { label: '走代理（黑名单）', cls: 'bg-sky-500/15 text-sky-300 border-sky-500/30' },
-  direct: { label: '直连（白名单）', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
-  block: { label: '拦截屏蔽', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/30' },
+const ACTION_META: Record<RuleAction, { label: string; short: string; cls: string }> = {
+  direct: {
+    label: '白名单（直连不走代理）',
+    short: '白名单 · 直连',
+    cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+  },
+  proxy: {
+    label: '黑名单（强制走代理）',
+    short: '黑名单 · 代理',
+    cls: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+  },
+  block: {
+    label: '屏蔽拦截',
+    short: '拦截屏蔽',
+    cls: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+  },
 }
 
-export function RoutingView({ routing, onUpdateRouting, onPreviewConfig }: Props) {
+function cleanInputPreview(matchType: RuleMatchType, raw: string): string {
+  let v = raw.trim()
+  if (matchType === 'domain' || matchType === 'domain_suffix') {
+    v = v.replace(/^https?:\/\//i, '').split('/')[0].replace(/:\d+$/, '')
+    v = v.replace(/^\*\./, '').replace(/^\./, '').toLowerCase()
+  }
+  return v
+}
+
+export function RoutingView({
+  routing,
+  onUpdateRouting,
+  onChangeMode,
+  onTestDomain,
+  onPreviewConfig,
+}: Props) {
   const [filterAction, setFilterAction] = useState<'all' | RuleAction>('all')
   const [matchType, setMatchType] = useState<RuleMatchType>('domain_suffix')
   const [value, setValue] = useState('')
-  const [action, setAction] = useState<RuleAction>('proxy')
+  const [action, setAction] = useState<RuleAction>('direct')
   const [note, setNote] = useState('')
   const [previewJson, setPreviewJson] = useState<string | null>(null)
+
+  const [testInput, setTestInput] = useState('')
+  const [testResult, setTestResult] = useState<RouteTestResult | null>(null)
 
   const toggleFlag = (key: 'bypassLan' | 'bypassCn' | 'blockAds') => {
     onUpdateRouting({ ...routing, [key]: !routing[key] })
@@ -36,12 +68,13 @@ export function RoutingView({ routing, onUpdateRouting, onPreviewConfig }: Props
 
   const addRule = (e: React.FormEvent) => {
     e.preventDefault()
-    if (!value.trim()) return
+    const cleaned = cleanInputPreview(matchType, value)
+    if (!cleaned) return
     const newRule: RoutingRule = {
       id: `rule-${Date.now()}`,
       enabled: true,
       matchType,
-      value: value.trim(),
+      value: cleaned,
       action,
       note: note.trim() || undefined,
     }
@@ -69,6 +102,13 @@ export function RoutingView({ routing, onUpdateRouting, onPreviewConfig }: Props
     })
   }
 
+  const handleTest = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!testInput.trim()) return
+    const res = await onTestDomain(testInput)
+    setTestResult(res)
+  }
+
   const openPreview = async () => {
     try {
       const txt = await onPreviewConfig()
@@ -84,13 +124,13 @@ export function RoutingView({ routing, onUpdateRouting, onPreviewConfig }: Props
       : routing.customRules.filter((r) => r.action === filterAction)
 
   return (
-    <div className="space-y-6">
-      {/* Header & Built-in Smart Switches */}
+    <div className="space-y-5">
+      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold text-slate-100">可视化智能分流</h2>
           <p className="text-xs text-slate-400">
-            告别繁琐的白名单/黑名单 JSON，勾选预设并添加自定义域名即可自动编译生效
+            白名单 = 直连不走代理 · 黑名单 = 强制走代理（自定义规则优先级最高，可覆盖内置规则）
           </p>
         </div>
         <button
@@ -102,24 +142,45 @@ export function RoutingView({ routing, onUpdateRouting, onPreviewConfig }: Props
         </button>
       </div>
 
+      {/* Mode Hint Banner if user is in Global or Direct mode */}
+      {routing.mode !== 'rule' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0 text-amber-400" />
+            <span>
+              {routing.mode === 'global'
+                ? '当前处于「全局代理」模式：内置国内直连规则已暂停（仅自定义白名单直连）。若希望百度/国内大厂不走代理，请切回智能分流。'
+                : '当前处于「仅直连」模式：所有流量均不经过代理节点。'}
+            </span>
+          </div>
+          <button
+            onClick={() => onChangeMode('rule')}
+            className="rounded-lg bg-emerald-500 px-3 py-1 font-semibold text-slate-950 transition hover:bg-emerald-400"
+          >
+            切回智能分流
+          </button>
+        </div>
+      )}
+
+      {/* Built-in Smart Switches */}
       <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
         {[
           {
             key: 'bypassCn' as const,
-            title: '国内常用网站直连',
-            desc: '百度/微信/淘宝/B站等自动直连不绕路',
+            title: '国内大厂与大陆网站直连',
+            desc: '已内置 geosite-cn + geoip-cn 全量规则集，自动覆盖百度/腾讯/阿里/字节/京东/美团/B站/网易/银行等全部国内网站与大陆 IP',
             active: routing.bypassCn,
           },
           {
             key: 'bypassLan' as const,
             title: '局域网与内网直连',
-            desc: '路由器、NAS、192.168.* 永不走代理',
+            desc: '路由器、NAS、公司内网与 192.168.* / 10.* 永不走代理',
             active: routing.bypassLan,
           },
           {
             key: 'blockAds' as const,
             title: '常见广告与追踪拦截',
-            desc: '内核层拦截主流广告域名请求',
+            desc: '内核层拦截主流广告与统计域名请求',
             active: routing.blockAds,
           },
         ].map((item) => (
@@ -134,7 +195,7 @@ export function RoutingView({ routing, onUpdateRouting, onPreviewConfig }: Props
           >
             <div className="pr-3">
               <div className="text-sm font-medium text-slate-100">{item.title}</div>
-              <div className="mt-1 text-xs text-slate-400">{item.desc}</div>
+              <div className="mt-1 text-xs leading-relaxed text-slate-400">{item.desc}</div>
             </div>
             <span
               className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${
@@ -147,14 +208,59 @@ export function RoutingView({ routing, onUpdateRouting, onPreviewConfig }: Props
         ))}
       </div>
 
+      {/* Domain Route Tester */}
+      <form
+        onSubmit={handleTest}
+        className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-slate-800/90 bg-slate-900/50 px-4 py-3"
+      >
+        <Search className="h-4 w-4 shrink-0 text-slate-400" />
+        <input
+          type="text"
+          value={testInput}
+          onChange={(e) => setTestInput(e.target.value)}
+          placeholder="测试任意网站走向，如：www.baidu.com 或 github.com"
+          className="min-w-[220px] flex-1 bg-transparent text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
+        />
+        <button
+          type="submit"
+          className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-emerald-500/50 hover:text-emerald-300"
+        >
+          检测分流结果
+        </button>
+        {testResult && (
+          <div className="flex w-full items-center gap-2 border-t border-slate-800/80 pt-2.5 text-xs">
+            <span
+              className={`rounded-md border px-2 py-0.5 font-semibold ${
+                testResult.action === 'direct'
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                  : testResult.action === 'proxy'
+                    ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
+                    : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+              }`}
+            >
+              {testResult.action === 'direct'
+                ? '直连（不走代理）'
+                : testResult.action === 'proxy'
+                  ? '走代理节点'
+                  : '拦截屏蔽'}
+            </span>
+            <span className="font-mono text-slate-200">{testResult.domain}</span>
+            <span className="text-slate-400">— {testResult.reason}</span>
+          </div>
+        )}
+      </form>
+
       {/* Add Custom Rule Form */}
       <form
         onSubmit={addRule}
         className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 space-y-3"
       >
-        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-          <Split className="h-3.5 w-3.5 text-emerald-400" />
-          添加白名单 / 黑名单规则
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+            <Split className="h-3.5 w-3.5 text-emerald-400" />
+            添加自定义白名单 / 黑名单规则
+          </div>
+          <span className="text-[11px] text-slate-500">支持直接粘贴完整网址，会自动提取域名</span>
         </div>
         <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12">
           <select
@@ -162,9 +268,9 @@ export function RoutingView({ routing, onUpdateRouting, onPreviewConfig }: Props
             onChange={(e) => setAction(e.target.value as RuleAction)}
             className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-emerald-500/60 focus:outline-none md:col-span-3"
           >
-            <option value="proxy">走代理（黑名单）</option>
-            <option value="direct">直连（白名单）</option>
-            <option value="block">拦截屏蔽</option>
+            <option value="direct">白名单（直连不走代理）</option>
+            <option value="proxy">黑名单（强制走代理）</option>
+            <option value="block">屏蔽拦截</option>
           </select>
           <select
             value={matchType}
@@ -181,7 +287,7 @@ export function RoutingView({ routing, onUpdateRouting, onPreviewConfig }: Props
             type="text"
             value={value}
             onChange={(e) => setValue(e.target.value)}
-            placeholder="例如：claude.ai 或 company.internal"
+            placeholder="例如：claude.ai 或 company.com"
             className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500/60 focus:outline-none md:col-span-3"
           />
           <input
@@ -205,7 +311,7 @@ export function RoutingView({ routing, onUpdateRouting, onPreviewConfig }: Props
       {/* Filter Pills + Rules List */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center gap-2">
-          {(['all', 'proxy', 'direct', 'block'] as const).map((tab) => (
+          {(['all', 'direct', 'proxy', 'block'] as const).map((tab) => (
             <button
               key={tab}
               onClick={() => setFilterAction(tab)}
@@ -245,7 +351,7 @@ export function RoutingView({ routing, onUpdateRouting, onPreviewConfig }: Props
                   <span
                     className={`shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-medium ${ACTION_META[rule.action].cls}`}
                   >
-                    {ACTION_META[rule.action].label}
+                    {ACTION_META[rule.action].short}
                   </span>
                   <span className="shrink-0 rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
                     {MATCH_LABELS[rule.matchType]}

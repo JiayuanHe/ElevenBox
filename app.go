@@ -308,7 +308,11 @@ func (a *App) Connect() error {
 		}
 	}
 
-	compiledJSON, err := config.CompileSingBox(state, selectedNode)
+	geositeCN, geoipCN := core.EnsureRuleSets(a.store.BaseDir())
+	compiledJSON, err := config.CompileSingBoxWithRuleSets(state, selectedNode, config.RuleSetPaths{
+		GeositeCN: geositeCN,
+		GeoipCN:   geoipCN,
+	})
 	if err != nil {
 		a.setError(err.Error())
 		return err
@@ -832,8 +836,11 @@ func (a *App) SetRoutingMode(mode string) error {
 	return nil
 }
 
-// UpdateRouting updates routing toggles and custom rules.
+// UpdateRouting sanitizes and updates routing toggles and custom whitelist/blacklist rules.
 func (a *App) UpdateRouting(cfg model.RoutingConfig) error {
+	for i := range cfg.CustomRules {
+		cfg.CustomRules[i].Value = config.SanitizeRuleValue(cfg.CustomRules[i].MatchType, cfg.CustomRules[i].Value)
+	}
 	if err := a.store.Update(func(s *model.AppState) {
 		s.Routing = cfg
 	}); err != nil {
@@ -843,6 +850,25 @@ func (a *App) UpdateRouting(cfg model.RoutingConfig) error {
 		return a.Connect()
 	}
 	return nil
+}
+
+// RouteTestResult describes how a domain will be routed under the current configuration.
+type RouteTestResult struct {
+	Domain string `json:"domain"`
+	Action string `json:"action"` // direct, proxy, block, unknown
+	Reason string `json:"reason"`
+}
+
+// TestDomainRoute lets the user verify immediately whether a domain hits whitelist, blacklist, or CN direct.
+func (a *App) TestDomainRoute(input string) RouteTestResult {
+	state := a.store.GetState()
+	domain := config.SanitizeRuleValue(model.RuleMatchDomainExact, input)
+	action, reason := config.SimulateDomainRoute(state.Routing, input)
+	return RouteTestResult{
+		Domain: domain,
+		Action: action,
+		Reason: reason,
+	}
 }
 
 // UpdateSettings persists runtime, tray, autostart, and safety settings.
@@ -904,7 +930,11 @@ func (a *App) ExportSingBoxPreview() (string, error) {
 		}
 		node = state.Nodes[0]
 	}
-	raw, err := config.CompileSingBox(state, node)
+	geositeCN, geoipCN := core.EnsureRuleSets(a.store.BaseDir())
+	raw, err := config.CompileSingBoxWithRuleSets(state, node, config.RuleSetPaths{
+		GeositeCN: geositeCN,
+		GeoipCN:   geoipCN,
+	})
 	if err != nil {
 		return "", err
 	}

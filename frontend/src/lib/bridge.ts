@@ -6,6 +6,7 @@ import type {
   LogEntry,
   NodeItem,
   ProxyTakeoverMode,
+  RouteTestResult,
   RoutingConfig,
   RoutingMode,
   RuntimeStatus,
@@ -34,6 +35,7 @@ interface WailsAppBinding {
   SetProxyTakeoverMode: (mode: ProxyTakeoverMode) => Promise<void>
   RelaunchAsAdmin: () => Promise<void>
   UpdateRouting: (cfg: RoutingConfig) => Promise<void>
+  TestDomainRoute: (input: string) => Promise<RouteTestResult>
   UpdateSettings: (settings: AppSettings) => Promise<void>
   EmergencyNetworkRecover: () => Promise<EmergencyResult>
   ExportSingBoxPreview: () => Promise<string>
@@ -510,6 +512,17 @@ export const bridge = {
     if (app) return app.UpdateRouting(cfg)
     mockState.routing = structuredClone(cfg)
     pushMockLog('info', 'routing', '可视化分流规则已更新并重新编译')
+  },
+
+  async testDomainRoute(input: string): Promise<RouteTestResult> {
+    const app = getWailsApp()
+    if (app) return app.TestDomainRoute(input)
+    const domain = input.trim().replace(/^https?:\/\//i, '').split('/')[0].toLowerCase()
+    if (!domain) return { domain: '', action: 'unknown', reason: '请输入有效域名' }
+    if (domain.endsWith('.cn') || domain.includes('baidu.com')) {
+      return { domain, action: 'direct', reason: '命中内置国内大厂/CN 规则集，自动直连不走代理' }
+    }
+    return { domain, action: 'proxy', reason: '未命中白名单或国内直连规则，默认走代理节点' }
   },
 
   async updateSettings(settings: AppSettings): Promise<void> {

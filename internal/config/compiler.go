@@ -8,14 +8,79 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 
 	"elevenbox/internal/model"
 )
 
-// CompileSingBox translates ElevenBox's simplified state into a safe, modern sing-box JSON config.
+// RuleSetPaths points to local binary .srs files bundled with ElevenBox.
+type RuleSetPaths struct {
+	GeositeCN string
+	GeoipCN   string
+}
+
+// BuiltinCNDomains provides an immediate fallback list of major Chinese internet companies and CDNs
+// in addition to the full official geosite-cn.srs + geoip-cn.srs binary rulesets.
+var BuiltinCNDomains = []string{
+	"cn",
+	// 百度系
+	"baidu.com", "bdstatic.com", "baidustatic.com", "bcebos.com", "baidubce.com", "bdimg.com", "baidupcs.com",
+	// 腾讯 / 微信系
+	"qq.com", "weixin.qq.com", "wechat.com", "qpic.cn", "gtimg.com", "gtimg.cn", "myqcloud.com", "tencent.com", "tencent-cloud.net", "qcloud.com", "wegame.com",
+	// 阿里 / 淘宝 / 支付宝系
+	"taobao.com", "tmall.com", "alicdn.com", "aliyun.com", "aliyuncs.com", "alipay.com", "alipayobjects.com", "alibaba.com", "1688.com", "mmstat.com", "amap.com", "dingtalk.com", "youku.com",
+	// 字节跳动系
+	"bytedance.com", "byteimg.com", "douyin.com", "douyinpic.com", "douyinvod.com", "toutiao.com", "toutiaoimg.com", "pstatp.com", "feishu.cn", "volcengine.com", "snssdk.com",
+	// 京东 / 美团 / 拼多多 / 小红书 / 携程
+	"jd.com", "360buyimg.com", "jcloudcs.com", "meituan.com", "meituan.net", "dianping.com", "pinduoduo.com", "yangkeduo.com", "xiaohongshu.com", "xhscdn.com", "ctrip.com", "trip.com",
+	// B站 / 网易 / 知乎 / 微博 / 豆瓣 / 爱奇艺 / 芒果
+	"bilibili.com", "hdslb.com", "bilivideo.com", "biliapi.net", "b23.tv",
+	"163.com", "126.com", "126.net", "netease.com", "ydstatic.com",
+	"zhihu.com", "zhimg.com", "weibo.com", "sina.com.cn", "sinaimg.cn", "douban.com", "iqiyi.com", "mgtv.com",
+	// 硬件 / 办公 / 开发镜像
+	"mi.com", "xiaomi.com", "xiaomi.net", "huawei.com", "huaweicloud.com", "vivo.com", "oppo.com",
+	"wps.cn", "wps.com", "kingsoft.com", "csdn.net", "gitee.com", "cnblogs.com", "oschina.net",
+	"12306.cn", "cmbchina.com", "icbc.com.cn", "ccb.com", "abchina.com", "boc.cn", "bankcomm.com",
+}
+
+// SanitizeRuleValue normalizes user-pasted URLs/domains like "https://www.baidu.com/" -> "www.baidu.com".
+func SanitizeRuleValue(matchType model.RuleMatchType, raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return ""
+	}
+	switch matchType {
+	case model.RuleMatchDomainExact, model.RuleMatchDomainSuffix:
+		// Strip scheme & path if user pasted a full URL
+		if strings.Contains(v, "://") {
+			if u, err := url.Parse(v); err == nil && u.Hostname() != "" {
+				v = u.Hostname()
+			}
+		} else if idx := strings.Index(v, "/"); idx > 0 {
+			v = v[:idx]
+		}
+		if host, _, err := net.SplitHostPort(v); err == nil && host != "" {
+			v = host
+		}
+		v = strings.TrimPrefix(v, "*.")
+		v = strings.TrimPrefix(v, ".")
+		return strings.ToLower(strings.TrimSpace(v))
+	case model.RuleMatchDomainKeyword:
+		return strings.ToLower(v)
+	default:
+		return v
+	}
+}
+
+// CompileSingBox compiles without external ruleset files (uses built-in CN domain list).
 func CompileSingBox(state model.AppState, activeNode model.Node) ([]byte, error) {
+	return CompileSingBoxWithRuleSets(state, activeNode, RuleSetPaths{})
+}
+
+// CompileSingBoxWithRuleSets translates ElevenBox's simplified state into a modern sing-box 1.11+ JSON config.
+func CompileSingBoxWithRuleSets(state model.AppState, activeNode model.Node, ruleSets RuleSetPaths) ([]byte, error) {
 	if activeNode.Server == "" || activeNode.Port <= 0 {
 		return nil, errors.New("未选择有效的代理节点")
 	}
@@ -25,6 +90,9 @@ func CompileSingBox(state model.AppState, activeNode model.Node) ([]byte, error)
 		return nil, err
 	}
 
+	hasGeositeCN := fileExists(ruleSets.GeositeCN)
+	hasGeoipCN := fileExists(ruleSets.GeoipCN)
+
 	listenAddr := "127.0.0.1"
 	if state.Settings.AllowLAN {
 		listenAddr = "0.0.0.0"
@@ -32,12 +100,10 @@ func CompileSingBox(state model.AppState, activeNode model.Node) ([]byte, error)
 
 	inbounds := []map[string]any{
 		{
-			"type":                     "mixed",
-			"tag":                      "mixed-in",
-			"listen":                   listenAddr,
-			"listen_port":              state.Settings.MixedPort,
-			"sniff":                    true,
-			"sniff_override_destination": false,
+			"type":        "mixed",
+			"tag":         "mixed-in",
+			"listen":      listenAddr,
+			"listen_port": state.Settings.MixedPort,
 		},
 	}
 
@@ -50,7 +116,6 @@ func CompileSingBox(state model.AppState, activeNode model.Node) ([]byte, error)
 		var randBytes [3]byte
 		_, _ = rand.Read(randBytes[:])
 		ifName := "eb-tun-" + hex.EncodeToString(randBytes[:2])
-		// Pick a fresh /30 subnet in 172.23.x.1/30 (avoids Clash/v2rayN default 172.18/172.19 collisions)
 		octet := int(randBytes[2]%200) + 10
 		tunAddr := fmt.Sprintf("172.23.%d.1/30", octet)
 
@@ -63,7 +128,6 @@ func CompileSingBox(state model.AppState, activeNode model.Node) ([]byte, error)
 			"auto_route":     true,
 			"strict_route":   state.Settings.TunStrictRoute,
 			"stack":          stack,
-			"sniff":          true,
 			"route_exclude_address": []string{
 				"10.0.0.0/8",
 				"192.168.0.0/16",
@@ -73,22 +137,58 @@ func CompileSingBox(state model.AppState, activeNode model.Node) ([]byte, error)
 		inbounds = append(inbounds, tunInbound)
 	}
 
-	// DNS configuration: isolate proxy server domain resolution to direct DNS to avoid bootstrap deadlock.
+	// Build DNS rules aligned with custom whitelist/blacklist & CN bypass so CN sites resolve to fast domestic IPs.
 	dnsRules := []map[string]any{
 		{
 			"outbound": "any",
 			"server":   "dns-direct",
 		},
 	}
+
+	// User custom domain rules take highest DNS priority as well
+	if state.Routing.Mode != model.RoutingModeDirect {
+		for _, r := range state.Routing.CustomRules {
+			if !r.Enabled {
+				continue
+			}
+			val := SanitizeRuleValue(r.MatchType, r.Value)
+			if val == "" {
+				continue
+			}
+			var server string
+			switch r.Action {
+			case model.RuleActionDirect:
+				server = "dns-direct"
+			case model.RuleActionProxy:
+				server = "dns-remote"
+			default:
+				continue
+			}
+			switch r.MatchType {
+			case model.RuleMatchDomainExact:
+				dnsRules = append(dnsRules, map[string]any{"domain": []string{val}, "server": server})
+			case model.RuleMatchDomainSuffix:
+				dnsRules = append(dnsRules, map[string]any{"domain_suffix": []string{val}, "server": server})
+			case model.RuleMatchDomainKeyword:
+				dnsRules = append(dnsRules, map[string]any{"domain_keyword": []string{val}, "server": server})
+			}
+		}
+	}
+
 	if state.Routing.Mode == model.RoutingModeRule && state.Routing.BypassCN {
+		if hasGeositeCN {
+			dnsRules = append(dnsRules, map[string]any{
+				"rule_set": []string{"geosite-cn"},
+				"server":   "dns-direct",
+			})
+		}
 		dnsRules = append(dnsRules, map[string]any{
-			"domain_suffix": []string{".cn", "baidu.com", "qq.com", "taobao.com", "jd.com", "aliyun.com", "bilibili.com", "zhihu.com", "163.com", "weixin.qq.com"},
+			"domain_suffix": BuiltinCNDomains,
 			"server":        "dns-direct",
 		})
 	}
 
 	// In TUN mode, avoid "local" OS resolver to prevent Windows TUN -> OS DNS -> TUN recursion loop.
-	// Use IP-based DoH over TCP 443 so it bypasses UDP/53 blocks and resolves cleanly via physical NIC.
 	directDNSAddr := "local"
 	if state.Settings.TunEnabled {
 		directDNSAddr = "https://223.5.5.5/dns-query"
@@ -115,8 +215,14 @@ func CompileSingBox(state model.AppState, activeNode model.Node) ([]byte, error)
 		dnsConfig["final"] = "dns-direct"
 	}
 
-	// Build routing rules
+	// Build modern sing-box 1.11+ routing rules:
+	// 1) sniff MUST be the first rule action so TUN & mixed IP connections recover their real domain (SNI/Host)
+	//    before matching whitelist/blacklist and CN rules!
+	// 2) hijack-dns intercepts DNS requests to the DNS router above.
 	routeRules := []map[string]any{
+		{
+			"action": "sniff",
+		},
 		{
 			"protocol": "dns",
 			"action":   "hijack-dns",
@@ -147,24 +253,29 @@ func CompileSingBox(state model.AppState, activeNode model.Node) ([]byte, error)
 		})
 	}
 
-	// Compile user-defined whitelist / blacklist / block rules
+	// User custom rules (Whitelist = direct, Blacklist = proxy, Block = reject) ALWAYS have top priority
+	// right after LAN bypass, so user choices override built-in lists.
 	if state.Routing.Mode != model.RoutingModeDirect {
 		for _, r := range state.Routing.CustomRules {
-			if !r.Enabled || strings.TrimSpace(r.Value) == "" {
+			if !r.Enabled {
+				continue
+			}
+			val := SanitizeRuleValue(r.MatchType, r.Value)
+			if val == "" {
 				continue
 			}
 			entry := map[string]any{}
 			switch r.MatchType {
 			case model.RuleMatchDomainExact:
-				entry["domain"] = []string{strings.TrimSpace(r.Value)}
+				entry["domain"] = []string{val}
 			case model.RuleMatchDomainSuffix:
-				entry["domain_suffix"] = []string{strings.TrimSpace(r.Value)}
+				entry["domain_suffix"] = []string{val}
 			case model.RuleMatchDomainKeyword:
-				entry["domain_keyword"] = []string{strings.TrimSpace(r.Value)}
+				entry["domain_keyword"] = []string{val}
 			case model.RuleMatchIPCIDR:
-				entry["ip_cidr"] = []string{strings.TrimSpace(r.Value)}
+				entry["ip_cidr"] = []string{val}
 			case model.RuleMatchProcessName:
-				entry["process_name"] = []string{strings.TrimSpace(r.Value)}
+				entry["process_name"] = []string{val}
 			default:
 				continue
 			}
@@ -183,7 +294,28 @@ func CompileSingBox(state model.AppState, activeNode model.Node) ([]byte, error)
 		}
 	}
 
-	// Lightweight built-in ad block & CN bypass rules (works offline without broken geoip downloads)
+	// Register embedded official binary rule-sets when available
+	var ruleSetConfigs []map[string]any
+	if state.Routing.Mode == model.RoutingModeRule && state.Routing.BypassCN {
+		if hasGeositeCN {
+			ruleSetConfigs = append(ruleSetConfigs, map[string]any{
+				"tag":    "geosite-cn",
+				"type":   "local",
+				"format": "binary",
+				"path":   ruleSets.GeositeCN,
+			})
+		}
+		if hasGeoipCN {
+			ruleSetConfigs = append(ruleSetConfigs, map[string]any{
+				"tag":    "geoip-cn",
+				"type":   "local",
+				"format": "binary",
+				"path":   ruleSets.GeoipCN,
+			})
+		}
+	}
+
+	// Built-in ad blocking & comprehensive China direct bypass (official geosite-cn + geoip-cn + major CN domains)
 	if state.Routing.Mode == model.RoutingModeRule {
 		if state.Routing.BlockAds {
 			routeRules = append(routeRules, map[string]any{
@@ -199,30 +331,22 @@ func CompileSingBox(state model.AppState, activeNode model.Node) ([]byte, error)
 			})
 		}
 		if state.Routing.BypassCN {
+			cnRuleSets := []string{}
+			if hasGeositeCN {
+				cnRuleSets = append(cnRuleSets, "geosite-cn")
+			}
+			if hasGeoipCN {
+				cnRuleSets = append(cnRuleSets, "geoip-cn")
+			}
+			if len(cnRuleSets) > 0 {
+				routeRules = append(routeRules, map[string]any{
+					"rule_set": cnRuleSets,
+					"outbound": "direct",
+				})
+			}
 			routeRules = append(routeRules, map[string]any{
-				"domain_suffix": []string{
-					".cn",
-					"baidu.com",
-					"qq.com",
-					"weixin.qq.com",
-					"taobao.com",
-					"tmall.com",
-					"jd.com",
-					"aliyun.com",
-					"aliyuncs.com",
-					"bilibili.com",
-					"zhihu.com",
-					"163.com",
-					"126.com",
-					"weibo.com",
-					"douyin.com",
-					"toutiao.com",
-					"mi.com",
-					"huawei.com",
-					"feishu.cn",
-					"dingtalk.com",
-				},
-				"outbound": "direct",
+				"domain_suffix": BuiltinCNDomains,
+				"outbound":      "direct",
 			})
 		}
 	}
@@ -240,6 +364,15 @@ func CompileSingBox(state model.AppState, activeNode model.Node) ([]byte, error)
 		},
 	}
 
+	routeObj := map[string]any{
+		"auto_detect_interface": true,
+		"rules":                 routeRules,
+		"final":                 finalOutbound,
+	}
+	if len(ruleSetConfigs) > 0 {
+		routeObj["rule_set"] = ruleSetConfigs
+	}
+
 	root := map[string]any{
 		"log": map[string]any{
 			"level":     defaultStr(state.Settings.LogLevel, "info"),
@@ -248,11 +381,7 @@ func CompileSingBox(state model.AppState, activeNode model.Node) ([]byte, error)
 		"dns":       dnsConfig,
 		"inbounds":  inbounds,
 		"outbounds": outbounds,
-		"route": map[string]any{
-			"auto_detect_interface": true,
-			"rules":                 routeRules,
-			"final":                 finalOutbound,
-		},
+		"route":     routeObj,
 	}
 	if state.Settings.ClashAPIPort > 0 {
 		root["experimental"] = map[string]any{
@@ -263,6 +392,62 @@ func CompileSingBox(state model.AppState, activeNode model.Node) ([]byte, error)
 	}
 
 	return json.MarshalIndent(root, "", "  ")
+}
+
+// SimulateDomainRoute predicts how a domain will be routed under the current RoutingConfig.
+func SimulateDomainRoute(cfg model.RoutingConfig, rawInput string) (action string, reason string) {
+	domain := SanitizeRuleValue(model.RuleMatchDomainExact, rawInput)
+	if domain == "" {
+		return "unknown", "请输入有效域名"
+	}
+	if cfg.Mode == model.RoutingModeDirect {
+		return "direct", "当前处于「仅直连」模式"
+	}
+
+	// 1. Custom whitelist / blacklist / block rules first
+	for _, r := range cfg.CustomRules {
+		if !r.Enabled {
+			continue
+		}
+		val := SanitizeRuleValue(r.MatchType, r.Value)
+		if val == "" {
+			continue
+		}
+		matched := false
+		switch r.MatchType {
+		case model.RuleMatchDomainExact:
+			matched = domain == val
+		case model.RuleMatchDomainSuffix:
+			matched = domain == val || strings.HasSuffix(domain, "."+val)
+		case model.RuleMatchDomainKeyword:
+			matched = strings.Contains(domain, val)
+		}
+		if matched {
+			switch r.Action {
+			case model.RuleActionDirect:
+				return "direct", fmt.Sprintf("命中自定义白名单（%s: %s）", r.MatchType, val)
+			case model.RuleActionProxy:
+				return "proxy", fmt.Sprintf("命中自定义黑名单（%s: %s）", r.MatchType, val)
+			case model.RuleActionBlock:
+				return "block", fmt.Sprintf("命中自定义拦截规则（%s: %s）", r.MatchType, val)
+			}
+		}
+	}
+
+	if cfg.Mode == model.RoutingModeGlobal {
+		return "proxy", "当前处于「全局代理」模式（仅白名单直连）"
+	}
+
+	// 2. Built-in CN major domains & .cn check
+	if cfg.BypassCN {
+		for _, suffix := range BuiltinCNDomains {
+			if domain == suffix || strings.HasSuffix(domain, "."+suffix) {
+				return "direct", fmt.Sprintf("命中内置国内大厂/CN 规则集（%s），自动直连不走代理", suffix)
+			}
+		}
+	}
+
+	return "proxy", "未命中白名单或国内直连规则，默认走代理节点"
 }
 
 func buildProxyOutbound(n model.Node) (map[string]any, error) {
@@ -370,7 +555,8 @@ func buildProxyOutbound(n model.Node) (map[string]any, error) {
 func CompileSpeedTestBatch(nodes []model.Node, ports map[string]int) ([]byte, error) {
 	inbounds := make([]map[string]any, 0, len(nodes))
 	outbounds := make([]map[string]any, 0, len(nodes)+1)
-	rules := make([]map[string]any, 0, len(nodes))
+	rules := make([]map[string]any, 0, len(nodes)+1)
+	rules = append(rules, map[string]any{"action": "sniff"})
 
 	for i, n := range nodes {
 		port, ok := ports[n.ID]
@@ -386,12 +572,10 @@ func CompileSpeedTestBatch(nodes []model.Node, ports map[string]int) ([]byte, er
 		out["tag"] = outTag
 
 		inbounds = append(inbounds, map[string]any{
-			"type":                       "mixed",
-			"tag":                        inTag,
-			"listen":                     "127.0.0.1",
-			"listen_port":                port,
-			"sniff":                      true,
-			"sniff_override_destination": false,
+			"type":        "mixed",
+			"tag":         inTag,
+			"listen":      "127.0.0.1",
+			"listen_port": port,
 		})
 		outbounds = append(outbounds, out)
 		rules = append(rules, map[string]any{
@@ -457,6 +641,14 @@ func splitWebSocketEarlyData(rawPath string) (string, int) {
 		cleaned = "/"
 	}
 	return cleaned, edVal
+}
+
+func fileExists(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 func defaultStr(v, fb string) string {

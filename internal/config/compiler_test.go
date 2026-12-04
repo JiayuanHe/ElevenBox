@@ -44,3 +44,24 @@ func TestCompileSingBoxAndValidate(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizeAndSimulateRouting(t *testing.T) {
+	if got := SanitizeRuleValue(model.RuleMatchDomainSuffix, "https://www.Baidu.com/search?q=1"); got != "www.baidu.com" {
+		t.Fatalf("unexpected sanitized domain: %q", got)
+	}
+
+	cfg := storage.DefaultState().Routing
+	cfg.CustomRules = append(cfg.CustomRules, model.RoutingRule{
+		ID: "wl-test", Enabled: true, MatchType: model.RuleMatchDomainSuffix, Value: "example.com", Action: model.RuleActionDirect,
+	})
+
+	if act, _ := SimulateDomainRoute(cfg, "www.baidu.com"); act != "direct" {
+		t.Fatalf("expected baidu.com direct, got %s", act)
+	}
+	if act, _ := SimulateDomainRoute(cfg, "https://example.com/"); act != "direct" {
+		t.Fatalf("expected whitelisted example.com direct, got %s", act)
+	}
+	if act, _ := SimulateDomainRoute(cfg, "api.openai.com"); act != "proxy" {
+		t.Fatalf("expected blacklisted openai.com proxy, got %s", act)
+	}
+}

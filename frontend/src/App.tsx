@@ -389,6 +389,8 @@ export default function App() {
             <RoutingView
               routing={state.routing}
               onUpdateRouting={handleUpdateRouting}
+              onChangeMode={handleChangeMode}
+              onTestDomain={(input) => bridge.testDomainRoute(input)}
               onPreviewConfig={() => bridge.exportSingBoxPreview()}
             />
           )}
