@@ -3,6 +3,7 @@
 package tray
 
 import (
+	"os"
 	"runtime"
 	"sync"
 	"syscall"
@@ -24,6 +25,7 @@ type Manager struct {
 	hwnd    syscall.Handle
 	started bool
 	stopped bool
+	theme   string
 	cb      Callbacks
 }
 
@@ -49,15 +51,24 @@ var (
 	procDestroyMenu           = user32.NewProc("DestroyMenu")
 	procTrackPopupMenu        = user32.NewProc("TrackPopupMenu")
 	procSetForegroundWindow   = user32.NewProc("SetForegroundWindow")
-	procGetCursorPos          = user32.NewProc("GetCursorPos")
-	procRegisterWindowMessage = user32.NewProc("RegisterWindowMessageW")
-	procShellNotifyIconW      = shell32.NewProc("Shell_NotifyIconW")
+	procGetCursorPos             = user32.NewProc("GetCursorPos")
+	procRegisterWindowMessage    = user32.NewProc("RegisterWindowMessageW")
+	procEnumWindows              = user32.NewProc("EnumWindows")
+	procGetWindowThreadProcessId = user32.NewProc("GetWindowThreadProcessId")
+	procGetWindowTextW           = user32.NewProc("GetWindowTextW")
+	procSendMessageW             = user32.NewProc("SendMessageW")
+	procShellNotifyIconW         = shell32.NewProc("Shell_NotifyIconW")
 )
 
 const (
 	wmNull           = 0x0000
 	wmDestroy        = 0x0002
 	wmClose          = 0x0010
+	wmSetIcon        = 0x0080
+	iconSmall        = 0
+	iconBig          = 1
+	resIconDark      = 3
+	resIconLight     = 4
 	wmApp            = 0x8000
 	wmTrayCallback   = wmApp + 1
 	wmTrayUpdateTip  = wmApp + 2
@@ -177,6 +188,77 @@ func (m *Manager) Stop() {
 	}
 }
 
+// SetTheme switches the Windows taskbar icon, main window icon, and system tray icon between dark (#3) and light (#4).
+func (m *Manager) SetTheme(theme string) {
+	m.mu.Lock()
+	m.theme = theme
+	hwnd := m.hwnd
+	m.mu.Unlock()
+
+	resID := uintptr(resIconDark)
+	if theme == "light" {
+		resID = uintptr(resIconLight)
+	}
+
+	hInst, _, _ := procGetModuleHandleW.Call(0)
+	bigIcon, _, _ := procLoadImageW.Call(hInst, resID, imageIcon, 48, 48, lrDefaultColor)
+	if bigIcon == 0 {
+		bigIcon, _, _ = procLoadImageW.Call(hInst, resID, imageIcon, 32, 32, lrDefaultColor)
+	}
+	smallIcon, _, _ := procLoadImageW.Call(hInst, resID, imageIcon, 16, 16, lrDefaultColor)
+	if smallIcon == 0 {
+		smallIcon = bigIcon
+	}
+	trayIcon, _, _ := procLoadImageW.Call(hInst, resID, imageIcon, 32, 32, lrDefaultColor)
+	if trayIcon == 0 {
+		trayIcon = bigIcon
+	}
+
+	if trayIcon != 0 {
+		globalIcon = syscall.Handle(trayIcon)
+		if hwnd != 0 {
+			modifyTrayIcon(hwnd, globalIcon)
+		}
+	}
+
+	if bigIcon != 0 {
+		applyMainWindowIcons(bigIcon, smallIcon)
+	}
+}
+
+func modifyTrayIcon(hwnd syscall.Handle, icon syscall.Handle) {
+	var nid notifyIconDataW
+	nid.CbSize = uint32(unsafe.Sizeof(nid))
+	nid.HWnd = hwnd
+	nid.UID = 1
+	nid.UFlags = nifIcon
+	nid.HIcon = icon
+	_, _, _ = procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+}
+
+func applyMainWindowIcons(bigIcon, smallIcon uintptr) {
+	targetPID := uint32(os.Getpid())
+	cb := syscall.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
+		var pid uint32
+		_, _, _ = procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+		if pid != targetPID {
+			return 1
+		}
+		var titleBuf [128]uint16
+		n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&titleBuf[0])), uintptr(len(titleBuf)))
+		if n == 0 {
+			return 1
+		}
+		title := syscall.UTF16ToString(titleBuf[:n])
+		if title == "ElevenBox" {
+			_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, iconBig, bigIcon)
+			_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, smallIcon)
+		}
+		return 1
+	})
+	_, _, _ = procEnumWindows.Call(cb, 0)
+}
+
 func (m *Manager) runLoop() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -188,8 +270,15 @@ func (m *Manager) runLoop() {
 	rMsg, _, _ := procRegisterWindowMessage.Call(uintptr(unsafe.Pointer(tbMsg)))
 	wmTaskbarCreated = uint32(rMsg)
 
-	// Load embedded app icon resource #3 (same icon as ElevenBox.exe & taskbar)
-	icon, _, _ := procLoadImageW.Call(hInst, uintptr(3), imageIcon, 32, 32, lrDefaultColor)
+	// Load embedded app icon resource (#3 dark, #4 light)
+	m.mu.Lock()
+	curTheme := m.theme
+	m.mu.Unlock()
+	resID := uintptr(resIconDark)
+	if curTheme == "light" {
+		resID = uintptr(resIconLight)
+	}
+	icon, _, _ := procLoadImageW.Call(hInst, resID, imageIcon, 32, 32, lrDefaultColor)
 	if icon == 0 {
 		icon, _, _ = procLoadIconW.Call(0, uintptr(idiApplication))
 	}

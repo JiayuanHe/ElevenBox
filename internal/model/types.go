@@ -111,13 +111,46 @@ type AppSettings struct {
 	LogLevel         string `json:"logLevel"`
 }
 
+// GroupTrafficBucket records traffic usage for a single subscription/group on a given day.
+type GroupTrafficBucket struct {
+	GroupName string `json:"groupName"`
+	Upload    int64  `json:"upload"`
+	Download  int64  `json:"download"`
+}
+
+// DailyTrafficRecord records daily upload/download usage globally and per group.
+type DailyTrafficRecord struct {
+	Date     string                        `json:"date"` // YYYY-MM-DD
+	Upload   int64                         `json:"upload"`
+	Download int64                         `json:"download"`
+	ByGroup  map[string]GroupTrafficBucket `json:"byGroup"`
+}
+
+// DataDirInfo describes the active and default data storage directories.
+type DataDirInfo struct {
+	CurrentDir    string `json:"currentDir"`
+	DefaultDir    string `json:"defaultDir"`
+	StateFilePath string `json:"stateFilePath"`
+	IsCustom      bool   `json:"isCustom"`
+}
+
+// SwitchDataDirResult reports the outcome of switching the data directory.
+type SwitchDataDirResult struct {
+	Success    bool   `json:"success"`
+	NewDir     string `json:"newDir"`
+	Previous   string `json:"previousDir"`
+	Migrated   bool   `json:"migrated"`
+	Message    string `json:"message"`
+}
+
 // AppState is the persisted application configuration state.
 type AppState struct {
-	SelectedNodeID string         `json:"selectedNodeId"`
-	Nodes          []Node         `json:"nodes"`
-	Subscriptions  []Subscription `json:"subscriptions"`
-	Routing        RoutingConfig  `json:"routing"`
-	Settings       AppSettings    `json:"settings"`
+	SelectedNodeID string               `json:"selectedNodeId"`
+	Nodes          []Node               `json:"nodes"`
+	Subscriptions  []Subscription       `json:"subscriptions"`
+	Routing        RoutingConfig        `json:"routing"`
+	Settings       AppSettings          `json:"settings"`
+	TrafficHistory []DailyTrafficRecord `json:"trafficHistory"`
 }
 
 // RuntimeStatus reports live connection and guard state to the UI.

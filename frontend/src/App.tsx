@@ -4,6 +4,8 @@ import type {
   AppSettings,
   AppState,
   ConnectionInfo,
+  DailyTrafficRecord,
+  DataDirInfo,
   LogEntry,
   ProxyTakeoverMode,
   RoutingConfig,
@@ -52,6 +54,8 @@ export default function App() {
   const [status, setStatus] = useState<RuntimeStatus>(EMPTY_STATUS)
   const [connections, setConnections] = useState<ConnectionInfo[]>([])
   const [logs, setLogs] = useState<LogEntry[]>([])
+  const [trafficHistory, setTrafficHistory] = useState<DailyTrafficRecord[]>([])
+  const [dataDirInfo, setDataDirInfo] = useState<DataDirInfo | null>(null)
   const [downHistory, setDownHistory] = useState<number[]>(() => Array(24).fill(0))
   const [upHistory, setUpHistory] = useState<number[]>(() => Array(24).fill(0))
   const [busy, setBusy] = useState(false)
@@ -83,8 +87,10 @@ export default function App() {
   }, [])
 
   const refreshState = useCallback(async () => {
-    const s = await bridge.getState()
+    const [s, dir] = await Promise.all([bridge.getState(), bridge.getDataDirInfo()])
     setState(s)
+    setTrafficHistory(s.trafficHistory ?? [])
+    setDataDirInfo(dir)
   }, [])
 
   const pollTelemetry = useCallback(async () => {
@@ -92,6 +98,10 @@ export default function App() {
     setStatus(st)
     setDownHistory((prev) => [...prev.slice(1), st.downloadSpeed])
     setUpHistory((prev) => [...prev.slice(1), st.uploadSpeed])
+    if (tab === 'dashboard') {
+      const hist = await bridge.getTrafficHistory()
+      setTrafficHistory(hist)
+    }
     if (tab === 'monitor') {
       const [c, l] = await Promise.all([bridge.getConnections(), bridge.getLogs()])
       setConnections(c)
@@ -305,6 +315,40 @@ export default function App() {
     notify(res.success ? 'ok' : 'err', res.message)
   }
 
+  const handleResetTrafficHistory = async () => {
+    await bridge.resetTrafficHistory()
+    setTrafficHistory([])
+    notify('ok', '每日流量统计已清空')
+  }
+
+  const handleOpenDataDir = async () => {
+    try {
+      await bridge.openDataDir()
+    } catch (err) {
+      notify('err', String(err))
+    }
+  }
+
+  const handleSwitchDataDir = async (newDir: string, migrateData: boolean) => {
+    try {
+      const res = await bridge.switchDataDir(newDir, migrateData)
+      await Promise.all([refreshState(), pollTelemetry()])
+      notify('ok', res.message)
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const handleResetDefaultDataDir = async (migrateData: boolean) => {
+    try {
+      const res = await bridge.resetDefaultDataDir(migrateData)
+      await Promise.all([refreshState(), pollTelemetry()])
+      notify('ok', res.message)
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err))
+    }
+  }
+
   if (!state) {
     return (
       <div className="flex h-screen items-center justify-center bg-slate-50 text-sm text-slate-500 dark:bg-slate-950 dark:text-slate-400">
@@ -409,6 +453,7 @@ export default function App() {
             <DashboardView
               state={state}
               status={status}
+              trafficHistory={trafficHistory}
               downHistory={downHistory}
               upHistory={upHistory}
               busy={busy}
@@ -418,6 +463,7 @@ export default function App() {
               onRelaunchAsAdmin={handleRelaunchAsAdmin}
               onSelectFastest={handleSelectFastest}
               onEmergencyRecover={handleEmergencyRecover}
+              onResetTrafficHistory={handleResetTrafficHistory}
               onGoNodes={() => setTab('nodes')}
             />
           )}
@@ -454,8 +500,13 @@ export default function App() {
             <SettingsView
               settings={state.settings}
               status={status}
+              dataDirInfo={dataDirInfo}
               onUpdateSettings={handleUpdateSettings}
               onEmergencyRecover={handleEmergencyRecover}
+              onOpenDataDir={handleOpenDataDir}
+              onBrowseDataDir={() => bridge.browseDataDir()}
+              onSwitchDataDir={handleSwitchDataDir}
+              onResetDefaultDataDir={handleResetDefaultDataDir}
             />
           )}
         </div>

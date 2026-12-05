@@ -15,3 +15,4 @@ type Manager struct{}
 func New(_ Callbacks) *Manager { return &Manager{} }
 func (m *Manager) Start()      {}
 func (m *Manager) Stop()       {}
+func (m *Manager) SetTheme(_ string) {}

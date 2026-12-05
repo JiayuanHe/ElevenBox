@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -121,6 +123,11 @@ func (a *App) startup(ctx context.Context) {
 	a.applyWindowTheme(st.Settings.Theme)
 
 	go func() {
+		// Re-apply taskbar/window icon shortly after window creation finishes
+		time.Sleep(350 * time.Millisecond)
+		if a.trayMgr != nil {
+			a.trayMgr.SetTheme(st.Settings.Theme)
+		}
 		if p, ok := a.runner.ResolveCorePath(st.Settings.CorePath); ok {
 			a.runner.AddLog("info", "core", fmt.Sprintf("sing-box 内核已就绪: %s", p))
 		}
@@ -172,6 +179,7 @@ func (a *App) QuitApp() {
 	if a.trayMgr != nil {
 		a.trayMgr.Stop()
 	}
+	a.store.Flush()
 	_ = a.Disconnect()
 	if a.ctx != nil {
 		wailsRuntime.Quit(a.ctx)
@@ -182,6 +190,7 @@ func (a *App) shutdown(_ context.Context) {
 	if a.trayMgr != nil {
 		a.trayMgr.Stop()
 	}
+	a.store.Flush()
 	_ = a.Disconnect()
 }
 
@@ -194,14 +203,26 @@ func (a *App) GetState() model.AppState {
 func (a *App) GetRuntimeStatus() model.RuntimeStatus {
 	state := a.store.GetState()
 	corePath, installed := a.runner.ResolveCorePath(state.Settings.CorePath)
-	upSpeed, downSpeed, upTotal, downTotal, _ := a.runner.PollTelemetry()
+	upSpeed, downSpeed, upTotal, downTotal, deltaUp, deltaDown, _ := a.runner.PollTelemetryWithDelta()
 
 	activeName := ""
+	activeGroupID := "ungrouped"
+	activeGroupName := "未分组节点"
 	for _, n := range state.Nodes {
 		if n.ID == state.SelectedNodeID {
 			activeName = n.Name
+			if n.SubscriptionID != "" {
+				activeGroupID = n.SubscriptionID
+			}
+			if n.GroupName != "" {
+				activeGroupName = n.GroupName
+			}
 			break
 		}
+	}
+	if deltaUp > 0 || deltaDown > 0 {
+		today := time.Now().Format("2006-01-02")
+		a.store.RecordTrafficDelta(today, activeGroupID, activeGroupName, deltaUp, deltaDown)
 	}
 
 	a.mu.RLock()
@@ -392,6 +413,7 @@ func (a *App) Connect() error {
 
 // Disconnect stops sing-box and restores OS system proxy cleanly.
 func (a *App) Disconnect() error {
+	a.store.Flush()
 	a.mu.Lock()
 	wasSysProxy := a.systemProxyOn
 	a.systemProxyOn = false
@@ -948,6 +970,76 @@ func (a *App) ExportSingBoxPreview() (string, error) {
 	return string(raw), nil
 }
 
+// GetTrafficHistory returns the persisted daily & per-group traffic usage records.
+func (a *App) GetTrafficHistory() []model.DailyTrafficRecord {
+	return a.store.GetState().TrafficHistory
+}
+
+// ResetTrafficHistory clears stored daily traffic records.
+func (a *App) ResetTrafficHistory() error {
+	return a.store.Update(func(s *model.AppState) {
+		s.TrafficHistory = []model.DailyTrafficRecord{}
+	})
+}
+
+// GetDataDirInfo returns the currently active and default ElevenBox data directories.
+func (a *App) GetDataDirInfo() model.DataDirInfo {
+	return a.store.GetDataDirInfo()
+}
+
+// OpenDataDir opens the active data storage folder in the OS file explorer.
+func (a *App) OpenDataDir() error {
+	dir := a.store.BaseDir()
+	switch runtime.GOOS {
+	case "windows":
+		return exec.Command("explorer.exe", dir).Start()
+	case "darwin":
+		return exec.Command("open", dir).Start()
+	default:
+		return exec.Command("xdg-open", dir).Start()
+	}
+}
+
+// BrowseDataDir opens a native folder picker dialog for choosing a new data directory.
+func (a *App) BrowseDataDir() (string, error) {
+	if a.ctx == nil {
+		return "", errors.New("窗口上下文未就绪")
+	}
+	return wailsRuntime.OpenDirectoryDialog(a.ctx, wailsRuntime.OpenDialogOptions{
+		Title:            "选择 ElevenBox 数据存储目录",
+		DefaultDirectory: a.store.BaseDir(),
+	})
+}
+
+// SwitchDataDir switches data storage to a new folder, optionally migrating current data over.
+func (a *App) SwitchDataDir(newDir string, migrateData bool) (model.SwitchDataDirResult, error) {
+	wasRunning := a.runner.IsRunning()
+	if wasRunning {
+		_ = a.Disconnect()
+	}
+
+	res, err := a.store.SwitchDataDir(newDir, migrateData)
+	if err != nil {
+		return model.SwitchDataDirResult{}, err
+	}
+
+	a.runner.SetBaseDir(res.NewDir)
+	_, _ = core.EnsureRuleSets(res.NewDir)
+	_, _ = a.runner.ResolveCorePath(a.store.GetState().Settings.CorePath)
+	a.runner.AddLog("info", "storage", res.Message)
+
+	if wasRunning && len(a.store.GetState().Nodes) > 0 {
+		_ = a.Connect()
+	}
+	return res, nil
+}
+
+// ResetDefaultDataDir switches data storage back to the default ~/.elevenbox folder.
+func (a *App) ResetDefaultDataDir(migrateData bool) (model.SwitchDataDirResult, error) {
+	info := a.store.GetDataDirInfo()
+	return a.SwitchDataDir(info.DefaultDir, migrateData)
+}
+
 func (a *App) setError(msg string) {
 	a.mu.Lock()
 	a.lastError = msg
@@ -955,6 +1047,9 @@ func (a *App) setError(msg string) {
 }
 
 func (a *App) applyWindowTheme(theme string) {
+	if a.trayMgr != nil {
+		a.trayMgr.SetTheme(theme)
+	}
 	if a.ctx == nil {
 		return
 	}

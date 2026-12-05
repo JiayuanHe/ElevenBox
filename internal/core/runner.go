@@ -49,6 +49,13 @@ func NewRunner(baseDir string) *Runner {
 	}
 }
 
+// SetBaseDir updates the runtime working directory used for config and embedded core extraction.
+func (r *Runner) SetBaseDir(dir string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.baseDir = dir
+}
+
 // SetUnexpectedExitHandler registers a callback invoked if sing-box crashes while expected to run.
 func (r *Runner) SetUnexpectedExitHandler(fn func(err error)) {
 	r.mu.Lock()
@@ -354,40 +361,51 @@ type clashConnectionsResp struct {
 
 // PollTelemetry fetches live traffic and active connections from sing-box Clash API.
 func (r *Runner) PollTelemetry() (upSpeed, downSpeed, upTotal, downTotal int64, conns []model.ConnectionInfo) {
+	upSpeed, downSpeed, upTotal, downTotal, _, _, conns = r.PollTelemetryWithDelta()
+	return
+}
+
+// PollTelemetryWithDelta returns live traffic, exact incremental bytes since the previous poll, and active connections.
+func (r *Runner) PollTelemetryWithDelta() (upSpeed, downSpeed, upTotal, downTotal, deltaUp, deltaDown int64, conns []model.ConnectionInfo) {
 	r.mu.RLock()
 	running := r.running
 	port := r.clashAPIPort
 	r.mu.RUnlock()
 
 	if !running || port <= 0 {
-		return 0, 0, 0, 0, []model.ConnectionInfo{}
+		return 0, 0, 0, 0, 0, 0, []model.ConnectionInfo{}
 	}
 
 	client := &http.Client{Timeout: 800 * time.Millisecond}
 	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/connections", port))
 	if err != nil {
-		return r.cachedTraffic(), r.cachedDownSpeed(), r.lastUpTotal, r.lastDownTotal, []model.ConnectionInfo{}
+		return r.cachedTraffic(), r.cachedDownSpeed(), r.lastUpTotal, r.lastDownTotal, 0, 0, []model.ConnectionInfo{}
 	}
 	defer resp.Body.Close()
 
 	var payload clashConnectionsResp
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return 0, 0, 0, 0, []model.ConnectionInfo{}
+		return 0, 0, 0, 0, 0, 0, []model.ConnectionInfo{}
 	}
 
 	now := time.Now()
 	r.mu.Lock()
 	elapsed := now.Sub(r.lastSampleAt).Seconds()
+	if payload.UploadTotal >= r.lastUpTotal {
+		deltaUp = payload.UploadTotal - r.lastUpTotal
+	}
+	if payload.DownloadTotal >= r.lastDownTotal {
+		deltaDown = payload.DownloadTotal - r.lastDownTotal
+	}
 	if elapsed >= 0.2 {
-		if payload.UploadTotal >= r.lastUpTotal {
-			r.upSpeed = int64(float64(payload.UploadTotal-r.lastUpTotal) / elapsed)
-		}
-		if payload.DownloadTotal >= r.lastDownTotal {
-			r.downSpeed = int64(float64(payload.DownloadTotal-r.lastDownTotal) / elapsed)
-		}
+		r.upSpeed = int64(float64(deltaUp) / elapsed)
+		r.downSpeed = int64(float64(deltaDown) / elapsed)
 		r.lastUpTotal = payload.UploadTotal
 		r.lastDownTotal = payload.DownloadTotal
 		r.lastSampleAt = now
+	} else {
+		deltaUp = 0
+		deltaDown = 0
 	}
 	upSpeed = r.upSpeed
 	downSpeed = r.downSpeed
@@ -421,7 +439,7 @@ func (r *Runner) PollTelemetry() (upSpeed, downSpeed, upTotal, downTotal int64, 
 			Start:       c.Start,
 		})
 	}
-	return upSpeed, downSpeed, upTotal, downTotal, conns
+	return upSpeed, downSpeed, upTotal, downTotal, deltaUp, deltaDown, conns
 }
 
 func (r *Runner) cachedTraffic() int64 {

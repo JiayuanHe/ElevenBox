@@ -2,6 +2,8 @@ import type {
   AppSettings,
   AppState,
   ConnectionInfo,
+  DailyTrafficRecord,
+  DataDirInfo,
   EmergencyResult,
   LogEntry,
   NodeItem,
@@ -10,6 +12,7 @@ import type {
   RoutingConfig,
   RoutingMode,
   RuntimeStatus,
+  SwitchDataDirResult,
 } from '../types'
 
 interface WailsAppBinding {
@@ -39,6 +42,13 @@ interface WailsAppBinding {
   UpdateSettings: (settings: AppSettings) => Promise<void>
   EmergencyNetworkRecover: () => Promise<EmergencyResult>
   ExportSingBoxPreview: () => Promise<string>
+  GetTrafficHistory: () => Promise<DailyTrafficRecord[]>
+  ResetTrafficHistory: () => Promise<void>
+  GetDataDirInfo: () => Promise<DataDirInfo>
+  OpenDataDir: () => Promise<void>
+  BrowseDataDir: () => Promise<string>
+  SwitchDataDir: (newDir: string, migrateData: boolean) => Promise<SwitchDataDirResult>
+  ResetDefaultDataDir: (migrateData: boolean) => Promise<SwitchDataDirResult>
 }
 
 declare global {
@@ -167,6 +177,32 @@ const mockState: AppState = {
     theme: 'dark',
     logLevel: 'info',
   },
+  trafficHistory: [
+    {
+      date: new Date(Date.now() - 86400_000 * 2).toISOString().slice(0, 10),
+      upload: 42 * 1024 * 1024,
+      download: 380 * 1024 * 1024,
+      byGroup: {
+        ungrouped: { groupName: '高速专线', upload: 42 * 1024 * 1024, download: 380 * 1024 * 1024 },
+      },
+    },
+    {
+      date: new Date(Date.now() - 86400_000).toISOString().slice(0, 10),
+      upload: 76 * 1024 * 1024,
+      download: 620 * 1024 * 1024,
+      byGroup: {
+        ungrouped: { groupName: '高速专线', upload: 76 * 1024 * 1024, download: 620 * 1024 * 1024 },
+      },
+    },
+    {
+      date: new Date().toISOString().slice(0, 10),
+      upload: 18 * 1024 * 1024,
+      download: 142 * 1024 * 1024,
+      byGroup: {
+        ungrouped: { groupName: '高速专线', upload: 18 * 1024 * 1024, download: 142 * 1024 * 1024 },
+      },
+    },
+  ],
 }
 
 let mockConnected = false
@@ -211,6 +247,7 @@ export const bridge = {
           ...s.routing,
           customRules: Array.isArray(s.routing?.customRules) ? s.routing.customRules : [],
         },
+        trafficHistory: Array.isArray(s.trafficHistory) ? s.trafficHistory : [],
       }
     }
     return structuredClone(mockState)
@@ -576,5 +613,66 @@ export const bridge = {
       null,
       2,
     )
+  },
+
+  async getTrafficHistory(): Promise<DailyTrafficRecord[]> {
+    const app = getWailsApp()
+    if (app) {
+      const list = await app.GetTrafficHistory()
+      return Array.isArray(list) ? list : []
+    }
+    return structuredClone(mockState.trafficHistory)
+  },
+
+  async resetTrafficHistory(): Promise<void> {
+    const app = getWailsApp()
+    if (app) return app.ResetTrafficHistory()
+    mockState.trafficHistory = []
+  },
+
+  async getDataDirInfo(): Promise<DataDirInfo> {
+    const app = getWailsApp()
+    if (app) return app.GetDataDirInfo()
+    return {
+      currentDir: 'C:\\Users\\Demo\\.elevenbox',
+      defaultDir: 'C:\\Users\\Demo\\.elevenbox',
+      stateFilePath: 'C:\\Users\\Demo\\.elevenbox\\state.json',
+      isCustom: false,
+    }
+  },
+
+  async openDataDir(): Promise<void> {
+    const app = getWailsApp()
+    if (app) return app.OpenDataDir()
+  },
+
+  async browseDataDir(): Promise<string> {
+    const app = getWailsApp()
+    if (app) return app.BrowseDataDir()
+    return 'D:\\ElevenBoxData'
+  },
+
+  async switchDataDir(newDir: string, migrateData: boolean): Promise<SwitchDataDirResult> {
+    const app = getWailsApp()
+    if (app) return app.SwitchDataDir(newDir, migrateData)
+    return {
+      success: true,
+      newDir,
+      previousDir: 'C:\\Users\\Demo\\.elevenbox',
+      migrated: migrateData,
+      message: `预览模式：数据目录已切换至 ${newDir}`,
+    }
+  },
+
+  async resetDefaultDataDir(migrateData: boolean): Promise<SwitchDataDirResult> {
+    const app = getWailsApp()
+    if (app) return app.ResetDefaultDataDir(migrateData)
+    return {
+      success: true,
+      newDir: 'C:\\Users\\Demo\\.elevenbox',
+      previousDir: 'D:\\ElevenBoxData',
+      migrated: migrateData,
+      message: '已恢复默认数据目录',
+    }
   },
 }

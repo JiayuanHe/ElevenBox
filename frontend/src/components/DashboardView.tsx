@@ -12,13 +12,21 @@ import {
   Wifi,
   Zap,
 } from 'lucide-react'
-import type { AppState, ProxyTakeoverMode, RoutingMode, RuntimeStatus } from '../types'
+import type {
+  AppState,
+  DailyTrafficRecord,
+  ProxyTakeoverMode,
+  RoutingMode,
+  RuntimeStatus,
+} from '../types'
 import { formatBytes, formatDuration, formatSpeed } from '../lib/format'
 import { TrafficSparkline } from './TrafficSparkline'
+import { DailyTrafficCard } from './DailyTrafficCard'
 
 interface Props {
   state: AppState
   status: RuntimeStatus
+  trafficHistory: DailyTrafficRecord[]
   downHistory: number[]
   upHistory: number[]
   busy: boolean
@@ -28,6 +36,7 @@ interface Props {
   onRelaunchAsAdmin: () => void
   onSelectFastest: () => void
   onEmergencyRecover: () => void
+  onResetTrafficHistory: () => void
   onGoNodes: () => void
 }
 
@@ -40,6 +49,7 @@ const MODE_OPTIONS: { id: RoutingMode; label: string }[] = [
 export function DashboardView({
   state,
   status,
+  trafficHistory,
   downHistory,
   upHistory,
   busy,
@@ -49,6 +59,7 @@ export function DashboardView({
   onRelaunchAsAdmin,
   onSelectFastest,
   onEmergencyRecover,
+  onResetTrafficHistory,
   onGoNodes,
 }: Props) {
   const activeNode = state.nodes.find((n) => n.id === state.selectedNodeId)
@@ -369,6 +380,13 @@ export function DashboardView({
           </div>
         </div>
       </div>
+
+      {/* Daily & Per-Group Traffic Statistics */}
+      <DailyTrafficCard
+        history={trafficHistory}
+        subscriptions={state.subscriptions}
+        onResetHistory={onResetTrafficHistory}
+      />
     </div>
   )
 }

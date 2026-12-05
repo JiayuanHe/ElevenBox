@@ -70,12 +70,41 @@ export interface AppSettings {
   logLevel: string
 }
 
+export interface GroupTrafficBucket {
+  groupName: string
+  upload: number
+  download: number
+}
+
+export interface DailyTrafficRecord {
+  date: string
+  upload: number
+  download: number
+  byGroup: Record<string, GroupTrafficBucket>
+}
+
+export interface DataDirInfo {
+  currentDir: string
+  defaultDir: string
+  stateFilePath: string
+  isCustom: boolean
+}
+
+export interface SwitchDataDirResult {
+  success: boolean
+  newDir: string
+  previousDir: string
+  migrated: boolean
+  message: string
+}
+
 export interface AppState {
   selectedNodeId: string
   nodes: NodeItem[]
   subscriptions: SubscriptionItem[]
   routing: RoutingConfig
   settings: AppSettings
+  trafficHistory: DailyTrafficRecord[]
 }
 
 export interface RuntimeStatus {

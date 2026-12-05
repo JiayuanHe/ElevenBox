@@ -2,36 +2,65 @@ package storage
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
+	"time"
 
 	"elevenbox/internal/model"
 )
 
-// Store handles thread-safe persistence of ElevenBox state.
-type Store struct {
-	mu       sync.RWMutex
-	baseDir  string
-	filePath string
-	state    model.AppState
+type bootstrapConfig struct {
+	DataDir string `json:"dataDir"`
 }
 
-// NewStore initializes the store under the user's home config directory.
+// Store handles thread-safe persistence of ElevenBox state and custom data directory switching.
+type Store struct {
+	mu               sync.RWMutex
+	defaultDir       string
+	bootstrapPath    string
+	baseDir          string
+	filePath         string
+	state            model.AppState
+	lastTrafficFlush time.Time
+	trafficDirty     bool
+}
+
+// NewStore initializes the store, respecting any custom dataDir saved in bootstrap.json.
 func NewStore() (*Store, error) {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		homeDir = "."
 	}
-	baseDir := filepath.Join(homeDir, ".elevenbox")
-	if err := os.MkdirAll(baseDir, 0o755); err != nil {
+	defaultDir := filepath.Join(homeDir, ".elevenbox")
+	if err := os.MkdirAll(defaultDir, 0o755); err != nil {
 		return nil, err
 	}
 
+	bootstrapPath := filepath.Join(defaultDir, "bootstrap.json")
+	activeDir := defaultDir
+
+	if raw, err := os.ReadFile(bootstrapPath); err == nil {
+		var b bootstrapConfig
+		if json.Unmarshal(raw, &b) == nil && strings.TrimSpace(b.DataDir) != "" {
+			candidate := filepath.Clean(strings.TrimSpace(b.DataDir))
+			if mkErr := os.MkdirAll(candidate, 0o755); mkErr == nil {
+				activeDir = candidate
+			}
+		}
+	}
+
 	s := &Store{
-		baseDir:  baseDir,
-		filePath: filepath.Join(baseDir, "state.json"),
-		state:    DefaultState(),
+		defaultDir:       defaultDir,
+		bootstrapPath:    bootstrapPath,
+		baseDir:          activeDir,
+		filePath:         filepath.Join(activeDir, "state.json"),
+		state:            DefaultState(),
+		lastTrafficFlush: time.Now(),
 	}
 
 	if err := s.load(); err != nil && !os.IsNotExist(err) {
@@ -43,8 +72,9 @@ func NewStore() (*Store, error) {
 // DefaultState returns a ready-to-use, safe default configuration.
 func DefaultState() model.AppState {
 	return model.AppState{
-		Nodes:         []model.Node{},
-		Subscriptions: []model.Subscription{},
+		Nodes:          []model.Node{},
+		Subscriptions:  []model.Subscription{},
+		TrafficHistory: []model.DailyTrafficRecord{},
 		Routing: model.RoutingConfig{
 			Mode:      model.RoutingModeRule,
 			BypassLAN: true,
@@ -78,12 +108,12 @@ func DefaultState() model.AppState {
 			},
 		},
 		Settings: model.AppSettings{
-			MixedPort:       7890,
-			ClashAPIPort:    9090,
-			SystemProxy:     true,
-			TunEnabled:      false,
-			TunStack:        "gvisor",
-			TunStrictRoute:  false,
+			MixedPort:          7890,
+			ClashAPIPort:       9090,
+			SystemProxy:        true,
+			TunEnabled:         false,
+			TunStack:           "gvisor",
+			TunStrictRoute:     false,
 			AutoHealthCheck:    true,
 			AutoRollback:       true,
 			AutoSelectBest:     true,
@@ -91,21 +121,129 @@ func DefaultState() model.AppState {
 			AutoStart:          true,
 			AutoConnectOnStart: true,
 			AllowLAN:           false,
-			CorePath:        "",
-			Theme:           "dark",
-			LogLevel:        "info",
+			CorePath:           "",
+			Theme:              "dark",
+			LogLevel:           "info",
 		},
 	}
 }
 
 func (s *Store) BaseDir() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.baseDir
+}
+
+func (s *Store) GetDataDirInfo() model.DataDirInfo {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	isCustom := !strings.EqualFold(filepath.Clean(s.baseDir), filepath.Clean(s.defaultDir))
+	return model.DataDirInfo{
+		CurrentDir:    s.baseDir,
+		DefaultDir:    s.defaultDir,
+		StateFilePath: s.filePath,
+		IsCustom:      isCustom,
+	}
+}
+
+// SwitchDataDir switches the active storage folder, optionally migrating current state.json over.
+func (s *Store) SwitchDataDir(newDir string, migrateData bool) (model.SwitchDataDirResult, error) {
+	cleaned := filepath.Clean(strings.TrimSpace(newDir))
+	if cleaned == "" || cleaned == "." {
+		return model.SwitchDataDirResult{}, errors.New("请输入或选择有效的目标目录")
+	}
+	absDir, err := filepath.Abs(cleaned)
+	if err != nil {
+		return model.SwitchDataDirResult{}, fmt.Errorf("解析目录路径失败: %w", err)
+	}
+
+	if err := os.MkdirAll(absDir, 0o755); err != nil {
+		return model.SwitchDataDirResult{}, fmt.Errorf("无法创建目标目录（请检查权限）: %w", err)
+	}
+
+	// Verify directory is writable
+	probeFile := filepath.Join(absDir, ".elevenbox-write-test")
+	if err := os.WriteFile(probeFile, []byte("ok"), 0o644); err != nil {
+		return model.SwitchDataDirResult{}, fmt.Errorf("目标目录不可写: %w", err)
+	}
+	_ = os.Remove(probeFile)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	prevDir := s.baseDir
+	if strings.EqualFold(filepath.Clean(prevDir), filepath.Clean(absDir)) {
+		return model.SwitchDataDirResult{
+			Success:  true,
+			NewDir:   absDir,
+			Previous: prevDir,
+			Migrated: false,
+			Message:  "当前已经在使用该数据目录，无需切换",
+		}, nil
+	}
+
+	// Flush current state first so old folder keeps a clean backup
+	_ = s.saveLocked()
+	s.trafficDirty = false
+
+	newStatePath := filepath.Join(absDir, "state.json")
+	migrated := false
+
+	if migrateData {
+		s.baseDir = absDir
+		s.filePath = newStatePath
+		if err := s.saveLocked(); err != nil {
+			s.baseDir = prevDir
+			s.filePath = filepath.Join(prevDir, "state.json")
+			return model.SwitchDataDirResult{}, fmt.Errorf("迁移数据到新目录失败: %w", err)
+		}
+		migrated = true
+	} else {
+		s.baseDir = absDir
+		s.filePath = newStatePath
+		// Load existing state if present in target directory, otherwise start fresh with defaults
+		if _, err := os.Stat(newStatePath); err == nil {
+			if loadErr := s.loadLocked(); loadErr != nil {
+				s.state = DefaultState()
+			}
+		} else {
+			s.state = DefaultState()
+			_ = s.saveLocked()
+		}
+	}
+
+	// Persist bootstrap pointer
+	isDefault := strings.EqualFold(filepath.Clean(absDir), filepath.Clean(s.defaultDir))
+	if isDefault {
+		_ = os.Remove(s.bootstrapPath)
+	} else {
+		bBytes, _ := json.MarshalIndent(bootstrapConfig{DataDir: absDir}, "", "  ")
+		if err := os.WriteFile(s.bootstrapPath, bBytes, 0o644); err != nil {
+			return model.SwitchDataDirResult{}, fmt.Errorf("保存目录引导配置失败: %w", err)
+		}
+	}
+
+	msg := fmt.Sprintf("数据目录已切换至 %s（原目录数据已保留作为备份）", absDir)
+	if migrated {
+		msg = fmt.Sprintf("已将节点、规则与流量统计迁移并切换至 %s（原目录备份已保留）", absDir)
+	}
+
+	return model.SwitchDataDirResult{
+		Success:  true,
+		NewDir:   absDir,
+		Previous: prevDir,
+		Migrated: migrated,
+		Message:  msg,
+	}, nil
 }
 
 func (s *Store) load() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.loadLocked()
+}
 
+func (s *Store) loadLocked() error {
 	raw, err := os.ReadFile(s.filePath)
 	if err != nil {
 		return err
@@ -131,7 +269,6 @@ func (s *Store) load() error {
 		}
 	}
 
-	// Fill safe defaults if fields are zeroed from older state files
 	def := DefaultState()
 	if loaded.Settings.MixedPort == 0 {
 		loaded.Settings.MixedPort = def.Settings.MixedPort
@@ -159,6 +296,14 @@ func (s *Store) load() error {
 	}
 	if loaded.Routing.CustomRules == nil {
 		loaded.Routing.CustomRules = []model.RoutingRule{}
+	}
+	if loaded.TrafficHistory == nil {
+		loaded.TrafficHistory = []model.DailyTrafficRecord{}
+	}
+	for i := range loaded.TrafficHistory {
+		if loaded.TrafficHistory[i].ByGroup == nil {
+			loaded.TrafficHistory[i].ByGroup = map[string]model.GroupTrafficBucket{}
+		}
 	}
 
 	// Backfill GroupName on existing nodes from saved subscriptions
@@ -193,7 +338,90 @@ func (s *Store) GetState() model.AppState {
 	cp.Routing.CustomRules = make([]model.RoutingRule, len(s.state.Routing.CustomRules))
 	copy(cp.Routing.CustomRules, s.state.Routing.CustomRules)
 
+	cp.TrafficHistory = make([]model.DailyTrafficRecord, len(s.state.TrafficHistory))
+	for i, rec := range s.state.TrafficHistory {
+		recCopy := rec
+		recCopy.ByGroup = make(map[string]model.GroupTrafficBucket, len(rec.ByGroup))
+		for k, v := range rec.ByGroup {
+			recCopy.ByGroup[k] = v
+		}
+		cp.TrafficHistory[i] = recCopy
+	}
+
 	return cp
+}
+
+// RecordTrafficDelta accumulates upload/download bytes into today's daily total and group bucket.
+func (s *Store) RecordTrafficDelta(date string, groupID string, groupName string, deltaUp, deltaDown int64) {
+	if deltaUp <= 0 && deltaDown <= 0 {
+		return
+	}
+	if groupID == "" {
+		groupID = "ungrouped"
+	}
+	if strings.TrimSpace(groupName) == "" {
+		groupName = "未分组节点"
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx := -1
+	for i := range s.state.TrafficHistory {
+		if s.state.TrafficHistory[i].Date == date {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		s.state.TrafficHistory = append(s.state.TrafficHistory, model.DailyTrafficRecord{
+			Date:    date,
+			ByGroup: map[string]model.GroupTrafficBucket{},
+		})
+		idx = len(s.state.TrafficHistory) - 1
+	}
+
+	rec := &s.state.TrafficHistory[idx]
+	if rec.ByGroup == nil {
+		rec.ByGroup = map[string]model.GroupTrafficBucket{}
+	}
+	rec.Upload += deltaUp
+	rec.Download += deltaDown
+
+	bucket := rec.ByGroup[groupID]
+	bucket.GroupName = groupName
+	bucket.Upload += deltaUp
+	bucket.Download += deltaDown
+	rec.ByGroup[groupID] = bucket
+
+	// Keep sorted and retain latest 30 days
+	if len(s.state.TrafficHistory) > 30 {
+		sort.Slice(s.state.TrafficHistory, func(i, j int) bool {
+			return s.state.TrafficHistory[i].Date < s.state.TrafficHistory[j].Date
+		})
+		s.state.TrafficHistory = s.state.TrafficHistory[len(s.state.TrafficHistory)-30:]
+	}
+
+	s.trafficDirty = true
+	if time.Since(s.lastTrafficFlush) >= 15*time.Second {
+		if err := s.saveLocked(); err == nil {
+			s.lastTrafficFlush = time.Now()
+			s.trafficDirty = false
+		}
+	}
+}
+
+// Flush persists any buffered traffic statistics immediately.
+func (s *Store) Flush() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.trafficDirty {
+		return
+	}
+	if err := s.saveLocked(); err == nil {
+		s.lastTrafficFlush = time.Now()
+		s.trafficDirty = false
+	}
 }
 
 // Update mutates the state under a write lock and persists it atomically.
@@ -202,6 +430,8 @@ func (s *Store) Update(fn func(*model.AppState)) error {
 	defer s.mu.Unlock()
 
 	fn(&s.state)
+	s.trafficDirty = false
+	s.lastTrafficFlush = time.Now()
 	return s.saveLocked()
 }
 
