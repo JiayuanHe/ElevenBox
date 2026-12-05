@@ -28,7 +28,7 @@ export function TrafficSparkline({ downHistory, upHistory }: Props) {
     <svg viewBox={`0 0 ${width} ${height}`} className="h-28 w-full overflow-visible">
       <defs>
         <linearGradient id="downGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#10b981" stopOpacity="0.32" />
+          <stop offset="0%" stopColor="#10b981" stopOpacity="0.28" />
           <stop offset="100%" stopColor="#10b981" stopOpacity="0.0" />
         </linearGradient>
       </defs>
@@ -40,7 +40,7 @@ export function TrafficSparkline({ downHistory, upHistory }: Props) {
           y1={height * ratio}
           y2={height * ratio}
           stroke="currentColor"
-          className="text-slate-800/80"
+          className="text-slate-200 dark:text-slate-800/80"
           strokeDasharray="3 4"
         />
       ))}
@@ -59,7 +59,7 @@ export function TrafficSparkline({ downHistory, upHistory }: Props) {
         <path
           d={upLine}
           fill="none"
-          stroke="#38bdf8"
+          stroke="#0ea5e9"
           strokeWidth="1.8"
           strokeLinecap="round"
           strokeLinejoin="round"

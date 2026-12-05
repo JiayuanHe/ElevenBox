@@ -117,6 +117,9 @@ func (a *App) startup(ctx context.Context) {
 		a.runner.AddLog("warn", "app", fmt.Sprintf("同步开机自启设置失败: %v", err))
 	}
 
+	// Apply saved window theme (dark by default, light for daytime white style)
+	a.applyWindowTheme(st.Settings.Theme)
+
 	go func() {
 		if p, ok := a.runner.ResolveCorePath(st.Settings.CorePath); ok {
 			a.runner.AddLog("info", "core", fmt.Sprintf("sing-box 内核已就绪: %s", p))
@@ -882,6 +885,10 @@ func (a *App) UpdateSettings(settings model.AppSettings) error {
 		a.runner.AddLog("info", "settings", fmt.Sprintf("开机自动启动已设置为: %v", settings.AutoStart))
 	}
 
+	if prev.Theme != settings.Theme {
+		a.applyWindowTheme(settings.Theme)
+	}
+
 	if err := a.store.Update(func(s *model.AppState) {
 		s.Settings = settings
 	}); err != nil {
@@ -945,6 +952,19 @@ func (a *App) setError(msg string) {
 	a.mu.Lock()
 	a.lastError = msg
 	a.mu.Unlock()
+}
+
+func (a *App) applyWindowTheme(theme string) {
+	if a.ctx == nil {
+		return
+	}
+	if theme == "light" {
+		wailsRuntime.WindowSetLightTheme(a.ctx)
+		wailsRuntime.WindowSetBackgroundColour(a.ctx, 248, 250, 252, 255)
+	} else {
+		wailsRuntime.WindowSetDarkTheme(a.ctx)
+		wailsRuntime.WindowSetBackgroundColour(a.ctx, 11, 15, 25, 255)
+	}
 }
 
 func findNodeByID(nodes []model.Node, id string) (model.Node, bool) {

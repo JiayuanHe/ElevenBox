@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Activity, Gauge, Globe, Settings, Split } from 'lucide-react'
+import { Activity, Gauge, Globe, Moon, Settings, Split, Sun } from 'lucide-react'
 import type {
   AppSettings,
   AppState,
@@ -58,6 +58,22 @@ export default function App() {
   const [testingMode, setTestingMode] = useState<'idle' | 'latency' | 'speed'>('idle')
   const [testingNodeId, setTestingNodeId] = useState<string | null>(null)
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
+
+  const isLightTheme = state?.settings.theme === 'light'
+
+  // Sync HTML root class and browser favicon with active theme (dark by default)
+  useEffect(() => {
+    const root = document.documentElement
+    if (isLightTheme) {
+      root.classList.remove('dark')
+    } else {
+      root.classList.add('dark')
+    }
+    const iconLink = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
+    if (iconLink) {
+      iconLink.href = isLightTheme ? '/logo-light.png' : '/logo.png'
+    }
+  }, [isLightTheme])
 
   const notify = useCallback((type: 'ok' | 'err', text: string) => {
     setToast({ type, text })
@@ -147,12 +163,23 @@ export default function App() {
 
   const handleUpdateSettings = async (next: AppSettings) => {
     try {
+      const prevTheme = state?.settings.theme
       await bridge.updateSettings(next)
       await refreshState()
-      notify('ok', '设置已更新')
+      if (prevTheme && prevTheme !== next.theme) {
+        notify('ok', next.theme === 'light' ? '已切换为白天（白色）主题' : '已切换为夜晚（暗色）主题')
+      } else {
+        notify('ok', '设置已更新')
+      }
     } catch (err) {
       notify('err', String(err))
     }
+  }
+
+  const handleQuickToggleTheme = () => {
+    if (!state) return
+    const nextTheme = state.settings.theme === 'light' ? 'dark' : 'light'
+    void handleUpdateSettings({ ...state.settings, theme: nextTheme })
   }
 
   const handleImport = async (name: string, content: string) => {
@@ -280,25 +307,31 @@ export default function App() {
 
   if (!state) {
     return (
-      <div className="flex h-screen items-center justify-center bg-slate-950 text-sm text-slate-400">
+      <div className="flex h-screen items-center justify-center bg-slate-50 text-sm text-slate-500 dark:bg-slate-950 dark:text-slate-400">
         正在加载 ElevenBox...
       </div>
     )
   }
 
   return (
-    <div className="flex h-screen bg-slate-950 text-slate-100">
+    <div className="flex h-screen bg-slate-50 text-slate-900 transition-colors duration-200 dark:bg-slate-950 dark:text-slate-100">
       {/* Sidebar */}
-      <aside className="flex w-56 shrink-0 flex-col border-r border-slate-800/80 bg-slate-950 px-3 py-5">
+      <aside className="flex w-56 shrink-0 flex-col border-r border-slate-200/90 bg-white px-3 py-5 transition-colors duration-200 dark:border-slate-800/80 dark:bg-slate-950">
         <div className="mb-6 flex items-center gap-3 px-2">
           <img
-            src="/logo.png"
+            src={isLightTheme ? '/logo-light.png' : '/logo.png'}
             alt="ElevenBox"
-            className="h-10 w-10 rounded-xl shadow-lg shadow-emerald-500/20"
+            className={`h-10 w-10 rounded-xl transition-all ${
+              isLightTheme
+                ? 'border border-slate-200/80 shadow-sm'
+                : 'shadow-lg shadow-emerald-500/20'
+            }`}
           />
           <div>
-            <div className="text-base font-bold tracking-tight text-slate-100">ElevenBox</div>
-            <div className="text-[11px] text-slate-400">
+            <div className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">
+              ElevenBox
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
               {isWailsRuntime()
                 ? status.isAdmin
                   ? '管理员模式 · sing-box'
@@ -318,8 +351,8 @@ export default function App() {
                 onClick={() => setTab(item.id)}
                 className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all ${
                   active
-                    ? 'bg-slate-800/90 text-emerald-300 shadow-sm'
-                    : 'text-slate-400 hover:bg-slate-900 hover:text-slate-100'
+                    ? 'bg-emerald-50 text-emerald-700 shadow-2xs dark:bg-slate-800/90 dark:text-emerald-300 dark:shadow-sm'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-900 dark:hover:text-slate-100'
                 }`}
               >
                 <Icon className="h-4 w-4" />
@@ -329,20 +362,42 @@ export default function App() {
           })}
         </nav>
 
-        <div className="mt-auto rounded-xl border border-slate-800/80 bg-slate-900/50 p-3 text-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-slate-400">连接状态</span>
-            <span className="flex items-center gap-1.5 font-medium">
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  status.connected ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]' : 'bg-slate-600'
-                }`}
-              />
-              {status.connected ? '已连接' : '未连接'}
+        {/* Quick Theme Toggle + Connection Status Card */}
+        <div className="mt-auto space-y-2.5">
+          <button
+            type="button"
+            onClick={handleQuickToggleTheme}
+            title="快速切换白天/夜晚主题"
+            className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-100 dark:border-slate-800/80 dark:bg-slate-900/50 dark:text-slate-300 dark:hover:border-slate-700 dark:hover:bg-slate-900"
+          >
+            <span className="flex items-center gap-2">
+              {isLightTheme ? (
+                <Sun className="h-3.5 w-3.5 text-amber-500" />
+              ) : (
+                <Moon className="h-3.5 w-3.5 text-indigo-400" />
+              )}
+              {isLightTheme ? '白天模式' : '夜晚模式'}
             </span>
-          </div>
-          <div className="mt-1.5 truncate text-[11px] text-slate-500">
-            {status.activeNodeName || '尚未选择节点'}
+            <span className="text-[11px] text-slate-400">切换</span>
+          </button>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 text-xs dark:border-slate-800/80 dark:bg-slate-900/50">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500 dark:text-slate-400">连接状态</span>
+              <span className="flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-100">
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    status.connected
+                      ? 'bg-emerald-500 shadow-[0_0_8px_#10b981] dark:bg-emerald-400'
+                      : 'bg-slate-300 dark:bg-slate-600'
+                  }`}
+                />
+                {status.connected ? '已连接' : '未连接'}
+              </span>
+            </div>
+            <div className="mt-1.5 truncate text-[11px] text-slate-500">
+              {status.activeNodeName || '尚未选择节点'}
+            </div>
           </div>
         </div>
       </aside>
@@ -410,8 +465,8 @@ export default function App() {
           <div
             className={`fixed bottom-5 right-5 z-50 rounded-xl border px-4 py-2.5 text-sm font-medium shadow-xl backdrop-blur-md ${
               toast.type === 'ok'
-                ? 'border-emerald-500/40 bg-slate-900/95 text-emerald-300'
-                : 'border-rose-500/40 bg-slate-900/95 text-rose-300'
+                ? 'border-emerald-200 bg-white/95 text-emerald-700 dark:border-emerald-500/40 dark:bg-slate-900/95 dark:text-emerald-300'
+                : 'border-rose-200 bg-white/95 text-rose-600 dark:border-rose-500/40 dark:bg-slate-900/95 dark:text-rose-300'
             }`}
           >
             {toast.text}

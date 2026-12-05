@@ -1,6 +1,13 @@
 import { useState } from 'react'
 import { AlertCircle, Code2, Plus, Search, ShieldBan, Split, Trash2, X } from 'lucide-react'
-import type { RouteTestResult, RoutingConfig, RoutingMode, RoutingRule, RuleAction, RuleMatchType } from '../types'
+import type {
+  RouteTestResult,
+  RoutingConfig,
+  RoutingMode,
+  RoutingRule,
+  RuleAction,
+  RuleMatchType,
+} from '../types'
 
 interface Props {
   routing: RoutingConfig
@@ -22,17 +29,17 @@ const ACTION_META: Record<RuleAction, { label: string; short: string; cls: strin
   direct: {
     label: '白名单（直连不走代理）',
     short: '白名单 · 直连',
-    cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+    cls: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30',
   },
   proxy: {
     label: '黑名单（强制走代理）',
     short: '黑名单 · 代理',
-    cls: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+    cls: 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/30',
   },
   block: {
     label: '屏蔽拦截',
     short: '拦截屏蔽',
-    cls: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+    cls: 'bg-rose-50 text-rose-600 border-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30',
   },
 }
 
@@ -128,14 +135,16 @@ export function RoutingView({
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-base font-semibold text-slate-100">可视化智能分流</h2>
-          <p className="text-xs text-slate-400">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            可视化智能分流
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
             白名单 = 直连不走代理 · 黑名单 = 强制走代理（自定义规则优先级最高，可覆盖内置规则）
           </p>
         </div>
         <button
           onClick={openPreview}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-300 transition hover:border-slate-700 hover:text-slate-100"
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 shadow-2xs transition hover:border-slate-300 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:shadow-none dark:hover:border-slate-700 dark:hover:text-slate-100"
         >
           <Code2 className="h-3.5 w-3.5" />
           预览编译配置
@@ -144,9 +153,9 @@ export function RoutingView({
 
       {/* Mode Hint Banner if user is in Global or Direct mode */}
       {routing.mode !== 'rule' && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-800 dark:border-amber-500/35 dark:bg-amber-500/10 dark:text-amber-200">
           <div className="flex items-center gap-2">
-            <AlertCircle className="h-4 w-4 shrink-0 text-amber-400" />
+            <AlertCircle className="h-4 w-4 shrink-0 text-amber-500 dark:text-amber-400" />
             <span>
               {routing.mode === 'global'
                 ? '当前处于「全局代理」模式：内置国内直连规则已暂停（仅自定义白名单直连）。若希望百度/国内大厂不走代理，请切回智能分流。'
@@ -155,7 +164,7 @@ export function RoutingView({
           </div>
           <button
             onClick={() => onChangeMode('rule')}
-            className="rounded-lg bg-emerald-500 px-3 py-1 font-semibold text-slate-950 transition hover:bg-emerald-400"
+            className="rounded-lg bg-emerald-500 px-3 py-1 font-semibold text-white transition hover:bg-emerald-600 dark:text-slate-950 dark:hover:bg-emerald-400"
           >
             切回智能分流
           </button>
@@ -189,17 +198,23 @@ export function RoutingView({
             onClick={() => toggleFlag(item.key)}
             className={`flex items-start justify-between rounded-2xl border p-4 text-left transition ${
               item.active
-                ? 'border-emerald-500/40 bg-emerald-500/10'
-                : 'border-slate-800 bg-slate-900/60 hover:border-slate-700'
+                ? 'border-emerald-500/50 bg-emerald-50/70 shadow-2xs dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:shadow-none'
+                : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700'
             }`}
           >
             <div className="pr-3">
-              <div className="text-sm font-medium text-slate-100">{item.title}</div>
-              <div className="mt-1 text-xs leading-relaxed text-slate-400">{item.desc}</div>
+              <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                {item.title}
+              </div>
+              <div className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                {item.desc}
+              </div>
             </div>
             <span
               className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                item.active ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-400'
+                item.active
+                  ? 'bg-emerald-500 text-white dark:text-slate-950'
+                  : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
               }`}
             >
               {item.active ? '开启' : '关闭'}
@@ -211,7 +226,7 @@ export function RoutingView({
       {/* Domain Route Tester */}
       <form
         onSubmit={handleTest}
-        className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-slate-800/90 bg-slate-900/50 px-4 py-3"
+        className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-2xs dark:border-slate-800/90 dark:bg-slate-900/50 dark:shadow-none"
       >
         <Search className="h-4 w-4 shrink-0 text-slate-400" />
         <input
@@ -219,23 +234,23 @@ export function RoutingView({
           value={testInput}
           onChange={(e) => setTestInput(e.target.value)}
           placeholder="测试任意网站走向，如：www.baidu.com 或 github.com"
-          className="min-w-[220px] flex-1 bg-transparent text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
+          className="min-w-[220px] flex-1 bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
         />
         <button
           type="submit"
-          className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-emerald-500/50 hover:text-emerald-300"
+          className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:border-emerald-500/50 hover:text-emerald-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:text-emerald-300"
         >
           检测分流结果
         </button>
         {testResult && (
-          <div className="flex w-full items-center gap-2 border-t border-slate-800/80 pt-2.5 text-xs">
+          <div className="flex w-full items-center gap-2 border-t border-slate-100 pt-2.5 text-xs dark:border-slate-800/80">
             <span
               className={`rounded-md border px-2 py-0.5 font-semibold ${
                 testResult.action === 'direct'
-                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300'
                   : testResult.action === 'proxy'
-                    ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
-                    : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                    ? 'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-300'
+                    : 'border-rose-200 bg-rose-50 text-rose-600 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300'
               }`}
             >
               {testResult.action === 'direct'
@@ -244,8 +259,8 @@ export function RoutingView({
                   ? '走代理节点'
                   : '拦截屏蔽'}
             </span>
-            <span className="font-mono text-slate-200">{testResult.domain}</span>
-            <span className="text-slate-400">— {testResult.reason}</span>
+            <span className="font-mono text-slate-800 dark:text-slate-200">{testResult.domain}</span>
+            <span className="text-slate-500 dark:text-slate-400">— {testResult.reason}</span>
           </div>
         )}
       </form>
@@ -253,20 +268,22 @@ export function RoutingView({
       {/* Add Custom Rule Form */}
       <form
         onSubmit={addRule}
-        className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 space-y-3"
+        className="space-y-3 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900/60 dark:shadow-none"
       >
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-            <Split className="h-3.5 w-3.5 text-emerald-400" />
+          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <Split className="h-3.5 w-3.5 text-emerald-500 dark:text-emerald-400" />
             添加自定义白名单 / 黑名单规则
           </div>
-          <span className="text-[11px] text-slate-500">支持直接粘贴完整网址，会自动提取域名</span>
+          <span className="text-[11px] text-slate-400 dark:text-slate-500">
+            支持直接粘贴完整网址，会自动提取域名
+          </span>
         </div>
         <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12">
           <select
             value={action}
             onChange={(e) => setAction(e.target.value as RuleAction)}
-            className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-emerald-500/60 focus:outline-none md:col-span-3"
+            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 md:col-span-3"
           >
             <option value="direct">白名单（直连不走代理）</option>
             <option value="proxy">黑名单（强制走代理）</option>
@@ -275,7 +292,7 @@ export function RoutingView({
           <select
             value={matchType}
             onChange={(e) => setMatchType(e.target.value as RuleMatchType)}
-            className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-emerald-500/60 focus:outline-none md:col-span-2"
+            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 md:col-span-2"
           >
             {Object.entries(MATCH_LABELS).map(([k, label]) => (
               <option key={k} value={k}>
@@ -288,19 +305,19 @@ export function RoutingView({
             value={value}
             onChange={(e) => setValue(e.target.value)}
             placeholder="例如：claude.ai 或 company.com"
-            className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500/60 focus:outline-none md:col-span-3"
+            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 md:col-span-3"
           />
           <input
             type="text"
             value={note}
             onChange={(e) => setNote(e.target.value)}
             placeholder="备注（可选）"
-            className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500/60 focus:outline-none md:col-span-2"
+            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 md:col-span-2"
           />
           <button
             type="submit"
             disabled={!value.trim()}
-            className="inline-flex items-center justify-center gap-1 rounded-xl bg-emerald-500 px-3 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50 md:col-span-2"
+            className="inline-flex items-center justify-center gap-1 rounded-xl bg-emerald-500 px-3 py-2 text-sm font-semibold text-white transition hover:bg-emerald-600 disabled:opacity-50 dark:text-slate-950 dark:hover:bg-emerald-400 md:col-span-2"
           >
             <Plus className="h-4 w-4" />
             添加
@@ -317,8 +334,8 @@ export function RoutingView({
               onClick={() => setFilterAction(tab)}
               className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
                 filterAction === tab
-                  ? 'bg-slate-100 text-slate-950'
-                  : 'bg-slate-900 text-slate-400 hover:text-slate-100'
+                  ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950'
+                  : 'border border-slate-200 bg-white text-slate-600 hover:text-slate-900 dark:border-transparent dark:bg-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
               }`}
             >
               {tab === 'all' ? `全部 (${routing.customRules.length})` : ACTION_META[tab].label}
@@ -328,7 +345,7 @@ export function RoutingView({
 
         <div className="space-y-2">
           {filteredRules.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-slate-800 p-8 text-center text-xs text-slate-500">
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 p-8 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-transparent">
               当前分类下暂无自定义规则
             </div>
           ) : (
@@ -337,8 +354,8 @@ export function RoutingView({
                 key={rule.id}
                 className={`flex items-center justify-between rounded-xl border px-4 py-3 transition ${
                   rule.enabled
-                    ? 'border-slate-800 bg-slate-900/60'
-                    : 'border-slate-800/50 bg-slate-950/40 opacity-60'
+                    ? 'border-slate-200 bg-white shadow-2xs dark:border-slate-800 dark:bg-slate-900/60 dark:shadow-none'
+                    : 'border-slate-200/60 bg-slate-50 opacity-60 dark:border-slate-800/50 dark:bg-slate-950/40'
                 }`}
               >
                 <div className="flex min-w-0 items-center gap-3">
@@ -353,10 +370,12 @@ export function RoutingView({
                   >
                     {ACTION_META[rule.action].short}
                   </span>
-                  <span className="shrink-0 rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
+                  <span className="shrink-0 rounded bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                     {MATCH_LABELS[rule.matchType]}
                   </span>
-                  <span className="truncate font-mono text-sm text-slate-100">{rule.value}</span>
+                  <span className="truncate font-mono text-sm text-slate-900 dark:text-slate-100">
+                    {rule.value}
+                  </span>
                   {rule.note && (
                     <span className="hidden truncate text-xs text-slate-500 sm:inline">
                       — {rule.note}
@@ -365,7 +384,7 @@ export function RoutingView({
                 </div>
                 <button
                   onClick={() => deleteRule(rule.id)}
-                  className="ml-2 rounded-lg p-1.5 text-slate-500 transition hover:bg-rose-500/15 hover:text-rose-300"
+                  className="ml-2 rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 dark:text-slate-500 dark:hover:bg-rose-500/15 dark:hover:text-rose-300"
                 >
                   <Trash2 className="h-4 w-4" />
                 </button>
@@ -377,21 +396,21 @@ export function RoutingView({
 
       {/* Compiled sing-box JSON Preview Modal */}
       {previewJson !== null && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-6 backdrop-blur-sm">
-          <div className="flex max-h-[80vh] w-full max-w-3xl flex-col rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-                <ShieldBan className="h-4 w-4 text-emerald-400" />
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-6 backdrop-blur-sm dark:bg-slate-950/80">
+          <div className="flex max-h-[80vh] w-full max-w-3xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                <ShieldBan className="h-4 w-4 text-emerald-500 dark:text-emerald-400" />
                 自动编译的 sing-box 运行配置（只读预览）
               </div>
               <button
                 onClick={() => setPreviewJson(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <pre className="overflow-auto p-5 font-mono text-xs leading-relaxed text-emerald-200/90">
+            <pre className="overflow-auto bg-slate-50 p-5 font-mono text-xs leading-relaxed text-slate-800 dark:bg-transparent dark:text-emerald-200/90">
               {previewJson}
             </pre>
           </div>
