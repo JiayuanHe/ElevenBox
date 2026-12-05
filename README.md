@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="build/appicon.png" width="112" height="112" alt="ElevenBox Logo" />
+<img src="build/appicon-light.png" width="112" height="112" alt="ElevenBox Logo" />
 
 # ElevenBox
 

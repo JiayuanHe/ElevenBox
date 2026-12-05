@@ -1053,12 +1053,12 @@ func (a *App) applyWindowTheme(theme string) {
 	if a.ctx == nil {
 		return
 	}
-	if theme == "light" {
-		wailsRuntime.WindowSetLightTheme(a.ctx)
-		wailsRuntime.WindowSetBackgroundColour(a.ctx, 248, 250, 252, 255)
-	} else {
+	if theme == "dark" {
 		wailsRuntime.WindowSetDarkTheme(a.ctx)
 		wailsRuntime.WindowSetBackgroundColour(a.ctx, 11, 15, 25, 255)
+	} else {
+		wailsRuntime.WindowSetLightTheme(a.ctx)
+		wailsRuntime.WindowSetBackgroundColour(a.ctx, 248, 250, 252, 255)
 	}
 }
 

@@ -73,11 +73,11 @@ export function SettingsView({
     }
   }
 
-  const currentTheme = settings.theme === 'light' ? 'light' : 'dark'
+  const currentTheme = settings.theme === 'dark' ? 'dark' : 'light'
 
   return (
     <div className="space-y-6">
-      {/* Appearance Theme Switcher (Night default / Day white style) */}
+      {/* Appearance Theme Switcher (Day white default / Night dark optional) */}
       <div className="space-y-4 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900/60 dark:shadow-none">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -85,11 +85,45 @@ export function SettingsView({
             界面主题与品牌图标
           </div>
           <span className="text-xs text-slate-500 dark:text-slate-400">
-            切换后自动同步界面配色、专属 Logo 与窗口标题栏
+            切换后自动同步界面配色、专属 Logo、任务栏与托盘图标
           </span>
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {/* Day / Light White Theme Card (Default) */}
+          <button
+            type="button"
+            onClick={() => patch({ theme: 'light' })}
+            className={`flex items-center justify-between rounded-2xl border p-4 text-left transition ${
+              currentTheme === 'light'
+                ? 'border-emerald-500/70 bg-emerald-50/70 shadow-xs dark:bg-emerald-500/10'
+                : 'border-slate-200 bg-slate-50/70 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-950/60 dark:hover:border-slate-700'
+            }`}
+          >
+            <div className="flex items-center gap-3.5">
+              <img
+                src="/logo-light.png"
+                alt="白天主题 Logo"
+                className="h-11 w-11 rounded-xl border border-slate-200 shadow-sm"
+              />
+              <div>
+                <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  <Sun className="h-3.5 w-3.5 text-amber-500" />
+                  白天模式
+                  <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                    默认
+                  </span>
+                </div>
+                <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  纯净白玉亮色风格 + 冰晶浅色 Logo
+                </div>
+              </div>
+            </div>
+            {currentTheme === 'light' && (
+              <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-500 dark:text-emerald-400" />
+            )}
+          </button>
+
           {/* Night / Dark Theme Card */}
           <button
             type="button"
@@ -111,7 +145,7 @@ export function SettingsView({
                   <Moon className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" />
                   夜晚模式
                   <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                    默认
+                    暗夜极客
                   </span>
                 </div>
                 <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
@@ -120,40 +154,6 @@ export function SettingsView({
               </div>
             </div>
             {currentTheme === 'dark' && (
-              <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-500 dark:text-emerald-400" />
-            )}
-          </button>
-
-          {/* Day / Light White Theme Card */}
-          <button
-            type="button"
-            onClick={() => patch({ theme: 'light' })}
-            className={`flex items-center justify-between rounded-2xl border p-4 text-left transition ${
-              currentTheme === 'light'
-                ? 'border-emerald-500/70 bg-emerald-50/70 shadow-xs dark:bg-emerald-500/10'
-                : 'border-slate-200 bg-slate-50/70 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-950/60 dark:hover:border-slate-700'
-            }`}
-          >
-            <div className="flex items-center gap-3.5">
-              <img
-                src="/logo-light.png"
-                alt="白天主题 Logo"
-                className="h-11 w-11 rounded-xl border border-slate-200 shadow-sm"
-              />
-              <div>
-                <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  <Sun className="h-3.5 w-3.5 text-amber-500" />
-                  白天模式
-                  <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:bg-sky-500/20 dark:text-sky-300">
-                    白色极简
-                  </span>
-                </div>
-                <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  纯净白玉亮色风格 + 冰晶浅色 Logo
-                </div>
-              </div>
-            </div>
-            {currentTheme === 'light' && (
               <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-500 dark:text-emerald-400" />
             )}
           </button>

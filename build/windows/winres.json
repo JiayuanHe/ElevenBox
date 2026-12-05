@@ -1,10 +1,10 @@
 {
   "RT_GROUP_ICON": {
     "#3": {
-      "0000": "icon.ico"
+      "0000": "icon-light.ico"
     },
     "#4": {
-      "0000": "icon-light.ico"
+      "0000": "icon.ico"
     }
   },
   "RT_MANIFEST": {

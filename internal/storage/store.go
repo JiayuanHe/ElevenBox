@@ -122,7 +122,7 @@ func DefaultState() model.AppState {
 			AutoConnectOnStart: true,
 			AllowLAN:           false,
 			CorePath:           "",
-			Theme:              "dark",
+			Theme:              "light",
 			LogLevel:           "info",
 		},
 	}

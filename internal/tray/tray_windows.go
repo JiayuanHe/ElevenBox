@@ -67,8 +67,8 @@ const (
 	wmSetIcon        = 0x0080
 	iconSmall        = 0
 	iconBig          = 1
-	resIconDark      = 3
-	resIconLight     = 4
+	resIconLight     = 3
+	resIconDark      = 4
 	wmApp            = 0x8000
 	wmTrayCallback   = wmApp + 1
 	wmTrayUpdateTip  = wmApp + 2
@@ -188,16 +188,16 @@ func (m *Manager) Stop() {
 	}
 }
 
-// SetTheme switches the Windows taskbar icon, main window icon, and system tray icon between dark (#3) and light (#4).
+// SetTheme switches the Windows taskbar icon, main window icon, and system tray icon between light (#3 default) and dark (#4).
 func (m *Manager) SetTheme(theme string) {
 	m.mu.Lock()
 	m.theme = theme
 	hwnd := m.hwnd
 	m.mu.Unlock()
 
-	resID := uintptr(resIconDark)
-	if theme == "light" {
-		resID = uintptr(resIconLight)
+	resID := uintptr(resIconLight)
+	if theme == "dark" {
+		resID = uintptr(resIconDark)
 	}
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
@@ -270,13 +270,13 @@ func (m *Manager) runLoop() {
 	rMsg, _, _ := procRegisterWindowMessage.Call(uintptr(unsafe.Pointer(tbMsg)))
 	wmTaskbarCreated = uint32(rMsg)
 
-	// Load embedded app icon resource (#3 dark, #4 light)
+	// Load embedded app icon resource (#3 light default, #4 dark)
 	m.mu.Lock()
 	curTheme := m.theme
 	m.mu.Unlock()
-	resID := uintptr(resIconDark)
-	if curTheme == "light" {
-		resID = uintptr(resIconLight)
+	resID := uintptr(resIconLight)
+	if curTheme == "dark" {
+		resID = uintptr(resIconDark)
 	}
 	icon, _, _ := procLoadImageW.Call(hInst, resID, imageIcon, 32, 32, lrDefaultColor)
 	if icon == 0 {

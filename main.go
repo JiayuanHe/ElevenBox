@@ -44,7 +44,7 @@ func main() {
 		AssetServer: &assetserver.Options{
 			Assets: distFS,
 		},
-		BackgroundColour:   &options.RGBA{R: 11, G: 15, B: 25, A: 255},
+		BackgroundColour:   &options.RGBA{R: 248, G: 250, B: 252, A: 255},
 		LogLevel:           logger.INFO,
 		LogLevelProduction: logger.ERROR,
 		OnStartup:          app.startup,
@@ -59,7 +59,7 @@ func main() {
 		Windows: &windows.Options{
 			WebviewIsTransparent: false,
 			WindowIsTranslucent:  false,
-			Theme:                windows.Dark,
+			Theme:                windows.Light,
 		},
 		Bind: []interface{}{
 			app,

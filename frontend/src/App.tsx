@@ -63,7 +63,7 @@ export default function App() {
   const [testingNodeId, setTestingNodeId] = useState<string | null>(null)
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
 
-  const isLightTheme = state?.settings.theme === 'light'
+  const isLightTheme = state ? state.settings.theme !== 'dark' : true
 
   // Sync HTML root class and browser favicon with active theme (dark by default)
   useEffect(() => {

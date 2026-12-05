@@ -174,7 +174,7 @@ const mockState: AppState = {
     autoConnectOnStart: true,
     allowLan: false,
     corePath: 'core/sing-box.exe',
-    theme: 'dark',
+    theme: 'light',
     logLevel: 'info',
   },
   trafficHistory: [
