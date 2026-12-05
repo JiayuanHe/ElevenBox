@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -332,8 +333,27 @@ func (a *App) Connect() error {
 		}
 	}
 
+	// Stop current managed process & clean any orphaned ElevenBox sing-box before checking ports
+	_ = a.runner.Stop()
+	a.runner.CleanupOrphans(state.Settings.CorePath)
+
+	// Auto-fallback to nearby free port if another third-party app is occupying MixedPort or ClashAPIPort
+	effectiveState := state
+	if !isLocalPortFree(effectiveState.Settings.MixedPort) {
+		if alt := findNearbyFreePort(effectiveState.Settings.MixedPort + 1); alt > 0 {
+			a.runner.AddLog("warn", "guard", fmt.Sprintf("端口 %d 被其他程序占用，已自动避让到端口 %d", effectiveState.Settings.MixedPort, alt))
+			effectiveState.Settings.MixedPort = alt
+		}
+	}
+	if effectiveState.Settings.ClashAPIPort > 0 && !isLocalPortFree(effectiveState.Settings.ClashAPIPort) {
+		if alt := findNearbyFreePort(effectiveState.Settings.ClashAPIPort + 1); alt > 0 {
+			a.runner.AddLog("warn", "guard", fmt.Sprintf("监控端口 %d 被其他程序占用，已自动避让到端口 %d", effectiveState.Settings.ClashAPIPort, alt))
+			effectiveState.Settings.ClashAPIPort = alt
+		}
+	}
+
 	geositeCN, geoipCN := core.EnsureRuleSets(a.store.BaseDir())
-	compiledJSON, err := config.CompileSingBoxWithRuleSets(state, selectedNode, config.RuleSetPaths{
+	compiledJSON, err := config.CompileSingBoxWithRuleSets(effectiveState, selectedNode, config.RuleSetPaths{
 		GeositeCN: geositeCN,
 		GeoipCN:   geoipCN,
 	})
@@ -342,19 +362,19 @@ func (a *App) Connect() error {
 		return err
 	}
 
-	a.runner.AddLog("info", "app", fmt.Sprintf("正在连接节点：%s (%s, TUN: %v)", selectedNode.Name, strings.ToUpper(selectedNode.Protocol), state.Settings.TunEnabled))
-	if err := a.runner.Start(state.Settings.CorePath, compiledJSON, state.Settings.ClashAPIPort, state.Settings.TunEnabled); err != nil {
+	a.runner.AddLog("info", "app", fmt.Sprintf("正在连接节点：%s (%s, TUN: %v)", selectedNode.Name, strings.ToUpper(selectedNode.Protocol), effectiveState.Settings.TunEnabled))
+	if err := a.runner.Start(effectiveState.Settings.CorePath, compiledJSON, effectiveState.Settings.ClashAPIPort, effectiveState.Settings.TunEnabled); err != nil {
 		a.setError(err.Error())
 		return err
 	}
 
 	sysProxyOn := false
-	if state.Settings.SystemProxy && !state.Settings.TunEnabled {
-		if err := a.guard.EnableSystemProxy(state.Settings.MixedPort); err != nil {
+	if effectiveState.Settings.SystemProxy && !effectiveState.Settings.TunEnabled {
+		if err := a.guard.EnableSystemProxy(effectiveState.Settings.MixedPort); err != nil {
 			a.runner.AddLog("warn", "guard", fmt.Sprintf("启用系统代理失败: %v", err))
 		} else {
 			sysProxyOn = true
-			a.runner.AddLog("info", "guard", fmt.Sprintf("系统代理已指向 127.0.0.1:%d", state.Settings.MixedPort))
+			a.runner.AddLog("info", "guard", fmt.Sprintf("系统代理已指向 127.0.0.1:%d", effectiveState.Settings.MixedPort))
 		}
 	} else {
 		// Ensure stale system proxy is cleared when running in TUN or local-only mode.
@@ -363,15 +383,15 @@ func (a *App) Connect() error {
 
 	// Anti-disconnect health self-check (with retry for TUN route settle window)
 	healthStatus := "healthy"
-	if state.Settings.AutoHealthCheck {
+	if effectiveState.Settings.AutoHealthCheck {
 		a.runner.AddLog("info", "guard", "正在执行防断网连通性自检...")
 		var checkErr error
 		attempts := 1
-		if state.Settings.TunEnabled {
+		if effectiveState.Settings.TunEnabled {
 			attempts = 2
 		}
 		for i := 0; i < attempts; i++ {
-			checkErr = a.guard.CheckConnectivity(state.Settings.MixedPort)
+			checkErr = a.guard.CheckConnectivity(effectiveState.Settings.MixedPort)
 			if checkErr == nil {
 				break
 			}
@@ -934,9 +954,10 @@ func (a *App) UpdateSettings(settings model.AppSettings) error {
 	return nil
 }
 
-// EmergencyNetworkRecover stops the core, resets OS proxy, and flushes DNS cache.
+// EmergencyNetworkRecover stops the core, cleans orphaned core processes, resets OS proxy, and flushes DNS cache.
 func (a *App) EmergencyNetworkRecover() model.EmergencyResult {
 	_ = a.runner.Stop()
+	a.runner.CleanupOrphans(a.store.GetState().Settings.CorePath)
 	a.mu.Lock()
 	a.systemProxyOn = false
 	a.tunActive = false
@@ -1060,6 +1081,35 @@ func (a *App) applyWindowTheme(theme string) {
 		wailsRuntime.WindowSetLightTheme(a.ctx)
 		wailsRuntime.WindowSetBackgroundColour(a.ctx, 248, 250, 252, 255)
 	}
+}
+
+func isLocalPortFree(port int) bool {
+	if port <= 0 || port > 65535 {
+		return false
+	}
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		return false
+	}
+	_ = ln.Close()
+	return true
+}
+
+func findNearbyFreePort(startPort int) int {
+	for p := startPort; p < startPort+50 && p <= 65535; p++ {
+		if isLocalPortFree(p) {
+			return p
+		}
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0
+	}
+	defer ln.Close()
+	if addr, ok := ln.Addr().(*net.TCPAddr); ok {
+		return addr.Port
+	}
+	return 0
 }
 
 func findNodeByID(nodes []model.Node, id string) (model.Node, bool) {

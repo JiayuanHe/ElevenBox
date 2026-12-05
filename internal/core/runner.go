@@ -128,6 +128,12 @@ func (r *Runner) Start(customCorePath string, configJSON []byte, clashAPIPort in
 		r.mu.Unlock()
 		return fmt.Errorf("未找到 sing-box 内核文件，请下载并放置到 %s", corePath)
 	}
+	r.mu.Unlock()
+
+	// Clean up any orphaned ElevenBox sing-box process left behind from a prior crash/force-kill
+	cleanupStaleOwnCore(corePath)
+
+	r.mu.Lock()
 
 	cfgPath := filepath.Join(r.baseDir, "runtime-sing-box.json")
 	if err := os.WriteFile(cfgPath, configJSON, 0o600); err != nil {
@@ -219,6 +225,13 @@ func (r *Runner) Start(customCorePath string, configJSON []byte, clashAPIPort in
 		return fmt.Errorf("sing-box 启动后立即退出: %v", exitErr)
 	case <-time.After(observeWait):
 		return nil
+	}
+}
+
+// CleanupOrphans terminates any orphaned ElevenBox sing-box processes (used by emergency recovery).
+func (r *Runner) CleanupOrphans(customCorePath string) {
+	if corePath, ok := r.ResolveCorePath(customCorePath); ok {
+		cleanupStaleOwnCore(corePath)
 	}
 }
 
