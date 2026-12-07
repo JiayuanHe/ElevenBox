@@ -108,3 +108,41 @@ func TestTrafficLongRetentionAndGroupNameSync(t *testing.T) {
 		}
 	}
 }
+
+func TestResetGroupTraffic(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "reset-group")
+	_ = os.MkdirAll(dir, 0o755)
+
+	s := &Store{
+		defaultDir:    dir,
+		bootstrapPath: filepath.Join(dir, "bootstrap.json"),
+		baseDir:       dir,
+		filePath:      filepath.Join(dir, "state.json"),
+		state:         DefaultState(),
+	}
+
+	// Day 1 has only sub-1; Day 2 has both sub-1 and sub-2
+	s.RecordTrafficDelta("2026-12-06", "sub-1", "日本", 100, 500)
+	s.RecordTrafficDelta("2026-12-07", "sub-1", "日本", 200, 800)
+	s.RecordTrafficDelta("2026-12-07", "sub-2", "新加坡", 300, 900)
+	s.Flush()
+
+	if err := s.ResetGroupTraffic("sub-1"); err != nil {
+		t.Fatalf("ResetGroupTraffic failed: %v", err)
+	}
+
+	st := s.GetState()
+	if len(st.TrafficHistory) != 1 {
+		t.Fatalf("expected Day 1 pruned and 1 day remaining, got %d", len(st.TrafficHistory))
+	}
+	rec := st.TrafficHistory[0]
+	if rec.Date != "2026-12-07" || rec.Upload != 300 || rec.Download != 900 {
+		t.Fatalf("unexpected remaining record after group reset: %+v", rec)
+	}
+	if _, exists := rec.ByGroup["sub-1"]; exists {
+		t.Fatalf("expected sub-1 to be removed from ByGroup")
+	}
+	if rec.ByGroup["sub-2"].Download != 900 {
+		t.Fatalf("expected sub-2 traffic preserved, got %+v", rec.ByGroup["sub-2"])
+	}
+}

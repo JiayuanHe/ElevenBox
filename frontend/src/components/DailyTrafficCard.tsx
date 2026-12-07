@@ -24,7 +24,10 @@ interface Props {
   subscriptions: SubscriptionItem[]
   onRefreshHistory: () => Promise<void>
   onResetHistory: () => Promise<void>
+  onResetGroupHistory: (groupId: string, groupName: string) => Promise<void>
 }
+
+type ClearTarget = { kind: 'all' } | { kind: 'group'; id: string; name: string } | null
 
 interface BarBucket {
   key: string
@@ -81,11 +84,12 @@ export function DailyTrafficCard({
   subscriptions,
   onRefreshHistory,
   onResetHistory,
+  onResetGroupHistory,
 }: Props) {
   const [period, setPeriod] = useState<TrafficPeriod>('this_month')
   const [dimension, setDimension] = useState<string>('all')
   const [refreshing, setRefreshing] = useState(false)
-  const [confirmClearOpen, setConfirmClearOpen] = useState(false)
+  const [clearTarget, setClearTarget] = useState<ClearTarget>(null)
   const [clearing, setClearing] = useState(false)
 
   // Always resolve latest group name from subscriptions first so group renames propagate immediately
@@ -94,6 +98,19 @@ export function DailyTrafficCard({
     subscriptions.forEach((s) => map.set(s.id, s.name))
     return map
   }, [subscriptions])
+
+  const groupIdsWithTraffic = useMemo(() => {
+    const set = new Set<string>()
+    history.forEach((rec) => {
+      if (!rec.byGroup) return
+      Object.entries(rec.byGroup).forEach(([id, b]) => {
+        if (b.upload > 0 || b.download > 0) {
+          set.add(id)
+        }
+      })
+    })
+    return set
+  }, [history])
 
   const groupOptions = useMemo(() => {
     const map = new Map<string, string>()
@@ -292,11 +309,23 @@ export function DailyTrafficCard({
     }
   }
 
+  const activeGroupOption =
+    effectiveDim === 'all' ? null : groupOptions.find((g) => g.id === effectiveDim) ?? null
+
   const handleConfirmClear = async () => {
+    if (!clearTarget) return
     setClearing(true)
     try {
-      await onResetHistory()
-      setConfirmClearOpen(false)
+      if (clearTarget.kind === 'all') {
+        await onResetHistory()
+        setDimension('all')
+      } else {
+        await onResetGroupHistory(clearTarget.id, clearTarget.name)
+        if (dimension === clearTarget.id && !subNameMap.has(clearTarget.id)) {
+          setDimension('all')
+        }
+      }
+      setClearTarget(null)
     } finally {
       setClearing(false)
     }
@@ -328,15 +357,33 @@ export function DailyTrafficCard({
             刷新
           </button>
 
+          {activeGroupOption && groupIdsWithTraffic.has(activeGroupOption.id) && (
+            <button
+              type="button"
+              onClick={() =>
+                setClearTarget({
+                  kind: 'group',
+                  id: activeGroupOption.id,
+                  name: activeGroupOption.name,
+                })
+              }
+              title={`单独清空分组「${activeGroupOption.name}」的流量统计`}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-300/80 bg-amber-50/80 px-2.5 py-1 text-xs font-medium text-amber-700 transition hover:bg-amber-100 dark:border-amber-500/35 dark:bg-amber-500/10 dark:text-amber-300 dark:hover:bg-amber-500/20"
+            >
+              <Trash2 className="h-3 w-3" />
+              清空本组
+            </button>
+          )}
+
           {history.length > 0 && (
             <button
               type="button"
-              onClick={() => setConfirmClearOpen(true)}
-              title="清空本地保存的历史流量统计"
+              onClick={() => setClearTarget({ kind: 'all' })}
+              title="清空本地保存的全部历史流量统计"
               className="inline-flex items-center gap-1 rounded-lg border border-rose-200/80 bg-rose-50/70 px-2.5 py-1 text-xs font-medium text-rose-600 transition hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:bg-rose-500/20"
             >
               <Trash2 className="h-3 w-3" />
-              清空统计
+              清空全部
             </button>
           )}
         </div>
@@ -379,21 +426,36 @@ export function DailyTrafficCard({
           >
             全部维度
           </button>
-          {groupOptions.map((g) => (
-            <button
-              key={g.id}
-              type="button"
-              onClick={() => setDimension(g.id)}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-                effectiveDim === g.id
-                  ? 'border-emerald-500/50 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
-                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400 dark:hover:text-slate-100'
-              }`}
-            >
-              <Folder className="h-3 w-3 opacity-75" />
-              {g.name}
-            </button>
-          ))}
+          {groupOptions.map((g) => {
+            const hasTraffic = groupIdsWithTraffic.has(g.id)
+            return (
+              <div
+                key={g.id}
+                onClick={() => setDimension(g.id)}
+                className={`group inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                  effectiveDim === g.id
+                    ? 'border-emerald-500/50 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                    : 'border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                <Folder className="h-3 w-3 opacity-75" />
+                <span>{g.name}</span>
+                {hasTraffic && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setClearTarget({ kind: 'group', id: g.id, name: g.name })
+                    }}
+                    title={`删除分组「${g.name}」的流量统计`}
+                    className="ml-0.5 rounded p-0.5 text-slate-400 transition hover:bg-rose-100 hover:text-rose-600 dark:hover:bg-rose-500/20 dark:hover:text-rose-300"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            )
+          })}
         </div>
       </div>
 
@@ -519,20 +581,32 @@ export function DailyTrafficCard({
             {groupBreakdown.map((g) => {
               const pct = Math.max(1, Math.round((g.total / periodTotal) * 100))
               return (
-                <button
+                <div
                   key={g.id}
-                  type="button"
                   onClick={() => setDimension(g.id)}
-                  className="flex flex-col gap-1 rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2 text-left transition hover:border-emerald-500/40 dark:border-slate-800/80 dark:bg-slate-950/50"
+                  className="group flex cursor-pointer flex-col gap-1 rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2 text-left transition hover:border-emerald-500/40 dark:border-slate-800/80 dark:bg-slate-950/50"
                 >
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
-                      <Folder className="h-3 w-3 text-emerald-500" />
-                      {g.name}
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="flex min-w-0 items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
+                      <Folder className="h-3 w-3 shrink-0 text-emerald-500" />
+                      <span className="truncate">{g.name}</span>
                     </span>
-                    <span className="font-mono text-slate-600 dark:text-slate-300">
-                      {formatBytes(g.total)} ({pct}%)
-                    </span>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span className="font-mono text-slate-600 dark:text-slate-300">
+                        {formatBytes(g.total)} ({pct}%)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setClearTarget({ kind: 'group', id: g.id, name: g.name })
+                        }}
+                        title={`单独删除分组「${g.name}」的流量统计`}
+                        className="rounded p-1 text-slate-400 transition hover:bg-rose-100 hover:text-rose-600 dark:hover:bg-rose-500/20 dark:hover:text-rose-300"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
                   </div>
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
                     <div
@@ -540,15 +614,15 @@ export function DailyTrafficCard({
                       className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-sky-400"
                     />
                   </div>
-                </button>
+                </div>
               )
             })}
           </div>
         </div>
       )}
 
-      {/* Confirmation Modal for Clearing Traffic History */}
-      {confirmClearOpen && (
+      {/* Confirmation Modal for Clearing All or Single Group Traffic History */}
+      {clearTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-6 backdrop-blur-sm dark:bg-slate-950/80">
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-start justify-between gap-3">
@@ -558,7 +632,9 @@ export function DailyTrafficCard({
                 </div>
                 <div>
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    确认清空所有流量统计数据？
+                    {clearTarget.kind === 'group'
+                      ? `确认删除分组「${clearTarget.name}」的流量统计？`
+                      : '确认清空所有流量统计数据？'}
                   </h3>
                   <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                     此操作无法撤销
@@ -567,7 +643,7 @@ export function DailyTrafficCard({
               </div>
               <button
                 type="button"
-                onClick={() => setConfirmClearOpen(false)}
+                onClick={() => setClearTarget(null)}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
               >
                 <X className="h-4 w-4" />
@@ -575,14 +651,16 @@ export function DailyTrafficCard({
             </div>
 
             <p className="mt-3 rounded-xl border border-rose-200/70 bg-rose-50/60 p-3 text-xs leading-relaxed text-rose-700 dark:border-rose-500/25 dark:bg-rose-500/10 dark:text-rose-200">
-              清空后将永久删除本地保存的全部历史流量统计记录（包含近 7 天、本月、上个月、季度及年度数据与各分组明细）。若仅需更新当前数值，请点击「刷新」按钮即可。
+              {clearTarget.kind === 'group'
+                ? `删除后将仅清空分组「${clearTarget.name}」在本地保存的全部历史流量记录，并同步从总流量中扣除；其他分组的数据不受影响，也不会删除分组本身及节点。`
+                : '清空后将永久删除本地保存的全部历史流量统计记录（包含近 7 天、本月、上个月、季度及年度数据与各分组明细）。若仅需更新当前数值，请点击「刷新」按钮即可。'}
             </p>
 
             <div className="mt-5 flex items-center justify-end gap-2.5">
               <button
                 type="button"
                 disabled={clearing}
-                onClick={() => setConfirmClearOpen(false)}
+                onClick={() => setClearTarget(null)}
                 className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
               >
                 取消
@@ -594,7 +672,11 @@ export function DailyTrafficCard({
                 className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500 px-4 py-2 text-xs font-semibold text-white transition hover:bg-rose-600 disabled:opacity-50"
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                {clearing ? '正在清空...' : '确认清空'}
+                {clearing
+                  ? '正在清空...'
+                  : clearTarget.kind === 'group'
+                    ? '确认删除该分组统计'
+                    : '确认清空全部'}
               </button>
             </div>
           </div>

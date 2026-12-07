@@ -352,6 +352,17 @@ export default function App() {
     notify('ok', '历史流量统计已清空')
   }
 
+  const handleResetGroupTrafficHistory = async (groupId: string, groupName: string) => {
+    try {
+      await bridge.resetGroupTrafficHistory(groupId)
+      const hist = await bridge.getTrafficHistory()
+      setTrafficHistory(hist)
+      notify('ok', `已清空分组「${groupName}」的流量统计`)
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err))
+    }
+  }
+
   const handleOpenDataDir = async () => {
     try {
       await bridge.openDataDir()
@@ -554,6 +565,7 @@ export default function App() {
               onEmergencyRecover={handleEmergencyRecover}
               onRefreshHistory={handleRefreshTrafficHistory}
               onResetTrafficHistory={handleResetTrafficHistory}
+              onResetGroupTrafficHistory={handleResetGroupTrafficHistory}
               onGoNodes={() => setTab('nodes')}
             />
           )}

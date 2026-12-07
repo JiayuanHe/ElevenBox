@@ -436,6 +436,32 @@ func (s *Store) Flush() {
 	}
 }
 
+// ResetGroupTraffic removes a single group's traffic buckets across all days,
+// deducts its bytes from each day's total, and drops any day that becomes completely empty.
+func (s *Store) ResetGroupTraffic(groupID string) error {
+	return s.Update(func(st *model.AppState) {
+		kept := make([]model.DailyTrafficRecord, 0, len(st.TrafficHistory))
+		for _, rec := range st.TrafficHistory {
+			if bucket, ok := rec.ByGroup[groupID]; ok {
+				delete(rec.ByGroup, groupID)
+				rec.Upload -= bucket.Upload
+				if rec.Upload < 0 {
+					rec.Upload = 0
+				}
+				rec.Download -= bucket.Download
+				if rec.Download < 0 {
+					rec.Download = 0
+				}
+			}
+			if len(rec.ByGroup) == 0 && rec.Upload == 0 && rec.Download == 0 {
+				continue
+			}
+			kept = append(kept, rec)
+		}
+		st.TrafficHistory = kept
+	})
+}
+
 // Update mutates the state under a write lock and persists it atomically.
 func (s *Store) Update(fn func(*model.AppState)) error {
 	s.mu.Lock()

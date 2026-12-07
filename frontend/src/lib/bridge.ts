@@ -46,6 +46,7 @@ interface WailsAppBinding {
   ExportSingBoxPreview: () => Promise<string>
   GetTrafficHistory: () => Promise<DailyTrafficRecord[]>
   ResetTrafficHistory: () => Promise<void>
+  ResetGroupTrafficHistory: (groupId: string) => Promise<void>
   GetDataDirInfo: () => Promise<DataDirInfo>
   OpenDataDir: () => Promise<void>
   BrowseDataDir: () => Promise<string>
@@ -648,6 +649,25 @@ export const bridge = {
     const app = getWailsApp()
     if (app) return app.ResetTrafficHistory()
     mockState.trafficHistory = []
+  },
+
+  async resetGroupTrafficHistory(groupId: string): Promise<void> {
+    const app = getWailsApp()
+    if (app) return app.ResetGroupTrafficHistory(groupId)
+    mockState.trafficHistory = mockState.trafficHistory
+      .map((rec) => {
+        const bucket = rec.byGroup?.[groupId]
+        if (!bucket) return rec
+        const nextByGroup = { ...rec.byGroup }
+        delete nextByGroup[groupId]
+        return {
+          ...rec,
+          upload: Math.max(0, rec.upload - bucket.upload),
+          download: Math.max(0, rec.download - bucket.download),
+          byGroup: nextByGroup,
+        }
+      })
+      .filter((rec) => Object.keys(rec.byGroup ?? {}).length > 0 || rec.upload > 0 || rec.download > 0)
   },
 
   async getDataDirInfo(): Promise<DataDirInfo> {

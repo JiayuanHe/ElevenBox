@@ -38,6 +38,7 @@ interface Props {
   onEmergencyRecover: () => void
   onRefreshHistory: () => Promise<void>
   onResetTrafficHistory: () => Promise<void>
+  onResetGroupTrafficHistory: (groupId: string, groupName: string) => Promise<void>
   onGoNodes: () => void
 }
 
@@ -62,6 +63,7 @@ export function DashboardView({
   onEmergencyRecover,
   onRefreshHistory,
   onResetTrafficHistory,
+  onResetGroupTrafficHistory,
   onGoNodes,
 }: Props) {
   const activeNode = state.nodes.find((n) => n.id === state.selectedNodeId)
@@ -399,6 +401,7 @@ export function DashboardView({
         subscriptions={state.subscriptions}
         onRefreshHistory={onRefreshHistory}
         onResetHistory={onResetTrafficHistory}
+        onResetGroupHistory={onResetGroupTrafficHistory}
       />
     </div>
   )

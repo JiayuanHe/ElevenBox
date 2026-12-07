@@ -1048,6 +1048,16 @@ func (a *App) ResetTrafficHistory() error {
 	})
 }
 
+// ResetGroupTrafficHistory clears stored traffic statistics for a single group across all days
+// and deducts that group's usage from daily totals without affecting other groups.
+func (a *App) ResetGroupTrafficHistory(groupID string) error {
+	trimmed := strings.TrimSpace(groupID)
+	if trimmed == "" {
+		return errors.New("分组标识不能为空")
+	}
+	return a.store.ResetGroupTraffic(trimmed)
+}
+
 // GetDataDirInfo returns the currently active and default ElevenBox data directories.
 func (a *App) GetDataDirInfo() model.DataDirInfo {
 	return a.store.GetDataDirInfo()
