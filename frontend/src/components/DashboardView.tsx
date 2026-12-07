@@ -141,7 +141,7 @@ export function DashboardView({
 
       {/* Hero One-Click Connect Card + Telemetry */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        <div className="relative flex flex-col items-center justify-center overflow-hidden rounded-2xl border border-slate-200/90 bg-gradient-to-b from-white to-slate-50/90 p-8 shadow-xs dark:border-slate-800/90 dark:from-slate-900/90 dark:to-slate-950 dark:shadow-none lg:col-span-5">
+        <div className="relative flex flex-col items-center justify-center overflow-hidden rounded-2xl border border-slate-200/90 bg-gradient-to-b from-white to-slate-50/90 p-6 shadow-xs dark:border-slate-800/90 dark:from-slate-900/90 dark:to-slate-950 dark:shadow-none lg:col-span-5">
           <div
             className={`pointer-events-none absolute -top-24 h-56 w-56 rounded-full blur-3xl transition-opacity duration-500 ${
               status.connected
@@ -184,36 +184,29 @@ export function DashboardView({
           </div>
 
           {/* Current Node Quick Pill */}
-          <div className="mt-6 flex w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900/80 dark:shadow-none">
-            <button onClick={onGoNodes} className="flex min-w-0 items-center gap-2.5 text-left">
+          <div className="mt-5 flex w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900/80 dark:shadow-none">
+            <button onClick={onGoNodes} className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
               <Globe className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
                   {activeNode ? activeNode.name : '尚未导入节点'}
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
                   {activeNode ? (
                     <>
                       {activeGroupName && (
-                        <>
-                          <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
-                            {activeGroupName}
-                          </span>
-                          <span>·</span>
-                        </>
+                        <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                          {activeGroupName}
+                        </span>
                       )}
-                      <span>{activeNode.protocol.toUpperCase()}</span>
-                      <span>·</span>
-                      <span>
+                      <span className="font-mono uppercase">{activeNode.protocol}</span>
+                      <span className="font-mono">
                         {activeNode.latencyMs > 0 ? `${activeNode.latencyMs} ms` : '待测速'}
                       </span>
                       {activeNode.speedBps > 0 && (
-                        <>
-                          <span>·</span>
-                          <span className="text-sky-600 dark:text-sky-300">
-                            {formatSpeed(activeNode.speedBps)}
-                          </span>
-                        </>
+                        <span className="font-mono text-sky-600 dark:text-sky-300">
+                          {formatSpeed(activeNode.speedBps)}
+                        </span>
                       )}
                     </>
                   ) : (
@@ -225,7 +218,7 @@ export function DashboardView({
             <button
               onClick={onSelectFastest}
               title="同时测试延迟与真实网速并自动切换最快节点"
-              className="ml-2 inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-emerald-500/50 hover:text-emerald-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:text-emerald-300"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-emerald-500/50 hover:text-emerald-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:text-emerald-300"
             >
               <Sparkles className="h-3.5 w-3.5" />
               自动优选
@@ -234,8 +227,8 @@ export function DashboardView({
         </div>
 
         {/* Live Telemetry & Mutually Exclusive Proxy vs TUN Selector */}
-        <div className="flex flex-col justify-between gap-5 lg:col-span-7">
-          <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/60 dark:shadow-none">
+        <div className="flex flex-col gap-4 lg:col-span-7">
+          <div className="flex flex-1 flex-col justify-between rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/60 dark:shadow-none">
             <div className="mb-3 flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-medium text-slate-800 dark:text-slate-200">
                 <Activity className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
@@ -286,7 +279,7 @@ export function DashboardView({
               {/* System Proxy Option */}
               <button
                 onClick={() => onChangeTakeoverMode('system')}
-                className={`relative flex flex-col justify-between rounded-2xl border p-4 text-left transition ${
+                className={`relative flex flex-col justify-center rounded-2xl border p-4 text-left transition ${
                   takeoverMode === 'system'
                     ? 'border-emerald-500/60 bg-emerald-50/80 shadow-xs dark:bg-emerald-500/10'
                     : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700'
@@ -303,24 +296,21 @@ export function DashboardView({
                     >
                       <Wifi className="h-5 w-5" />
                     </div>
-                    <div>
-                      <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                        系统代理
-                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 whitespace-nowrap text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        <span>系统代理</span>
+                        <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
                           日常推荐
                         </span>
                       </div>
-                      <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                      <div className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
                         接管浏览器与常规软件，免管理员权限
                       </div>
                     </div>
                   </div>
                   {takeoverMode === 'system' && (
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   )}
-                </div>
-                <div className="mt-3 text-[11px] font-mono text-slate-500">
-                  HTTP/SOCKS5 · 127.0.0.1:{state.settings.mixedPort}
                 </div>
               </button>
 
@@ -331,7 +321,7 @@ export function DashboardView({
                     onChangeTakeoverMode('tun')
                   }
                 }}
-                className={`relative flex flex-col justify-between rounded-2xl border p-4 text-left transition ${
+                className={`relative flex flex-col justify-center rounded-2xl border p-4 text-left transition ${
                   takeoverMode === 'tun'
                     ? 'border-sky-500/60 bg-sky-50/80 shadow-xs dark:bg-sky-500/10'
                     : status.isAdmin
@@ -350,46 +340,37 @@ export function DashboardView({
                     >
                       <Zap className="h-5 w-5" />
                     </div>
-                    <div>
-                      <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    <div className="min-w-0">
+                      <div className="whitespace-nowrap text-sm font-semibold text-slate-900 dark:text-slate-100">
                         TUN 全局接管
-                        <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:bg-sky-500/20 dark:text-sky-300">
-                          全部应用
-                        </span>
                       </div>
-                      <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                        接管命令行、游戏与所有应用，防断网护航
+                      <div className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                        接管命令行、游戏与全部应用，防断网护航
                       </div>
                     </div>
                   </div>
                   {takeoverMode === 'tun' && (
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
                   )}
                 </div>
 
-                <div className="mt-3 flex items-center justify-between gap-2">
-                  {status.isAdmin ? (
-                    <span className="text-[11px] font-mono text-sky-600 dark:text-sky-300/80">
-                      管理员权限已就绪 · {state.settings.tunStack} 栈
+                {!status.isAdmin && (
+                  <div className="mt-3 flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-amber-600 dark:text-amber-300/90">
+                      需管理员权限启用
                     </span>
-                  ) : (
-                    <>
-                      <span className="text-[11px] text-amber-600 dark:text-amber-300/90">
-                        需管理员权限启用
-                      </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          onRelaunchAsAdmin()
-                        }}
-                        className="rounded-lg border border-sky-500/40 bg-sky-50 px-2.5 py-1 text-[11px] font-medium text-sky-700 transition hover:bg-sky-100 dark:bg-sky-500/15 dark:text-sky-200 dark:hover:bg-sky-500/25"
-                      >
-                        以管理员重启
-                      </button>
-                    </>
-                  )}
-                </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onRelaunchAsAdmin()
+                      }}
+                      className="rounded-lg border border-sky-500/40 bg-sky-50 px-2.5 py-1 text-[11px] font-medium text-sky-700 transition hover:bg-sky-100 dark:bg-sky-500/15 dark:text-sky-200 dark:hover:bg-sky-500/25"
+                    >
+                      以管理员重启
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           </div>

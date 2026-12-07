@@ -314,9 +314,6 @@ export function DailyTrafficCard({
           <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
             {periodSubtitle}
           </span>
-          <span className="hidden text-[11px] text-slate-400 sm:inline">
-            · 实时记录并持久保存至本机
-          </span>
         </div>
 
         <div className="flex items-center gap-2">
