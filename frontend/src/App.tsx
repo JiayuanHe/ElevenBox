@@ -246,13 +246,21 @@ export default function App() {
     }
   }
 
-  const handleRenameSub = async (subId: string, newName: string) => {
+  const handleUpdateSub = async (subId: string, newName: string, newUrl: string) => {
+    const prevUrl = state?.subscriptions.find((s) => s.id === subId)?.url?.trim() ?? ''
     try {
-      await bridge.renameSubscription(subId, newName)
+      await bridge.updateSubscription(subId, newName, newUrl)
       await Promise.all([refreshState(), pollTelemetry()])
-      notify('ok', `分组已重命名为「${newName}」，节点与流量统计已同步更新`)
+      const urlChanged = newUrl.trim() !== prevUrl
+      notify(
+        'ok',
+        urlChanged
+          ? `分组「${newName}」已保存，点击「刷新订阅」即可按新链接拉取节点`
+          : `分组已更新为「${newName}」，节点与流量统计已同步`,
+      )
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err))
+      throw err
     }
   }
 
@@ -612,7 +620,7 @@ export default function App() {
               onImport={handleImport}
               onRefreshSub={handleRefreshSub}
               onRefreshAllSubs={handleRefreshAllSubs}
-              onRenameSub={handleRenameSub}
+              onUpdateSub={handleUpdateSub}
               onDeleteSub={handleDeleteSub}
               onSelect={handleSelectNode}
               onTogglePin={handleTogglePinNode}

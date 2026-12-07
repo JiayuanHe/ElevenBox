@@ -956,6 +956,54 @@ func (a *App) RenameSubscription(subID string, newName string) error {
 	})
 }
 
+// UpdateSubscription updates a subscription group's display name and optional remote subscription URL.
+func (a *App) UpdateSubscription(subID string, newName string, newURL string) error {
+	trimmedName := strings.TrimSpace(newName)
+	if trimmedName == "" {
+		return errors.New("分组备注不能为空")
+	}
+	trimmedURL := strings.TrimSpace(newURL)
+	if trimmedURL != "" {
+		lower := strings.ToLower(trimmedURL)
+		if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+			return errors.New("远程订阅链接必须以 http:// 或 https:// 开头")
+		}
+	}
+
+	found := false
+	err := a.store.Update(func(s *model.AppState) {
+		for i := range s.Subscriptions {
+			if s.Subscriptions[i].ID == subID {
+				s.Subscriptions[i].Name = trimmedName
+				s.Subscriptions[i].URL = trimmedURL
+				found = true
+				break
+			}
+		}
+		if !found {
+			return
+		}
+		for i := range s.Nodes {
+			if s.Nodes[i].SubscriptionID == subID {
+				s.Nodes[i].GroupName = trimmedName
+			}
+		}
+		for i := range s.TrafficHistory {
+			if bucket, ok := s.TrafficHistory[i].ByGroup[subID]; ok {
+				bucket.GroupName = trimmedName
+				s.TrafficHistory[i].ByGroup[subID] = bucket
+			}
+		}
+	})
+	if err != nil {
+		return err
+	}
+	if !found {
+		return errors.New("未找到该订阅分组")
+	}
+	return nil
+}
+
 // DeleteSubscription removes a group and all nodes belonging to it.
 func (a *App) DeleteSubscription(subID string) error {
 	return a.store.Update(func(s *model.AppState) {

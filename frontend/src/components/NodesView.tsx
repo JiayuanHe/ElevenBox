@@ -4,8 +4,10 @@ import {
   ArrowUpDown,
   CalendarClock,
   Check,
+  Copy,
   Folder,
   Gauge,
+  Link2,
   Pencil,
   Plus,
   RefreshCw,
@@ -31,7 +33,7 @@ interface Props {
   onImport: (name: string, content: string) => Promise<void>
   onRefreshSub: (subId: string) => Promise<void>
   onRefreshAllSubs: () => Promise<void>
-  onRenameSub: (subId: string, newName: string) => Promise<void>
+  onUpdateSub: (subId: string, newName: string, newUrl: string) => Promise<void>
   onDeleteSub: (subId: string) => Promise<void>
   onSelect: (id: string) => void
   onTogglePin: (id: string) => Promise<void>
@@ -122,7 +124,7 @@ export function NodesView({
   onImport,
   onRefreshSub,
   onRefreshAllSubs,
-  onRenameSub,
+  onUpdateSub,
   onDeleteSub,
   onSelect,
   onTogglePin,
@@ -141,6 +143,9 @@ export function NodesView({
   const [refreshingAll, setRefreshingAll] = useState(false)
   const [editingSubId, setEditingSubId] = useState<string | null>(null)
   const [editName, setEditName] = useState('')
+  const [editUrl, setEditUrl] = useState('')
+  const [savingSub, setSavingSub] = useState(false)
+  const [copiedUrl, setCopiedUrl] = useState(false)
   const [nodeSearch, setNodeSearch] = useState('')
   const [sortMode, setSortMode] = useState<NodeSortMode>('default')
   const [pinnedOnly, setPinnedOnly] = useState(false)
@@ -234,10 +239,43 @@ export function NodesView({
     }
   }
 
-  const saveRename = async (subId: string) => {
-    if (!editName.trim()) return
-    await onRenameSub(subId, editName.trim())
-    setEditingSubId(null)
+  const openEditSub = (sub: SubscriptionItem) => {
+    setActiveGroupId(sub.id)
+    setEditingSubId(sub.id)
+    setEditName(sub.name)
+    setEditUrl(sub.url || '')
+  }
+
+  const saveEditSub = async (subId: string) => {
+    if (!editName.trim() || savingSub) return
+    setSavingSub(true)
+    try {
+      await onUpdateSub(subId, editName.trim(), editUrl.trim())
+      setEditingSubId(null)
+    } catch {
+      // Keep edit form open so user can fix validation error
+    } finally {
+      setSavingSub(false)
+    }
+  }
+
+  const copySubscriptionUrl = async (urlText: string) => {
+    const text = urlText.trim()
+    if (!text) return
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+    }
+    setCopiedUrl(true)
+    setTimeout(() => setCopiedUrl(false), 1800)
   }
 
   const handleDeleteGroup = async (subId: string) => {
@@ -330,11 +368,9 @@ export function NodesView({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation()
-                      setActiveGroupId(sub.id)
-                      setEditingSubId(sub.id)
-                      setEditName(sub.name)
+                      openEditSub(sub)
                     }}
-                    title={`重命名「${sub.name}」分组`}
+                    title={`编辑「${sub.name}」分组备注与订阅链接`}
                     className="ml-0.5 rounded p-0.5 text-slate-400 transition hover:bg-slate-100 hover:text-emerald-600 dark:hover:bg-slate-800 dark:hover:text-emerald-300"
                   >
                     <Pencil className="h-3 w-3" />
@@ -383,82 +419,169 @@ export function NodesView({
             const hasQuotaMeta = totalTraffic > 0 || Boolean(expireInfo)
 
             return (
-              <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs shadow-2xs dark:border-slate-800/90 dark:bg-slate-900/50 dark:shadow-none">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    {editingSubId === currentSub.id ? (
+              <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs shadow-2xs dark:border-slate-800/90 dark:bg-slate-900/50 dark:shadow-none">
+                {editingSubId === currentSub.id ? (
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        编辑分组与订阅链接
+                      </span>
                       <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={savingSub || !editName.trim()}
+                          onClick={() => void saveEditSub(currentSub.id)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 px-3 py-1 font-medium text-white transition hover:bg-emerald-600 disabled:opacity-50 dark:text-slate-950"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          {savingSub ? '保存中...' : '保存'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingSubId(null)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-600 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          取消
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12">
+                      <div className="md:col-span-3">
+                        <label className="mb-1 block text-[11px] text-slate-500 dark:text-slate-400">
+                          分组备注
+                        </label>
                         <input
                           type="text"
                           value={editName}
                           onChange={(e) => setEditName(e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter') void saveRename(currentSub.id)
+                            if (e.key === 'Enter') void saveEditSub(currentSub.id)
                             if (e.key === 'Escape') setEditingSubId(null)
                           }}
                           autoFocus
-                          className="rounded-lg border border-emerald-500/60 bg-slate-50 px-2.5 py-1 text-xs text-slate-900 focus:outline-none dark:bg-slate-950 dark:text-slate-100"
+                          placeholder="分组名称"
+                          className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                         />
-                        <button
-                          onClick={() => void saveRename(currentSub.id)}
-                          className="rounded-lg bg-emerald-500 px-2 py-1 font-medium text-white hover:bg-emerald-600 dark:text-slate-950"
-                        >
-                          保存
-                        </button>
-                        <button
-                          onClick={() => setEditingSubId(null)}
-                          className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
                       </div>
-                    ) : (
-                      <>
+
+                      <div className="md:col-span-9">
+                        <label className="mb-1 block text-[11px] text-slate-500 dark:text-slate-400">
+                          订阅链接（支持查看、复制或更换）
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={editUrl}
+                            onChange={(e) => setEditUrl(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') void saveEditSub(currentSub.id)
+                              if (e.key === 'Escape') setEditingSubId(null)
+                            }}
+                            placeholder="https://... 远程订阅地址（留空则为本地手动导入分组）"
+                            className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                          />
+                          <button
+                            type="button"
+                            disabled={!editUrl.trim()}
+                            onClick={() => void copySubscriptionUrl(editUrl)}
+                            title="复制当前订阅链接"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-medium text-slate-700 transition hover:border-emerald-500/50 hover:text-emerald-700 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:text-emerald-300"
+                          >
+                            {copiedUrl ? (
+                              <>
+                                <Check className="h-3.5 w-3.5 text-emerald-500" />
+                                <span className="text-emerald-600 dark:text-emerald-400">已复制</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3.5 w-3.5" />
+                                复制链接
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-2.5">
                         <span className="font-semibold text-slate-900 dark:text-slate-100">
                           分组：{currentSub.name}
                         </span>
                         <button
-                          onClick={() => {
-                            setEditingSubId(currentSub.id)
-                            setEditName(currentSub.name)
-                          }}
-                          title="修改分组备注"
+                          type="button"
+                          onClick={() => openEditSub(currentSub)}
+                          title="编辑分组备注与订阅链接"
                           className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
                         >
                           <Pencil className="h-3 w-3" />
-                          改名
+                          编辑
                         </button>
-                        {currentSub.url && (
-                          <span className="hidden truncate font-mono text-[11px] text-slate-400 md:inline">
-                            · 远程订阅
+                        {!currentSub.url && (
+                          <span className="text-[11px] text-slate-400">
+                            · 本地手动导入
                           </span>
                         )}
-                      </>
-                    )}
-                  </div>
+                      </div>
 
-                  <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2">
+                        {currentSub.url && (
+                          <button
+                            disabled={refreshingSubId === currentSub.id}
+                            onClick={() => void handleRefresh(currentSub.id)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-medium text-slate-700 transition hover:border-emerald-500/50 hover:text-emerald-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:text-emerald-300"
+                          >
+                            <RefreshCw
+                              className={`h-3 w-3 ${refreshingSubId === currentSub.id ? 'animate-spin' : ''}`}
+                            />
+                            刷新订阅
+                          </button>
+                        )}
+                        <button
+                          onClick={() => void handleDeleteGroup(currentSub.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 font-medium text-rose-600 transition hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:bg-rose-500/20"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          删除整组
+                        </button>
+                      </div>
+                    </div>
+
                     {currentSub.url && (
-                      <button
-                        disabled={refreshingSubId === currentSub.id}
-                        onClick={() => void handleRefresh(currentSub.id)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-medium text-slate-700 transition hover:border-emerald-500/50 hover:text-emerald-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:text-emerald-300"
-                      >
-                        <RefreshCw
-                          className={`h-3 w-3 ${refreshingSubId === currentSub.id ? 'animate-spin' : ''}`}
-                        />
-                        刷新订阅
-                      </button>
+                      <div className="flex items-center gap-2 rounded-lg border border-slate-200/80 bg-slate-50/80 px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-950/60">
+                        <Link2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                        <span
+                          title={currentSub.url}
+                          className="min-w-0 flex-1 select-all truncate font-mono text-[11px] text-slate-600 dark:text-slate-300"
+                        >
+                          {currentSub.url}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void copySubscriptionUrl(currentSub.url)}
+                          title="复制订阅链接"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:border-emerald-500/50 hover:text-emerald-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-emerald-300"
+                        >
+                          {copiedUrl ? (
+                            <>
+                              <Check className="h-3 w-3 text-emerald-500" />
+                              <span className="text-emerald-600 dark:text-emerald-400">已复制</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              复制链接
+                            </>
+                          )}
+                        </button>
+                      </div>
                     )}
-                    <button
-                      onClick={() => void handleDeleteGroup(currentSub.id)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 font-medium text-rose-600 transition hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:bg-rose-500/20"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      删除整组
-                    </button>
                   </div>
-                </div>
+                )}
 
                 {/* Subscription Quota & Expiration Info (parsed from Subscription-Userinfo header) */}
                 {hasQuotaMeta && (

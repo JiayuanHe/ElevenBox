@@ -28,6 +28,7 @@ interface WailsAppBinding {
   RefreshSubscription: (subId: string) => Promise<number>
   RefreshAllSubscriptions: () => Promise<number>
   RenameSubscription: (subId: string, newName: string) => Promise<void>
+  UpdateSubscription: (subId: string, newName: string, newUrl: string) => Promise<void>
   DeleteSubscription: (subId: string) => Promise<void>
   SelectNode: (nodeId: string) => Promise<void>
   TogglePinNode: (nodeId: string) => Promise<void>
@@ -445,6 +446,24 @@ export const bridge = {
     if (app) return app.RenameSubscription(subId, newName)
     const sub = mockState.subscriptions.find((s) => s.id === subId)
     if (sub) sub.name = newName
+    mockState.nodes.forEach((n) => {
+      if (n.subscriptionId === subId) n.groupName = newName
+    })
+    mockState.trafficHistory.forEach((rec) => {
+      if (rec.byGroup && rec.byGroup[subId]) {
+        rec.byGroup[subId].groupName = newName
+      }
+    })
+  },
+
+  async updateSubscription(subId: string, newName: string, newUrl: string): Promise<void> {
+    const app = getWailsApp()
+    if (app) return app.UpdateSubscription(subId, newName, newUrl)
+    const sub = mockState.subscriptions.find((s) => s.id === subId)
+    if (sub) {
+      sub.name = newName
+      sub.url = newUrl
+    }
     mockState.nodes.forEach((n) => {
       if (n.subscriptionId === subId) n.groupName = newName
     })
