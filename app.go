@@ -21,6 +21,7 @@ import (
 	"elevenbox/internal/storage"
 	"elevenbox/internal/subscription"
 	"elevenbox/internal/tray"
+	"elevenbox/internal/updater"
 
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -33,13 +34,19 @@ type App struct {
 	guard   *network.Guard
 	trayMgr *tray.Manager
 
-	mu            sync.RWMutex
-	connecting    bool
-	systemProxyOn bool
-	tunActive     bool
-	quitting      bool
-	healthStatus  string
-	lastError     string
+	mu              sync.RWMutex
+	connecting      bool
+	systemProxyOn   bool
+	tunActive       bool
+	activeMixedPort int
+	quitting        bool
+	justUpdated     bool
+	healthStatus    string
+	lastError       string
+
+	updateMu    sync.RWMutex
+	updating    bool
+	updateState model.UpdateProgress
 }
 
 func NewApp() *App {
@@ -56,6 +63,9 @@ func NewApp() *App {
 		runner:       runner,
 		guard:        guard,
 		healthStatus: "idle",
+		updateState: model.UpdateProgress{
+			Status: "idle",
+		},
 	}
 
 	// Anti-disconnect protection: if sing-box crashes unexpectedly, immediately restore OS network!
@@ -70,6 +80,7 @@ func NewApp() *App {
 		wasSysProxy := app.systemProxyOn
 		app.systemProxyOn = false
 		app.tunActive = false
+		app.activeMixedPort = 0
 		app.healthStatus = "rolled_back"
 		app.lastError = fmt.Sprintf("内核意外退出，已自动恢复系统网络：%s", reason)
 		app.mu.Unlock()
@@ -107,7 +118,10 @@ func NewApp() *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-	a.runner.AddLog("info", "app", "ElevenBox 已启动，防断网护航与托盘驻留就绪")
+	a.runner.AddLog("info", "app", fmt.Sprintf("ElevenBox %s 已启动，防断网护航与托盘驻留就绪", updater.CurrentVersion))
+	if a.justUpdated {
+		a.runner.AddLog("info", "updater", fmt.Sprintf("已成功完成在线更新，当前版本：%s", updater.CurrentVersion))
+	}
 
 	// Start native Windows system tray icon
 	if a.trayMgr != nil {
@@ -136,11 +150,19 @@ func (a *App) startup(ctx context.Context) {
 		if st.Settings.AutoConnectOnStart && len(st.Nodes) > 0 {
 			if st.Settings.TunEnabled && !network.IsAdmin() {
 				a.runner.AddLog("warn", "app", "开机自启跳过 TUN 自动连接（需管理员权限），可在主界面手动切换")
-				return
+			} else {
+				time.Sleep(600 * time.Millisecond)
+				if err := a.Connect(); err != nil {
+					a.runner.AddLog("warn", "app", fmt.Sprintf("启动自动连接未成功: %v", err))
+				}
 			}
-			time.Sleep(600 * time.Millisecond)
-			if err := a.Connect(); err != nil {
-				a.runner.AddLog("warn", "app", fmt.Sprintf("启动自动连接未成功: %v", err))
+		}
+
+		// Silent background GitHub release check (runs after auto-connect settles so proxy can accelerate GitHub)
+		if st.Settings.AutoCheckUpdate {
+			time.Sleep(3 * time.Second)
+			if info, err := a.checkForUpdate(true); err == nil && info.HasUpdate {
+				a.runner.AddLog("info", "updater", fmt.Sprintf("检测到 GitHub 新版本 %s（当前 %s），可在「安全与设置」中一键更新", info.LatestVersion, info.CurrentVersion))
 			}
 		}
 	}()
@@ -214,8 +236,14 @@ func (a *App) GetRuntimeStatus() model.RuntimeStatus {
 			activeName = n.Name
 			if n.SubscriptionID != "" {
 				activeGroupID = n.SubscriptionID
+				for _, sub := range state.Subscriptions {
+					if sub.ID == n.SubscriptionID && strings.TrimSpace(sub.Name) != "" {
+						activeGroupName = sub.Name
+						break
+					}
+				}
 			}
-			if n.GroupName != "" {
+			if activeGroupName == "未分组节点" && n.GroupName != "" {
 				activeGroupName = n.GroupName
 			}
 			break
@@ -424,6 +452,7 @@ func (a *App) Connect() error {
 	a.mu.Lock()
 	a.systemProxyOn = sysProxyOn
 	a.tunActive = state.Settings.TunEnabled
+	a.activeMixedPort = effectiveState.Settings.MixedPort
 	a.healthStatus = healthStatus
 	a.lastError = ""
 	a.mu.Unlock()
@@ -438,6 +467,7 @@ func (a *App) Disconnect() error {
 	wasSysProxy := a.systemProxyOn
 	a.systemProxyOn = false
 	a.tunActive = false
+	a.activeMixedPort = 0
 	a.healthStatus = "idle"
 	a.mu.Unlock()
 
@@ -548,6 +578,14 @@ func (a *App) ImportContent(name string, content string) (int, error) {
 		}
 		s.Nodes = kept
 
+		// Sync group name into historical traffic buckets when re-importing an existing subscription with a new name
+		for i := range s.TrafficHistory {
+			if bucket, ok := s.TrafficHistory[i].ByGroup[subID]; ok {
+				bucket.GroupName = groupName
+				s.TrafficHistory[i].ByGroup[subID] = bucket
+			}
+		}
+
 		if s.SelectedNodeID == "" && len(s.Nodes) > 0 {
 			s.SelectedNodeID = s.Nodes[0].ID
 		}
@@ -580,7 +618,7 @@ func (a *App) RefreshSubscription(subID string) (int, error) {
 	return a.ImportContent(target.Name, target.URL)
 }
 
-// RenameSubscription updates the display name of a group and all its nodes.
+// RenameSubscription updates the display name of a group, all its nodes, and all historical traffic buckets.
 func (a *App) RenameSubscription(subID string, newName string) error {
 	trimmed := strings.TrimSpace(newName)
 	if trimmed == "" {
@@ -596,6 +634,12 @@ func (a *App) RenameSubscription(subID string, newName string) error {
 		for i := range s.Nodes {
 			if s.Nodes[i].SubscriptionID == subID {
 				s.Nodes[i].GroupName = trimmed
+			}
+		}
+		for i := range s.TrafficHistory {
+			if bucket, ok := s.TrafficHistory[i].ByGroup[subID]; ok {
+				bucket.GroupName = trimmed
+				s.TrafficHistory[i].ByGroup[subID] = bucket
 			}
 		}
 	})
@@ -991,8 +1035,9 @@ func (a *App) ExportSingBoxPreview() (string, error) {
 	return string(raw), nil
 }
 
-// GetTrafficHistory returns the persisted daily & per-group traffic usage records.
+// GetTrafficHistory flushes buffered traffic deltas and returns persisted daily & per-group traffic records.
 func (a *App) GetTrafficHistory() []model.DailyTrafficRecord {
+	a.store.Flush()
 	return a.store.GetState().TrafficHistory
 }
 
@@ -1059,6 +1104,282 @@ func (a *App) SwitchDataDir(newDir string, migrateData bool) (model.SwitchDataDi
 func (a *App) ResetDefaultDataDir(migrateData bool) (model.SwitchDataDirResult, error) {
 	info := a.store.GetDataDirInfo()
 	return a.SwitchDataDir(info.DefaultDir, migrateData)
+}
+
+// GetAppVersion returns the build-injected ElevenBox version string.
+func (a *App) GetAppVersion() string {
+	return updater.CurrentVersion
+}
+
+// GetUpdateProgress returns the current update check/download/install progress snapshot.
+func (a *App) GetUpdateProgress() model.UpdateProgress {
+	a.updateMu.RLock()
+	defer a.updateMu.RUnlock()
+	cp := a.updateState
+	if a.updateState.Info != nil {
+		infoCopy := *a.updateState.Info
+		cp.Info = &infoCopy
+	}
+	return cp
+}
+
+// CheckForUpdate checks GitHub Releases for a newer version of ElevenBox.
+func (a *App) CheckForUpdate() (model.UpdateInfo, error) {
+	return a.checkForUpdate(false)
+}
+
+func (a *App) checkForUpdate(silent bool) (model.UpdateInfo, error) {
+	a.updateMu.Lock()
+	if a.updating {
+		cur := a.updateState
+		a.updateMu.Unlock()
+		if cur.Info != nil {
+			return *cur.Info, nil
+		}
+		return model.UpdateInfo{CurrentVersion: updater.CurrentVersion}, errors.New("正在下载或安装更新，请稍候")
+	}
+	if !silent {
+		a.updateState = model.UpdateProgress{
+			Status:  "checking",
+			Message: "正在检查 GitHub 最新版本...",
+			Info:    a.updateState.Info,
+		}
+	}
+	a.updateMu.Unlock()
+
+	proxyPort := a.activeLocalProxyPort()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	info, err := updater.CheckForUpdate(ctx, proxyPort)
+	if err != nil {
+		if !silent {
+			a.updateMu.Lock()
+			a.updateState = model.UpdateProgress{
+				Status:  "error",
+				Message: "检查更新失败",
+				Error:   err.Error(),
+				Info:    &info,
+			}
+			a.updateMu.Unlock()
+			a.runner.AddLog("warn", "updater", fmt.Sprintf("检查更新失败: %v", err))
+		}
+		return info, err
+	}
+
+	a.updateMu.Lock()
+	if info.HasUpdate {
+		a.updateState = model.UpdateProgress{
+			Status:  "available",
+			Message: fmt.Sprintf("发现新版本 %s", info.LatestVersion),
+			Info:    &info,
+		}
+	} else {
+		a.updateState = model.UpdateProgress{
+			Status:  "up_to_date",
+			Message: fmt.Sprintf("当前已是最新版本 (%s)", info.CurrentVersion),
+			Info:    &info,
+		}
+	}
+	a.updateMu.Unlock()
+
+	return info, nil
+}
+
+// DownloadAndInstallUpdate downloads the latest GitHub release binary, verifies it,
+// atomically swaps the executable, and restarts ElevenBox seamlessly.
+func (a *App) DownloadAndInstallUpdate() error {
+	a.updateMu.Lock()
+	if a.updating {
+		a.updateMu.Unlock()
+		return errors.New("更新正在进行中，请稍候")
+	}
+	var info *model.UpdateInfo
+	if a.updateState.Info != nil {
+		cp := *a.updateState.Info
+		info = &cp
+	}
+	a.updateMu.Unlock()
+
+	if info == nil || !info.HasUpdate {
+		checked, err := a.CheckForUpdate()
+		if err != nil {
+			return err
+		}
+		if !checked.HasUpdate {
+			return errors.New("当前已是最新版本，无需更新")
+		}
+		info = &checked
+	}
+
+	if info.DownloadURL == "" {
+		return errors.New("该 Release 暂无可自动下载的安装包，请点击前往 GitHub 页面手动下载")
+	}
+
+	exePath, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("无法定位当前程序路径: %w", err)
+	}
+	if resolved, evalErr := filepath.EvalSymlinks(exePath); evalErr == nil {
+		exePath = resolved
+	}
+	if err := updater.CheckWritableDir(exePath); err != nil {
+		a.setUpdateError(err.Error(), info)
+		return err
+	}
+
+	a.updateMu.Lock()
+	if a.updating {
+		a.updateMu.Unlock()
+		return errors.New("更新正在进行中，请稍候")
+	}
+	a.updating = true
+	a.updateState = model.UpdateProgress{
+		Status:     "downloading",
+		TotalBytes: info.AssetSize,
+		Message:    fmt.Sprintf("正在准备下载 %s...", info.AssetName),
+		Info:       info,
+	}
+	a.updateMu.Unlock()
+
+	proxyPort := a.activeLocalProxyPort()
+	a.runner.AddLog("info", "updater", fmt.Sprintf("开始下载更新 %s (%s)", info.LatestVersion, info.AssetName))
+
+	go func(targetInfo model.UpdateInfo) {
+		defer func() {
+			a.updateMu.Lock()
+			a.updating = false
+			a.updateMu.Unlock()
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+
+		stagedPath, err := updater.DownloadAndStage(ctx, exePath, targetInfo, proxyPort, func(status string, downloaded, total int64, msg string) {
+			pct := 0.0
+			if total > 0 {
+				pct = float64(downloaded) * 100 / float64(total)
+				if pct > 100 {
+					pct = 100
+				}
+			}
+			a.updateMu.Lock()
+			a.updateState = model.UpdateProgress{
+				Status:          status,
+				DownloadedBytes: downloaded,
+				TotalBytes:      total,
+				Percent:         pct,
+				Message:         msg,
+				Info:            &targetInfo,
+			}
+			a.updateMu.Unlock()
+		})
+		if err != nil {
+			a.setUpdateError(err.Error(), &targetInfo)
+			a.runner.AddLog("error", "updater", fmt.Sprintf("下载/校验更新失败: %v", err))
+			return
+		}
+
+		a.updateMu.Lock()
+		a.updateState = model.UpdateProgress{
+			Status:          "installing",
+			DownloadedBytes: targetInfo.AssetSize,
+			TotalBytes:      targetInfo.AssetSize,
+			Percent:         100,
+			Message:         "校验通过，正在替换程序并准备重启...",
+			Info:            &targetInfo,
+		}
+		a.updateMu.Unlock()
+
+		// Cleanly stop proxy & flush state BEFORE swapping and restarting so OS network stays clean
+		a.store.Flush()
+		_ = a.Disconnect()
+		if a.trayMgr != nil {
+			a.trayMgr.Stop()
+		}
+
+		if err := updater.ApplyStagedBinary(exePath, stagedPath); err != nil {
+			if a.trayMgr != nil {
+				a.trayMgr.Start()
+			}
+			a.setUpdateError(err.Error(), &targetInfo)
+			a.runner.AddLog("error", "updater", fmt.Sprintf("替换程序失败: %v", err))
+			return
+		}
+
+		a.updateMu.Lock()
+		a.updateState = model.UpdateProgress{
+			Status:          "restarting",
+			DownloadedBytes: targetInfo.AssetSize,
+			TotalBytes:      targetInfo.AssetSize,
+			Percent:         100,
+			Message:         fmt.Sprintf("已更新至 %s，正在重启 ElevenBox...", targetInfo.LatestVersion),
+			Info:            &targetInfo,
+		}
+		a.updateMu.Unlock()
+
+		if err := updater.LaunchUpdatedExecutable(exePath, os.Getpid()); err != nil {
+			a.setUpdateError(fmt.Sprintf("新版本已替换成功，但自动重启失败，请手动重新打开 ElevenBox: %v", err), &targetInfo)
+			a.runner.AddLog("warn", "updater", fmt.Sprintf("自动重启失败: %v", err))
+			return
+		}
+
+		a.mu.Lock()
+		a.quitting = true
+		a.mu.Unlock()
+
+		time.Sleep(250 * time.Millisecond)
+		os.Exit(0)
+	}(*info)
+
+	return nil
+}
+
+// OpenReleasePage opens the GitHub Release URL in the user's default browser.
+func (a *App) OpenReleasePage(targetURL string) error {
+	trimmed := strings.TrimSpace(targetURL)
+	if !strings.HasPrefix(trimmed, "https://github.com/") {
+		trimmed = updater.ReleasesPageURL()
+	}
+	if a.ctx != nil {
+		wailsRuntime.BrowserOpenURL(a.ctx, trimmed)
+		return nil
+	}
+	switch runtime.GOOS {
+	case "windows":
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", trimmed).Start()
+	case "darwin":
+		return exec.Command("open", trimmed).Start()
+	default:
+		return exec.Command("xdg-open", trimmed).Start()
+	}
+}
+
+func (a *App) activeLocalProxyPort() int {
+	if !a.runner.IsRunning() {
+		return 0
+	}
+	if a.store.GetState().Routing.Mode == model.RoutingModeDirect {
+		return 0
+	}
+	a.mu.RLock()
+	port := a.activeMixedPort
+	a.mu.RUnlock()
+	if port > 0 {
+		return port
+	}
+	return a.store.GetState().Settings.MixedPort
+}
+
+func (a *App) setUpdateError(msg string, info *model.UpdateInfo) {
+	a.updateMu.Lock()
+	a.updateState = model.UpdateProgress{
+		Status:  "error",
+		Message: "更新失败",
+		Error:   msg,
+		Info:    info,
+	}
+	a.updateMu.Unlock()
 }
 
 func (a *App) setError(msg string) {

@@ -120,6 +120,7 @@ func DefaultState() model.AppState {
 			MinimizeToTray:     true,
 			AutoStart:          true,
 			AutoConnectOnStart: true,
+			AutoCheckUpdate:    true,
 			AllowLAN:           false,
 			CorePath:           "",
 			Theme:              "light",
@@ -267,6 +268,9 @@ func (s *Store) loadLocked() error {
 		if _, exists := settingsMap["autoConnectOnStart"]; !exists {
 			loaded.Settings.AutoConnectOnStart = true
 		}
+		if _, exists := settingsMap["autoCheckUpdate"]; !exists {
+			loaded.Settings.AutoCheckUpdate = true
+		}
 	}
 
 	def := DefaultState()
@@ -306,15 +310,23 @@ func (s *Store) loadLocked() error {
 		}
 	}
 
-	// Backfill GroupName on existing nodes from saved subscriptions
+	// Backfill GroupName on existing nodes and traffic history buckets from saved subscriptions
 	subNameMap := make(map[string]string, len(loaded.Subscriptions))
 	for _, sub := range loaded.Subscriptions {
 		subNameMap[sub.ID] = sub.Name
 	}
 	for i := range loaded.Nodes {
-		if loaded.Nodes[i].GroupName == "" && loaded.Nodes[i].SubscriptionID != "" {
-			if name, ok := subNameMap[loaded.Nodes[i].SubscriptionID]; ok {
+		if loaded.Nodes[i].SubscriptionID != "" {
+			if name, ok := subNameMap[loaded.Nodes[i].SubscriptionID]; ok && name != "" {
 				loaded.Nodes[i].GroupName = name
+			}
+		}
+	}
+	for i := range loaded.TrafficHistory {
+		for groupID, bucket := range loaded.TrafficHistory[i].ByGroup {
+			if name, ok := subNameMap[groupID]; ok && name != "" {
+				bucket.GroupName = name
+				loaded.TrafficHistory[i].ByGroup[groupID] = bucket
 			}
 		}
 	}
@@ -394,12 +406,12 @@ func (s *Store) RecordTrafficDelta(date string, groupID string, groupName string
 	bucket.Download += deltaDown
 	rec.ByGroup[groupID] = bucket
 
-	// Keep sorted and retain latest 30 days
-	if len(s.state.TrafficHistory) > 30 {
-		sort.Slice(s.state.TrafficHistory, func(i, j int) bool {
-			return s.state.TrafficHistory[i].Date < s.state.TrafficHistory[j].Date
-		})
-		s.state.TrafficHistory = s.state.TrafficHistory[len(s.state.TrafficHistory)-30:]
+	// Keep sorted by date and retain up to 3 years (1095 days) locally for monthly/quarterly/yearly analytics
+	sort.Slice(s.state.TrafficHistory, func(i, j int) bool {
+		return s.state.TrafficHistory[i].Date < s.state.TrafficHistory[j].Date
+	})
+	if len(s.state.TrafficHistory) > 1095 {
+		s.state.TrafficHistory = s.state.TrafficHistory[len(s.state.TrafficHistory)-1095:]
 	}
 
 	s.trafficDirty = true

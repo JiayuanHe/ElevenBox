@@ -1,7 +1,10 @@
 import { useState } from 'react'
 import {
   AlertTriangle,
+  ArrowUpCircle,
   CheckCircle2,
+  Download,
+  ExternalLink,
   FolderOpen,
   FolderSync,
   HardDrive,
@@ -9,36 +12,50 @@ import {
   MonitorCog,
   Moon,
   Palette,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Sliders,
   Sun,
   X,
 } from 'lucide-react'
-import type { AppSettings, DataDirInfo, RuntimeStatus } from '../types'
+import type { AppSettings, DataDirInfo, RuntimeStatus, UpdateProgress } from '../types'
+import { formatBytes } from '../lib/format'
 
 interface Props {
   settings: AppSettings
   status: RuntimeStatus
   dataDirInfo: DataDirInfo | null
+  appVersion: string
+  updateProgress: UpdateProgress
+  checkingUpdate: boolean
   onUpdateSettings: (next: AppSettings) => void
   onEmergencyRecover: () => void
   onOpenDataDir: () => void
   onBrowseDataDir: () => Promise<string>
   onSwitchDataDir: (newDir: string, migrateData: boolean) => Promise<void>
   onResetDefaultDataDir: (migrateData: boolean) => Promise<void>
+  onCheckForUpdate: () => Promise<void>
+  onDownloadAndInstallUpdate: () => Promise<void>
+  onOpenReleasePage: (url?: string) => Promise<void>
 }
 
 export function SettingsView({
   settings,
   status,
   dataDirInfo,
+  appVersion,
+  updateProgress,
+  checkingUpdate,
   onUpdateSettings,
   onEmergencyRecover,
   onOpenDataDir,
   onBrowseDataDir,
   onSwitchDataDir,
   onResetDefaultDataDir,
+  onCheckForUpdate,
+  onDownloadAndInstallUpdate,
+  onOpenReleasePage,
 }: Props) {
   const [pendingDir, setPendingDir] = useState<{
     targetDir: string
@@ -74,9 +91,173 @@ export function SettingsView({
   }
 
   const currentTheme = settings.theme === 'dark' ? 'dark' : 'light'
+  const isUpdatingNow =
+    updateProgress.status === 'downloading' ||
+    updateProgress.status === 'verifying' ||
+    updateProgress.status === 'installing' ||
+    updateProgress.status === 'restarting'
+  const updateInfo = updateProgress.info
 
   return (
     <div className="space-y-6">
+      {/* Software Update via GitHub Releases */}
+      <div className="space-y-4 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900/60 dark:shadow-none">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <ArrowUpCircle className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+            <div>
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                软件更新（GitHub Releases）
+                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                  当前 {appVersion}
+                </span>
+                {updateProgress.status === 'up_to_date' && (
+                  <span className="rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                    已是最新版本
+                  </span>
+                )}
+                {updateInfo?.hasUpdate && !isUpdatingNow && (
+                  <span className="rounded bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+                    发现新版本 {updateInfo.latestVersion}
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                直接从 GitHub Releases 检查、校验并自动替换主程序，无需手动重新下载安装包
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={checkingUpdate || isUpdatingNow}
+              onClick={() => void onCheckForUpdate()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 transition hover:border-emerald-500/50 hover:text-emerald-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:text-emerald-300"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+              {checkingUpdate ? '正在检查...' : '检查更新'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void onOpenReleasePage(updateInfo?.releaseUrl)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-slate-100"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              GitHub 发布页
+            </button>
+          </div>
+        </div>
+
+        {/* Auto-check toggle */}
+        <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+          <div>
+            <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+              启动时自动检查更新
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              开启代理后自动通过代理加速访问 GitHub，无代理时自动回退直连
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={settings.autoCheckUpdate}
+            onChange={(e) => patch({ autoCheckUpdate: e.target.checked })}
+            className="h-4 w-4 shrink-0 accent-emerald-500"
+          />
+        </label>
+
+        {/* Active Download / Verify / Install Progress Bar */}
+        {isUpdatingNow && (
+          <div className="space-y-2 rounded-xl border border-emerald-500/35 bg-emerald-50/60 p-3.5 dark:border-emerald-500/30 dark:bg-emerald-500/10">
+            <div className="flex items-center justify-between text-xs font-medium text-emerald-800 dark:text-emerald-200">
+              <span>{updateProgress.message || '正在更新...'}</span>
+              <span className="font-mono">
+                {updateProgress.totalBytes > 0
+                  ? `${formatBytes(updateProgress.downloadedBytes)} / ${formatBytes(updateProgress.totalBytes)} (${Math.round(updateProgress.percent)}%)`
+                  : `${Math.round(updateProgress.percent)}%`}
+              </span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-emerald-200/80 dark:bg-slate-800">
+              <div
+                className="h-full rounded-full bg-emerald-500 transition-all duration-200"
+                style={{ width: `${Math.max(4, Math.min(100, updateProgress.percent || 4))}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Update Error Banner */}
+        {updateProgress.status === 'error' && updateProgress.error && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700 dark:border-rose-500/35 dark:bg-rose-500/10 dark:text-rose-200">
+            <span className="min-w-0 flex-1 break-all">{updateProgress.error}</span>
+            <button
+              type="button"
+              onClick={() => void onOpenReleasePage(updateInfo?.releaseUrl)}
+              className="shrink-0 rounded-lg border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-500/40 dark:bg-slate-900 dark:text-rose-200"
+            >
+              前往浏览器手动下载
+            </button>
+          </div>
+        )}
+
+        {/* Available Release Details + One-Click Update Action */}
+        {updateInfo?.hasUpdate && (
+          <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 dark:border-emerald-500/30 dark:bg-emerald-500/5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {updateInfo.releaseName || `ElevenBox ${updateInfo.latestVersion}`}
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  <span className="font-mono">{updateInfo.latestVersion}</span>
+                  {updateInfo.assetName && (
+                    <>
+                      <span>·</span>
+                      <span className="font-mono">{updateInfo.assetName}</span>
+                    </>
+                  )}
+                  {updateInfo.assetSize > 0 && (
+                    <>
+                      <span>·</span>
+                      <span>{formatBytes(updateInfo.assetSize)}</span>
+                    </>
+                  )}
+                  {updateInfo.publishedAt && (
+                    <>
+                      <span>·</span>
+                      <span>{updateInfo.publishedAt.slice(0, 10)}</span>
+                    </>
+                  )}
+                  {updateInfo.sha256 && (
+                    <>
+                      <span>·</span>
+                      <span className="text-emerald-600 dark:text-emerald-400">支持 SHA-256 校验</span>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={isUpdatingNow || !updateInfo.downloadUrl}
+                onClick={() => void onDownloadAndInstallUpdate()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-600 disabled:opacity-50 dark:text-slate-950 dark:hover:bg-emerald-400"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {isUpdatingNow ? '正在更新中...' : '立即下载并自动更新'}
+              </button>
+            </div>
+
+            {updateInfo.releaseNotes && (
+              <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-lg border border-slate-200/80 bg-white/90 p-3 font-sans text-xs leading-relaxed text-slate-700 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-300">
+                {updateInfo.releaseNotes}
+              </pre>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Appearance Theme Switcher (Day white default / Night dark optional) */}
       <div className="space-y-4 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900/60 dark:shadow-none">
         <div className="flex items-center justify-between">

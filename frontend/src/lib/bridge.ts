@@ -13,6 +13,8 @@ import type {
   RoutingMode,
   RuntimeStatus,
   SwitchDataDirResult,
+  UpdateInfo,
+  UpdateProgress,
 } from '../types'
 
 interface WailsAppBinding {
@@ -49,6 +51,11 @@ interface WailsAppBinding {
   BrowseDataDir: () => Promise<string>
   SwitchDataDir: (newDir: string, migrateData: boolean) => Promise<SwitchDataDirResult>
   ResetDefaultDataDir: (migrateData: boolean) => Promise<SwitchDataDirResult>
+  GetAppVersion: () => Promise<string>
+  GetUpdateProgress: () => Promise<UpdateProgress>
+  CheckForUpdate: () => Promise<UpdateInfo>
+  DownloadAndInstallUpdate: () => Promise<void>
+  OpenReleasePage: (url: string) => Promise<void>
 }
 
 declare global {
@@ -172,6 +179,7 @@ const mockState: AppState = {
     minimizeToTray: true,
     autoStart: true,
     autoConnectOnStart: true,
+    autoCheckUpdate: true,
     allowLan: false,
     corePath: 'core/sing-box.exe',
     theme: 'light',
@@ -209,6 +217,13 @@ let mockConnected = false
 let mockStartedAt = 0
 let mockUploadTotal = 18 * 1024 * 1024
 let mockDownloadTotal = 142 * 1024 * 1024
+let mockUpdateProgress: UpdateProgress = {
+  status: 'idle',
+  downloadedBytes: 0,
+  totalBytes: 0,
+  percent: 0,
+  message: '',
+}
 const mockLogs: LogEntry[] = [
   {
     time: new Date().toTimeString().slice(0, 8),
@@ -418,6 +433,11 @@ export const bridge = {
     if (sub) sub.name = newName
     mockState.nodes.forEach((n) => {
       if (n.subscriptionId === subId) n.groupName = newName
+    })
+    mockState.trafficHistory.forEach((rec) => {
+      if (rec.byGroup && rec.byGroup[subId]) {
+        rec.byGroup[subId].groupName = newName
+      }
     })
   },
 
@@ -674,5 +694,75 @@ export const bridge = {
       migrated: migrateData,
       message: '已恢复默认数据目录',
     }
+  },
+
+  async getAppVersion(): Promise<string> {
+    const app = getWailsApp()
+    if (app) return app.GetAppVersion()
+    return 'v0.1.0'
+  },
+
+  async getUpdateProgress(): Promise<UpdateProgress> {
+    const app = getWailsApp()
+    if (app) return app.GetUpdateProgress()
+    return structuredClone(mockUpdateProgress)
+  },
+
+  async checkForUpdate(): Promise<UpdateInfo> {
+    const app = getWailsApp()
+    if (app) return app.CheckForUpdate()
+    await new Promise((r) => setTimeout(r, 400))
+    const info: UpdateInfo = {
+      currentVersion: 'v0.1.0',
+      latestVersion: 'v0.2.0',
+      hasUpdate: true,
+      releaseName: 'ElevenBox v0.2.0 (Windows 免安装版)',
+      releaseNotes: '### 更新亮点\n- 新增 GitHub Releases 在线检查与一键自动更新\n- 自动校验 SHA-256 完整性并无缝重启',
+      releaseUrl: 'https://github.com/JiayuanHe/ElevenBox/releases/tag/v0.2.0',
+      publishedAt: new Date().toISOString(),
+      assetName: 'ElevenBox.exe',
+      downloadUrl: 'https://github.com/JiayuanHe/ElevenBox/releases/download/v0.2.0/ElevenBox.exe',
+      assetSize: 22 * 1024 * 1024,
+      checkedAt: new Date().toISOString(),
+    }
+    mockUpdateProgress = {
+      status: 'available',
+      downloadedBytes: 0,
+      totalBytes: info.assetSize,
+      percent: 0,
+      message: `发现新版本 ${info.latestVersion}`,
+      info,
+    }
+    return info
+  },
+
+  async downloadAndInstallUpdate(): Promise<void> {
+    const app = getWailsApp()
+    if (app) return app.DownloadAndInstallUpdate()
+    const total = mockUpdateProgress.info?.assetSize ?? 22 * 1024 * 1024
+    mockUpdateProgress = {
+      ...mockUpdateProgress,
+      status: 'downloading',
+      downloadedBytes: Math.floor(total * 0.4),
+      totalBytes: total,
+      percent: 40,
+      message: '预览模式：正在模拟下载更新包...',
+    }
+    setTimeout(() => {
+      mockUpdateProgress = {
+        ...mockUpdateProgress,
+        status: 'up_to_date',
+        downloadedBytes: total,
+        totalBytes: total,
+        percent: 100,
+        message: '预览模式：模拟更新流程已完成',
+      }
+    }, 1200)
+  },
+
+  async openReleasePage(url: string): Promise<void> {
+    const app = getWailsApp()
+    if (app) return app.OpenReleasePage(url)
+    window.open(url || 'https://github.com/JiayuanHe/ElevenBox/releases', '_blank', 'noopener,noreferrer')
   },
 }

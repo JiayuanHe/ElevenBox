@@ -4,7 +4,11 @@ import (
 	"embed"
 	"io/fs"
 	"os"
+	"strconv"
+	"strings"
 	"time"
+
+	"elevenbox/internal/updater"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/logger"
@@ -18,16 +22,28 @@ var assets embed.FS
 
 func main() {
 	startHidden := false
+	justUpdated := false
 	for _, arg := range os.Args[1:] {
 		if arg == "--wait-restart" {
 			time.Sleep(650 * time.Millisecond)
 		}
+		if strings.HasPrefix(arg, "--wait-pid=") {
+			if pid, err := strconv.Atoi(strings.TrimPrefix(arg, "--wait-pid=")); err == nil && pid > 0 {
+				updater.WaitForProcessExit(pid, 10*time.Second)
+			}
+		}
 		if arg == "--autostart" {
 			startHidden = true
 		}
+		if arg == "--updated" {
+			justUpdated = true
+		}
 	}
 
+	go updater.CleanupOldBinary()
+
 	app := NewApp()
+	app.justUpdated = justUpdated
 
 	distFS, err := fs.Sub(assets, "frontend/dist")
 	if err != nil {

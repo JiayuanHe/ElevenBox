@@ -240,6 +240,19 @@ export function NodesView({
                   <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-950/60 dark:text-slate-300">
                     {count}
                   </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setActiveGroupId(sub.id)
+                      setEditingSubId(sub.id)
+                      setEditName(sub.name)
+                    }}
+                    title={`重命名「${sub.name}」分组`}
+                    className="ml-0.5 rounded p-0.5 text-slate-400 transition hover:bg-slate-100 hover:text-emerald-600 dark:hover:bg-slate-800 dark:hover:text-emerald-300"
+                  >
+                    <Pencil className="h-3 w-3" />
+                  </button>
                   {sub.url && (
                     <button
                       type="button"
@@ -407,7 +420,7 @@ export function NodesView({
             const lat = latencyBadge(node.latencyMs)
             const spd = speedBadge(node.speedBps)
             const groupLabel =
-              node.groupName || (node.subscriptionId ? subNameById.get(node.subscriptionId) : '')
+              (node.subscriptionId ? subNameById.get(node.subscriptionId) : '') || node.groupName
 
             return (
               <div

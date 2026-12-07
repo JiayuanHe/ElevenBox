@@ -64,6 +64,7 @@ export interface AppSettings {
   minimizeToTray: boolean
   autoStart: boolean
   autoConnectOnStart: boolean
+  autoCheckUpdate: boolean
   allowLan: boolean
   corePath: string
   theme: 'dark' | 'light'
@@ -156,4 +157,40 @@ export interface RouteTestResult {
   domain: string
   action: 'direct' | 'proxy' | 'block' | 'unknown'
   reason: string
+}
+
+export interface UpdateInfo {
+  currentVersion: string
+  latestVersion: string
+  hasUpdate: boolean
+  releaseName: string
+  releaseNotes: string
+  releaseUrl: string
+  publishedAt: string
+  assetName: string
+  downloadUrl: string
+  assetSize: number
+  sha256?: string
+  checkedAt: string
+}
+
+export type UpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'up_to_date'
+  | 'downloading'
+  | 'verifying'
+  | 'installing'
+  | 'restarting'
+  | 'error'
+
+export interface UpdateProgress {
+  status: UpdateStatus
+  downloadedBytes: number
+  totalBytes: number
+  percent: number
+  message: string
+  error?: string
+  info?: UpdateInfo
 }

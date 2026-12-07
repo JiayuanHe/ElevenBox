@@ -105,6 +105,7 @@ type AppSettings struct {
 	MinimizeToTray     bool   `json:"minimizeToTray"`     // 点击关闭按钮最小化到系统托盘后台运行
 	AutoStart          bool   `json:"autoStart"`          // Windows 开机自动启动
 	AutoConnectOnStart bool   `json:"autoConnectOnStart"` // 软件启动时自动连接代理
+	AutoCheckUpdate    bool   `json:"autoCheckUpdate"`    // 启动时自动检查 GitHub 更新
 	AllowLAN           bool   `json:"allowLan"`
 	CorePath         string `json:"corePath"`
 	Theme            string `json:"theme"` // system, dark, light
@@ -200,4 +201,31 @@ type EmergencyResult struct {
 	Success            bool     `json:"success"`
 	Actions            []string `json:"actions"`
 	Message            string   `json:"message"`
+}
+
+// UpdateInfo describes the latest GitHub Release check result.
+type UpdateInfo struct {
+	CurrentVersion string `json:"currentVersion"`
+	LatestVersion  string `json:"latestVersion"`
+	HasUpdate      bool   `json:"hasUpdate"`
+	ReleaseName    string `json:"releaseName"`
+	ReleaseNotes   string `json:"releaseNotes"`
+	ReleaseURL     string `json:"releaseUrl"`
+	PublishedAt    string `json:"publishedAt"`
+	AssetName      string `json:"assetName"`
+	DownloadURL    string `json:"downloadUrl"`
+	AssetSize      int64  `json:"assetSize"`
+	SHA256         string `json:"sha256,omitempty"`
+	CheckedAt      string `json:"checkedAt"`
+}
+
+// UpdateProgress tracks live update check, download, verification, and installation state.
+type UpdateProgress struct {
+	Status          string      `json:"status"` // idle, checking, available, up_to_date, downloading, verifying, installing, restarting, error
+	DownloadedBytes int64       `json:"downloadedBytes"`
+	TotalBytes      int64       `json:"totalBytes"`
+	Percent         float64     `json:"percent"`
+	Message         string      `json:"message"`
+	Error           string      `json:"error,omitempty"`
+	Info            *UpdateInfo `json:"info,omitempty"`
 }

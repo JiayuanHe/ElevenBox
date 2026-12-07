@@ -36,7 +36,8 @@ interface Props {
   onRelaunchAsAdmin: () => void
   onSelectFastest: () => void
   onEmergencyRecover: () => void
-  onResetTrafficHistory: () => void
+  onRefreshHistory: () => Promise<void>
+  onResetTrafficHistory: () => Promise<void>
   onGoNodes: () => void
 }
 
@@ -59,10 +60,16 @@ export function DashboardView({
   onRelaunchAsAdmin,
   onSelectFastest,
   onEmergencyRecover,
+  onRefreshHistory,
   onResetTrafficHistory,
   onGoNodes,
 }: Props) {
   const activeNode = state.nodes.find((n) => n.id === state.selectedNodeId)
+  const activeGroupName = activeNode
+    ? (activeNode.subscriptionId
+        ? state.subscriptions.find((s) => s.id === activeNode.subscriptionId)?.name
+        : '') || activeNode.groupName
+    : ''
   const takeoverMode: ProxyTakeoverMode = state.settings.tunEnabled
     ? 'tun'
     : state.settings.systemProxy
@@ -184,9 +191,17 @@ export function DashboardView({
                 <div className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
                   {activeNode ? activeNode.name : '尚未导入节点'}
                 </div>
-                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                   {activeNode ? (
                     <>
+                      {activeGroupName && (
+                        <>
+                          <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                            {activeGroupName}
+                          </span>
+                          <span>·</span>
+                        </>
+                      )}
                       <span>{activeNode.protocol.toUpperCase()}</span>
                       <span>·</span>
                       <span>
@@ -381,10 +396,11 @@ export function DashboardView({
         </div>
       </div>
 
-      {/* Daily & Per-Group Traffic Statistics */}
+      {/* Traffic Statistics (Local Persistent: 7d / Month / Quarter / Year) */}
       <DailyTrafficCard
         history={trafficHistory}
         subscriptions={state.subscriptions}
+        onRefreshHistory={onRefreshHistory}
         onResetHistory={onResetTrafficHistory}
       />
     </div>

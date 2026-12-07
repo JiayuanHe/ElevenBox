@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Activity, Gauge, Globe, Moon, Settings, Split, Sun } from 'lucide-react'
+import { Activity, ArrowUpCircle, Gauge, Globe, Moon, Settings, Split, Sun } from 'lucide-react'
 import type {
   AppSettings,
   AppState,
@@ -11,6 +11,7 @@ import type {
   RoutingConfig,
   RoutingMode,
   RuntimeStatus,
+  UpdateProgress,
 } from './types'
 import { bridge, isWailsRuntime } from './lib/bridge'
 import { DashboardView } from './components/DashboardView'
@@ -56,6 +57,15 @@ export default function App() {
   const [logs, setLogs] = useState<LogEntry[]>([])
   const [trafficHistory, setTrafficHistory] = useState<DailyTrafficRecord[]>([])
   const [dataDirInfo, setDataDirInfo] = useState<DataDirInfo | null>(null)
+  const [appVersion, setAppVersion] = useState<string>('v0.1.0')
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgress>({
+    status: 'idle',
+    downloadedBytes: 0,
+    totalBytes: 0,
+    percent: 0,
+    message: '',
+  })
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
   const [downHistory, setDownHistory] = useState<number[]>(() => Array(24).fill(0))
   const [upHistory, setUpHistory] = useState<number[]>(() => Array(24).fill(0))
   const [busy, setBusy] = useState(false)
@@ -87,15 +97,26 @@ export default function App() {
   }, [])
 
   const refreshState = useCallback(async () => {
-    const [s, dir] = await Promise.all([bridge.getState(), bridge.getDataDirInfo()])
+    const [s, dir, ver, upd] = await Promise.all([
+      bridge.getState(),
+      bridge.getDataDirInfo(),
+      bridge.getAppVersion(),
+      bridge.getUpdateProgress(),
+    ])
     setState(s)
     setTrafficHistory(s.trafficHistory ?? [])
     setDataDirInfo(dir)
+    setAppVersion(ver)
+    setUpdateProgress(upd)
   }, [])
 
   const pollTelemetry = useCallback(async () => {
-    const st = await bridge.getRuntimeStatus()
+    const [st, upd] = await Promise.all([
+      bridge.getRuntimeStatus(),
+      bridge.getUpdateProgress(),
+    ])
     setStatus(st)
+    setUpdateProgress(upd)
     setDownHistory((prev) => [...prev.slice(1), st.downloadSpeed])
     setUpHistory((prev) => [...prev.slice(1), st.uploadSpeed])
     if (tab === 'dashboard') {
@@ -215,8 +236,8 @@ export default function App() {
   const handleRenameSub = async (subId: string, newName: string) => {
     try {
       await bridge.renameSubscription(subId, newName)
-      await refreshState()
-      notify('ok', `分组已重命名为「${newName}」`)
+      await Promise.all([refreshState(), pollTelemetry()])
+      notify('ok', `分组已重命名为「${newName}」，节点与流量统计已同步更新`)
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err))
     }
@@ -315,10 +336,20 @@ export default function App() {
     notify(res.success ? 'ok' : 'err', res.message)
   }
 
+  const handleRefreshTrafficHistory = async () => {
+    try {
+      const [hist] = await Promise.all([bridge.getTrafficHistory(), pollTelemetry()])
+      setTrafficHistory(hist)
+      notify('ok', '流量统计数据已刷新')
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err))
+    }
+  }
+
   const handleResetTrafficHistory = async () => {
     await bridge.resetTrafficHistory()
     setTrafficHistory([])
-    notify('ok', '每日流量统计已清空')
+    notify('ok', '历史流量统计已清空')
   }
 
   const handleOpenDataDir = async () => {
@@ -349,6 +380,47 @@ export default function App() {
     }
   }
 
+  const handleCheckForUpdate = async () => {
+    setCheckingUpdate(true)
+    try {
+      const info = await bridge.checkForUpdate()
+      const prog = await bridge.getUpdateProgress()
+      setUpdateProgress(prog)
+      if (info.hasUpdate) {
+        notify('ok', `发现新版本 ${info.latestVersion}，可一键下载更新`)
+      } else {
+        notify('ok', `当前已是最新版本 (${info.currentVersion})`)
+      }
+    } catch (err) {
+      const prog = await bridge.getUpdateProgress()
+      setUpdateProgress(prog)
+      notify('err', err instanceof Error ? err.message : String(err))
+    } finally {
+      setCheckingUpdate(false)
+    }
+  }
+
+  const handleDownloadAndInstallUpdate = async () => {
+    try {
+      await bridge.downloadAndInstallUpdate()
+      const prog = await bridge.getUpdateProgress()
+      setUpdateProgress(prog)
+      notify('ok', '开始从 GitHub 下载新版本，完成后将自动替换并重启')
+    } catch (err) {
+      const prog = await bridge.getUpdateProgress()
+      setUpdateProgress(prog)
+      notify('err', err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const handleOpenReleasePage = async (url?: string) => {
+    try {
+      await bridge.openReleasePage(url || updateProgress.info?.releaseUrl || '')
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err))
+    }
+  }
+
   if (!state) {
     return (
       <div className="flex h-screen items-center justify-center bg-slate-50 text-sm text-slate-500 dark:bg-slate-950 dark:text-slate-400">
@@ -372,8 +444,11 @@ export default function App() {
             }`}
           />
           <div>
-            <div className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            <div className="flex items-center gap-1.5 text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">
               ElevenBox
+              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                {appVersion}
+              </span>
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
               {isWailsRuntime()
@@ -406,8 +481,22 @@ export default function App() {
           })}
         </nav>
 
-        {/* Quick Theme Toggle + Connection Status Card */}
+        {/* Quick Update Banner + Theme Toggle + Connection Status Card */}
         <div className="mt-auto space-y-2.5">
+          {updateProgress.info?.hasUpdate && (
+            <button
+              type="button"
+              onClick={() => setTab('settings')}
+              className="flex w-full items-center justify-between rounded-xl border border-emerald-500/40 bg-emerald-50/90 px-3 py-2 text-xs font-medium text-emerald-700 transition hover:bg-emerald-100/90 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25"
+            >
+              <span className="flex items-center gap-2 truncate">
+                <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">新版本 {updateProgress.info.latestVersion}</span>
+              </span>
+              <span className="shrink-0 text-[11px] font-semibold">更新</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleQuickToggleTheme}
@@ -463,6 +552,7 @@ export default function App() {
               onRelaunchAsAdmin={handleRelaunchAsAdmin}
               onSelectFastest={handleSelectFastest}
               onEmergencyRecover={handleEmergencyRecover}
+              onRefreshHistory={handleRefreshTrafficHistory}
               onResetTrafficHistory={handleResetTrafficHistory}
               onGoNodes={() => setTab('nodes')}
             />
@@ -501,12 +591,18 @@ export default function App() {
               settings={state.settings}
               status={status}
               dataDirInfo={dataDirInfo}
+              appVersion={appVersion}
+              updateProgress={updateProgress}
+              checkingUpdate={checkingUpdate}
               onUpdateSettings={handleUpdateSettings}
               onEmergencyRecover={handleEmergencyRecover}
               onOpenDataDir={handleOpenDataDir}
               onBrowseDataDir={() => bridge.browseDataDir()}
               onSwitchDataDir={handleSwitchDataDir}
               onResetDefaultDataDir={handleResetDefaultDataDir}
+              onCheckForUpdate={handleCheckForUpdate}
+              onDownloadAndInstallUpdate={handleDownloadAndInstallUpdate}
+              onOpenReleasePage={handleOpenReleasePage}
             />
           )}
         </div>
