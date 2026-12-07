@@ -30,14 +30,17 @@ func fetchWithDepth(subURL string, subID string, depth int) ([]model.Node, error
 		return nil, errors.New("订阅嵌套层级过深")
 	}
 
+	// Use standard Clash Meta / Mihomo UA first so V2Board/XBoard/SSPanel return modern protocols
+	// (vless, hysteria2, reality) instead of stripping them for legacy Clash.
 	userAgents := []string{
-		"ElevenBox/0.1 (clash; mihomo)",
+		"clash.meta",
 		"v2rayN/6.45",
 		"sing-box/1.11.4",
 	}
 
+	var bestNodes []model.Node
 	var lastErr error
-	for _, ua := range userAgents {
+	for i, ua := range userAgents {
 		body, err := httpGetText(subURL, ua)
 		if err != nil {
 			lastErr = err
@@ -45,33 +48,54 @@ func fetchWithDepth(subURL string, subID string, depth int) ([]model.Node, error
 		}
 
 		nodes, providerURLs, err := parseContentWithProviders(body, subID)
-		if err == nil && len(nodes) > 0 {
-			return nodes, nil
+		if err != nil && len(providerURLs) == 0 {
+			lastErr = err
+			continue
 		}
 
-		// Follow Clash proxy-providers HTTP URLs when inline proxies list is empty.
+		var collected []model.Node
+		if len(nodes) > 0 {
+			collected = append(collected, nodes...)
+		}
+
+		// Also follow Clash proxy-providers HTTP URLs (even if inline proxies are also present).
 		if len(providerURLs) > 0 && depth < 2 {
-			var collected []model.Node
 			for _, pURL := range providerURLs {
 				pNodes, pErr := fetchWithDepth(pURL, subID, depth+1)
 				if pErr == nil && len(pNodes) > 0 {
 					collected = append(collected, pNodes...)
 				}
 			}
-			if len(collected) > 0 {
-				return deduplicateNodes(collected), nil
-			}
 		}
 
-		if err != nil {
-			lastErr = err
+		collected = deduplicateNodes(collected)
+		if len(collected) > len(bestNodes) {
+			bestNodes = collected
+		}
+
+		// Fast path: if the primary UA already returned modern protocols (vless/hysteria2), no need to probe further.
+		// If it only returned legacy protocols, probe the next UA (v2rayN) in case the panel hid modern nodes from Clash.
+		if len(bestNodes) > 0 && (hasModernProtocol(bestNodes) || i >= 1) {
+			return bestNodes, nil
 		}
 	}
 
+	if len(bestNodes) > 0 {
+		return bestNodes, nil
+	}
 	if lastErr != nil {
 		return nil, lastErr
 	}
 	return nil, errors.New("未从该订阅地址解析到有效节点")
+}
+
+func hasModernProtocol(nodes []model.Node) bool {
+	for _, n := range nodes {
+		if n.Protocol == "vless" || n.Protocol == "hysteria2" {
+			return true
+		}
+	}
+	return false
 }
 
 func httpGetText(targetURL string, userAgent string) (string, error) {
@@ -472,8 +496,11 @@ func parseClashYAML(content string, subID string) ([]model.Node, []string, error
 	var nodes []model.Node
 	for _, p := range cfg.Proxies {
 		proto := strings.ToLower(anyToString(p["type"]))
-		if proto == "ss" {
+		switch proto {
+		case "ss":
 			proto = "shadowsocks"
+		case "hy2":
+			proto = "hysteria2"
 		}
 		if proto != "vless" && proto != "vmess" && proto != "trojan" && proto != "shadowsocks" && proto != "hysteria2" {
 			continue
@@ -521,6 +548,13 @@ func parseClashYAML(content string, subID string) ([]model.Node, []string, error
 		if realityOpts, ok := p["reality-opts"].(map[string]any); ok {
 			node.RealityPubKey = anyToString(realityOpts["public-key"])
 			node.RealityShortID = anyToString(realityOpts["short-id"])
+		}
+		if alpnRaw, ok := p["alpn"].([]any); ok {
+			for _, item := range alpnRaw {
+				if s := anyToString(item); s != "" {
+					node.ALPN = append(node.ALPN, s)
+				}
+			}
 		}
 
 		nodes = append(nodes, node)
