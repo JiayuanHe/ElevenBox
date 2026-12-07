@@ -277,13 +277,13 @@ export function SettingsView({
 
       {/* Appearance Theme Switcher (Day white default / Night dark optional) */}
       <div className="space-y-4 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900/60 dark:shadow-none">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
             <Palette className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-            界面主题与品牌图标
+            界面主题
           </div>
           <span className="text-xs text-slate-500 dark:text-slate-400">
-            切换后自动同步界面配色、专属 Logo、任务栏与托盘图标
+            选择适合当前环境的浅色或深色界面外观
           </span>
         </div>
 
@@ -299,11 +299,28 @@ export function SettingsView({
             }`}
           >
             <div className="flex items-center gap-3.5">
-              <img
-                src="/logo-light.png"
-                alt="白天主题 Logo"
-                className="h-11 w-11 rounded-xl border border-slate-200 shadow-sm"
-              />
+              {/* Miniature Light UI Preview */}
+              <div
+                aria-hidden="true"
+                className="flex h-11 w-14 shrink-0 gap-1 overflow-hidden rounded-xl border border-slate-200 bg-slate-100 p-1 shadow-xs"
+              >
+                <div className="flex w-3.5 flex-col gap-1 rounded-md border border-slate-200/80 bg-white p-0.5">
+                  <span className="h-1.5 w-full rounded-xs bg-emerald-500" />
+                  <span className="h-1 w-full rounded-xs bg-slate-200" />
+                  <span className="h-1 w-2/3 rounded-xs bg-slate-200" />
+                </div>
+                <div className="flex flex-1 flex-col gap-1">
+                  <div className="flex items-center justify-between rounded-md border border-slate-200/80 bg-white px-1 py-0.5">
+                    <span className="h-1 w-3 rounded-full bg-slate-300" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                  </div>
+                  <div className="flex-1 rounded-md border border-slate-200/80 bg-white p-1">
+                    <span className="block h-1 w-3/4 rounded-full bg-slate-200" />
+                    <span className="mt-1 block h-1 w-1/2 rounded-full bg-emerald-200" />
+                  </div>
+                </div>
+              </div>
+
               <div>
                 <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
                   <Sun className="h-3.5 w-3.5 text-amber-500" />
@@ -313,7 +330,7 @@ export function SettingsView({
                   </span>
                 </div>
                 <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  纯净白玉亮色风格 + 冰晶浅色 Logo
+                  纯净白玉亮色界面，适合日间办公与阅读
                 </div>
               </div>
             </div>
@@ -333,11 +350,28 @@ export function SettingsView({
             }`}
           >
             <div className="flex items-center gap-3.5">
-              <img
-                src="/logo.png"
-                alt="夜晚主题 Logo"
-                className="h-11 w-11 rounded-xl border border-slate-800 shadow-sm"
-              />
+              {/* Miniature Dark UI Preview */}
+              <div
+                aria-hidden="true"
+                className="flex h-11 w-14 shrink-0 gap-1 overflow-hidden rounded-xl border border-slate-700 bg-slate-950 p-1 shadow-xs"
+              >
+                <div className="flex w-3.5 flex-col gap-1 rounded-md border border-slate-800 bg-slate-900 p-0.5">
+                  <span className="h-1.5 w-full rounded-xs bg-emerald-400" />
+                  <span className="h-1 w-full rounded-xs bg-slate-700" />
+                  <span className="h-1 w-2/3 rounded-xs bg-slate-700" />
+                </div>
+                <div className="flex flex-1 flex-col gap-1">
+                  <div className="flex items-center justify-between rounded-md border border-slate-800 bg-slate-900 px-1 py-0.5">
+                    <span className="h-1 w-3 rounded-full bg-slate-600" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  </div>
+                  <div className="flex-1 rounded-md border border-slate-800 bg-slate-900 p-1">
+                    <span className="block h-1 w-3/4 rounded-full bg-slate-700" />
+                    <span className="mt-1 block h-1 w-1/2 rounded-full bg-emerald-500/60" />
+                  </div>
+                </div>
+              </div>
+
               <div>
                 <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
                   <Moon className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" />
@@ -347,7 +381,7 @@ export function SettingsView({
                   </span>
                 </div>
                 <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  深邃暗夜极客风格 + 曜石黑荧光 Logo
+                  深邃暗夜低眩光界面，夜间使用更护眼
                 </div>
               </div>
             </div>

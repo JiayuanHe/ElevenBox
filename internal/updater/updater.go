@@ -24,7 +24,7 @@ import (
 // Build-time injectable version and repository coordinates.
 // Override in CI via: -ldflags "-X elevenbox/internal/updater.CurrentVersion=v0.2.0"
 var (
-	CurrentVersion = "v0.4.0"
+	CurrentVersion = "v0.4.1"
 	RepoOwner      = "JiayuanHe"
 	RepoName       = "ElevenBox"
 	apiBaseURL     = "https://api.github.com"
