@@ -1,9 +1,11 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"elevenbox/internal/model"
@@ -24,10 +26,40 @@ func TestCompileSingBoxAndValidate(t *testing.T) {
 		TLS:      true,
 		SNI:      "example.com",
 	}
+	otherNode := model.Node{
+		ID:       "test-ss",
+		Name:     "Test SS",
+		Protocol: "shadowsocks",
+		Server:   "203.0.113.10",
+		Port:     8388,
+		Method:   "aes-256-gcm",
+		Password: "secret",
+	}
+	st.Nodes = []model.Node{node, otherNode}
 
 	raw, err := CompileSingBox(st, node)
 	if err != nil {
 		t.Fatalf("CompileSingBox failed: %v", err)
+	}
+
+	rawStr := string(raw)
+	for _, mustContain := range []string{"sing-box.exe", "223.5.5.5/32", "203.0.113.10/32", "example.com"} {
+		if !strings.Contains(rawStr, mustContain) {
+			t.Fatalf("expected compiled TUN config to contain %q for speedtest bypass", mustContain)
+		}
+	}
+
+	// Verify batch speedtest config compiles cleanly with direct DoH DNS
+	batchRaw, err := CompileSpeedTestBatch(st.Nodes, map[string]int{"test-vless": 18001, "test-ss": 18002})
+	if err != nil {
+		t.Fatalf("CompileSpeedTestBatch failed: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(batchRaw, &parsed); err != nil {
+		t.Fatalf("invalid batch speedtest JSON: %v", err)
+	}
+	if !strings.Contains(string(batchRaw), "223.5.5.5/dns-query") {
+		t.Fatalf("expected batch speedtest config to use direct DoH DNS")
 	}
 
 	tmpCfg := filepath.Join(t.TempDir(), "sing-box.json")

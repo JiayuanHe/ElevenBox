@@ -3,6 +3,7 @@ package speedtest
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -14,6 +15,18 @@ import (
 
 	"elevenbox/internal/config"
 	"elevenbox/internal/model"
+)
+
+var (
+	defaultLatencyProbes = []string{
+		"https://cp.cloudflare.com/generate_204",
+		"https://www.gstatic.com/generate_204",
+	}
+	defaultBandwidthTargets = []string{
+		"https://speed.cloudflare.com/__down?bytes=26214400",
+		"https://cachefly.cachefly.net/10mb.test",
+		"https://proof.ovh.net/files/10Mb.dat",
+	}
 )
 
 // TestAll measures TCP handshake latency concurrently for all nodes (fallback when core is unavailable).
@@ -38,7 +51,7 @@ func TestAll(nodes []model.Node) []model.Node {
 }
 
 // TestLatencyFast starts ONE sing-box process for all nodes and concurrently measures real proxy
-// HTTP 204 latency across every node in ~1-2 seconds.
+// HTTP 204 keep-alive RTT across every node in ~1-2 seconds.
 func TestLatencyFast(corePath string, tempDir string, nodes []model.Node) []model.Node {
 	if len(nodes) == 0 {
 		return []model.Node{}
@@ -61,8 +74,8 @@ func TestLatencyFast(corePath string, tempDir string, nodes []model.Node) []mode
 }
 
 // TestAllWithSpeed starts ONE sing-box process for all nodes:
-// 1) concurrently measures real proxy latency (~1-2s for all nodes),
-// 2) sequentially streams a fast 1.8s bandwidth sample per reachable node.
+// 1) concurrently measures real proxy RTT (~1-2s for all nodes),
+// 2) measures steady-state download bandwidth (skipping TCP slow-start warm-up) for reachable nodes.
 func TestAllWithSpeed(corePath string, tempDir string, nodes []model.Node) []model.Node {
 	if len(nodes) == 0 {
 		return []model.Node{}
@@ -83,19 +96,45 @@ func TestAllWithSpeed(corePath string, tempDir string, nodes []model.Node) []mod
 	// Step 1: fast concurrent URL latency check
 	measureLatenciesConcurrent(results, ports)
 
-	// Step 2: fast 1.8s streaming bandwidth sample only for reachable nodes
+	// Step 2: collect reachable nodes for steady-state bandwidth measurement
+	reachableIdx := make([]int, 0, len(results))
 	for i := range results {
 		if results[i].LatencyMs <= 0 {
 			results[i].SpeedBps = -1
 			continue
 		}
-		port := ports[results[i].ID]
-		results[i].SpeedBps = measureStreamBandwidth(port)
+		reachableIdx = append(reachableIdx, i)
 	}
+
+	// Use single worker for small sets (<= 4 nodes) for zero broadband contention;
+	// use 2 workers for larger groups to cut total wait time in half.
+	workers := 1
+	if len(reachableIdx) > 4 {
+		workers = 2
+	}
+
+	sem := make(chan struct{}, workers)
+	var wg sync.WaitGroup
+	for _, idx := range reachableIdx {
+		port := ports[results[idx].ID]
+		if port <= 0 {
+			results[idx].SpeedBps = -1
+			continue
+		}
+		wg.Add(1)
+		go func(i int, p int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			results[i].SpeedBps = measureStreamBandwidth(p)
+		}(idx, port)
+	}
+	wg.Wait()
+
 	return results
 }
 
-// TestSingleNode measures real proxy latency and 1.8s streaming download bandwidth for one node.
+// TestSingleNode measures real proxy latency and steady-state download bandwidth for one node.
 func TestSingleNode(corePath string, tempDir string, node model.Node) model.Node {
 	res := TestAllWithSpeed(corePath, tempDir, []model.Node{node})
 	if len(res) == 0 {
@@ -223,7 +262,7 @@ func startBatchCoreOnce(corePath string, tempDir string, nodes []model.Node) (ma
 			ready = true
 			break
 		}
-		time.Sleep(40 * time.Millisecond)
+		time.Sleep(35 * time.Millisecond)
 	}
 	if !ready {
 		cleanup()
@@ -260,30 +299,30 @@ func probeHTTPLatency(port int) int {
 		Proxy:                 http.ProxyURL(proxyURL),
 		DisableKeepAlives:     false,
 		MaxIdleConnsPerHost:   2,
-		TLSHandshakeTimeout:   3 * time.Second,
-		ResponseHeaderTimeout: 3 * time.Second,
+		TLSHandshakeTimeout:   2200 * time.Millisecond,
+		ResponseHeaderTimeout: 2200 * time.Millisecond,
 	}
 	defer tr.CloseIdleConnections()
 
 	client := &http.Client{Transport: tr}
-	// Use HTTPS so HTTP proxy establishes a persistent CONNECT tunnel and the 2nd request
-	// reuses the exact same proxy + TLS stream to measure pure end-to-end RTT.
-	probes := []string{
-		"https://www.gstatic.com/generate_204",
-		"https://cp.cloudflare.com/generate_204",
-	}
+	return probeHTTPLatencyTargets(client, defaultLatencyProbes)
+}
 
+func probeHTTPLatencyTargets(client *http.Client, probes []string) int {
 	doOnce := func(target string, timeout time.Duration) (int, bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			return -1, false
+		}
 		req.Header.Set("Connection", "keep-alive")
 		start := time.Now()
 		resp, err := client.Do(req)
 		if err != nil {
 			return -1, false
 		}
-		_, _ = resp.Body.Read(make([]byte, 64))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
 		_ = resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode >= 400 {
 			return -1, false
@@ -296,51 +335,67 @@ func probeHTTPLatency(port int) int {
 	}
 
 	for _, target := range probes {
-		// 1st request warms up DNS, TLS, and WS proxy tunnel
-		firstMs, ok := doOnce(target, 3*time.Second)
+		// 1st request warms up proxy tunnel + TLS session
+		firstMs, ok := doOnce(target, 2500*time.Millisecond)
 		if !ok {
 			continue
 		}
-		// 2nd request over the reused keep-alive tunnel measures true end-to-end RTT
-		secondMs, ok2 := doOnce(target, 2500*time.Millisecond)
-		if ok2 && secondMs > 0 {
-			return secondMs
+
+		// Measure 2 consecutive keep-alive RTT samples over the reused tunnel and take the minimum
+		// to eliminate single-packet jitter spikes.
+		best := -1
+		for round := 0; round < 2; round++ {
+			ms, okSample := doOnce(target, 1800*time.Millisecond)
+			if okSample && ms > 0 {
+				if best < 0 || ms < best {
+					best = ms
+				}
+			}
+		}
+		if best > 0 {
+			return best
 		}
 		return firstMs
 	}
 	return -1
 }
 
-// measureStreamBandwidth streams a fast CDN test file for up to 1.8 seconds (or 5MB) and returns bytes/sec.
+// measureStreamBandwidth streams from global Anycast CDNs, skips TCP slow-start warm-up,
+// and measures steady-state download throughput (bytes/sec).
 func measureStreamBandwidth(port int) int64 {
 	proxyURL, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
 	tr := &http.Transport{
 		Proxy:                 http.ProxyURL(proxyURL),
 		DisableKeepAlives:     true,
-		TLSHandshakeTimeout:   2500 * time.Millisecond,
-		ResponseHeaderTimeout: 2500 * time.Millisecond,
+		TLSHandshakeTimeout:   2000 * time.Millisecond,
+		ResponseHeaderTimeout: 2000 * time.Millisecond,
 	}
 	defer tr.CloseIdleConnections()
 
 	client := &http.Client{Transport: tr}
+	return measureStreamBandwidthTargets(client, defaultBandwidthTargets)
+}
 
-	// Prioritize non-Cloudflare global Anycast CDN first so Cloudflare-routed nodes never hit CF-to-CF loopback blocks.
-	targets := []string{
-		"https://cachefly.cachefly.net/10mb.test",
-		"https://speed.cloudflare.com/__down?bytes=10485760",
-		"http://speedtest.tele2.net/10MB.zip",
-	}
+func measureStreamBandwidthTargets(client *http.Client, targets []string) int64 {
+	const (
+		warmupDuration   = 600 * time.Millisecond
+		warmupMaxBytes   = int64(512 * 1024)       // fast nodes finish warm-up as soon as 512 KB arrives
+		steadyDuration   = 2000 * time.Millisecond // steady-state sampling window after TCP slow-start
+		steadyMaxBytes   = int64(12 * 1024 * 1024) // early-stop cap for very fast lines (saves time & quota)
+		totalReqDeadline = 4500 * time.Millisecond
+	)
 
-	const maxSampleDuration = 1800 * time.Millisecond
-	const maxSampleBytes = int64(5 * 1024 * 1024)
+	buf := make([]byte, 64*1024)
 
 	for _, target := range targets {
-		ctx, cancel := context.WithTimeout(context.Background(), 4200*time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), totalReqDeadline)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 		if err != nil {
 			cancel()
 			continue
 		}
+		req.Header.Set("User-Agent", "ElevenBox-SpeedTest/1.0")
+
 		resp, err := client.Do(req)
 		if err != nil {
 			cancel()
@@ -353,23 +408,48 @@ func measureStreamBandwidth(port int) int64 {
 		}
 
 		dlStart := time.Now()
-		buf := make([]byte, 64*1024)
 		var totalBytes int64
+		warmedUp := false
+		var steadyStart time.Time
+		var steadyBytes int64
+
 		for {
 			n, rErr := resp.Body.Read(buf)
 			if n > 0 {
 				totalBytes += int64(n)
+				if !warmedUp {
+					if time.Since(dlStart) >= warmupDuration || totalBytes >= warmupMaxBytes {
+						warmedUp = true
+						steadyStart = time.Now()
+					}
+				} else {
+					steadyBytes += int64(n)
+				}
 			}
-			if rErr != nil || totalBytes >= maxSampleBytes || time.Since(dlStart) >= maxSampleDuration {
+
+			if rErr != nil {
+				break
+			}
+			if warmedUp && (steadyBytes >= steadyMaxBytes || time.Since(steadyStart) >= steadyDuration) {
 				break
 			}
 		}
-		elapsed := time.Since(dlStart).Seconds()
+
+		totalElapsed := time.Since(dlStart).Seconds()
+		steadyElapsed := 0.0
+		if warmedUp {
+			steadyElapsed = time.Since(steadyStart).Seconds()
+		}
 		_ = resp.Body.Close()
 		cancel()
 
-		if totalBytes >= 16*1024 && elapsed > 0.02 {
-			return int64(float64(totalBytes) / elapsed)
+		// Prefer steady-state throughput (post TCP slow-start) whenever we have sufficient data.
+		if warmedUp && steadyBytes >= 32*1024 && steadyElapsed > 0.005 {
+			return int64(float64(steadyBytes) / steadyElapsed)
+		}
+		// Fallback for slower nodes that didn't reach the warm-up threshold before deadline.
+		if totalBytes >= 8*1024 && totalElapsed > 0.005 {
+			return int64(float64(totalBytes) / totalElapsed)
 		}
 	}
 	return -1

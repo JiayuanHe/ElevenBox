@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -137,12 +138,22 @@ func CompileSingBoxWithRuleSets(state model.AppState, activeNode model.Node, rul
 		inbounds = append(inbounds, tunInbound)
 	}
 
+	// Collect all proxy server IPs & domains (active node + all saved nodes) so TUN never tunnels
+	// proxy traffic or speedtest traffic through another proxy node (prevents TUN double-hop).
+	nodeIPCIDRs, nodeDomains := collectNodeEndpoints(activeNode, state.Nodes)
+
 	// Build DNS rules aligned with custom whitelist/blacklist & CN bypass so CN sites resolve to fast domestic IPs.
 	dnsRules := []map[string]any{
 		{
 			"outbound": "any",
 			"server":   "dns-direct",
 		},
+	}
+	if len(nodeDomains) > 0 {
+		dnsRules = append(dnsRules, map[string]any{
+			"domain": nodeDomains,
+			"server": "dns-direct",
+		})
 	}
 
 	// User custom domain rules take highest DNS priority as well
@@ -229,19 +240,33 @@ func CompileSingBoxWithRuleSets(state model.AppState, activeNode model.Node, rul
 		},
 	}
 
-	// Always bypass the proxy server itself so TUN never loops proxy traffic back into TUN
-	if ip := net.ParseIP(activeNode.Server); ip != nil {
-		cidr := activeNode.Server + "/32"
-		if ip.To4() == nil {
-			cidr = activeNode.Server + "/128"
+	// In TUN mode, always let auxiliary sing-box speedtest processes and direct DoH IP bypass TUN
+	// so speedtests measure the real direct link instead of double-hopping through the active node.
+	if state.Settings.TunEnabled {
+		procNames := []string{"sing-box.exe", "sing-box"}
+		if customCore := strings.TrimSpace(state.Settings.CorePath); customCore != "" {
+			base := filepath.Base(customCore)
+			if base != "" && base != "." && base != "sing-box.exe" && base != "sing-box" {
+				procNames = append(procNames, base)
+			}
 		}
 		routeRules = append(routeRules, map[string]any{
-			"ip_cidr":  []string{cidr},
+			"process_name": procNames,
+			"outbound":     "direct",
+		})
+		nodeIPCIDRs = appendUniqueStr(nodeIPCIDRs, "223.5.5.5/32")
+	}
+
+	// Always bypass all saved proxy node servers so TUN never loops or double-hops proxy/speedtest traffic.
+	if len(nodeIPCIDRs) > 0 {
+		routeRules = append(routeRules, map[string]any{
+			"ip_cidr":  nodeIPCIDRs,
 			"outbound": "direct",
 		})
-	} else {
+	}
+	if len(nodeDomains) > 0 {
 		routeRules = append(routeRules, map[string]any{
-			"domain":   []string{activeNode.Server},
+			"domain":   nodeDomains,
 			"outbound": "direct",
 		})
 	}
@@ -600,12 +625,17 @@ func CompileSpeedTestBatch(nodes []model.Node, ports map[string]int) ([]byte, er
 		"dns": map[string]any{
 			"servers": []map[string]any{
 				{
+					"tag":     "dns-direct",
+					"address": "https://223.5.5.5/dns-query",
+					"detour":  "direct",
+				},
+				{
 					"tag":     "dns-local",
 					"address": "local",
 					"detour":  "direct",
 				},
 			},
-			"final":    "dns-local",
+			"final":    "dns-direct",
 			"strategy": "prefer_ipv4",
 		},
 		"inbounds":  inbounds,
@@ -618,6 +648,49 @@ func CompileSpeedTestBatch(nodes []model.Node, ports map[string]int) ([]byte, er
 	}
 
 	return json.Marshal(root)
+}
+
+func collectNodeEndpoints(active model.Node, all []model.Node) (ipCIDRs []string, domains []string) {
+	seenIP := make(map[string]struct{})
+	seenDom := make(map[string]struct{})
+
+	add := func(raw string) {
+		host := strings.TrimSpace(raw)
+		if host == "" {
+			return
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			cidr := host + "/32"
+			if ip.To4() == nil {
+				cidr = host + "/128"
+			}
+			if _, ok := seenIP[cidr]; !ok {
+				seenIP[cidr] = struct{}{}
+				ipCIDRs = append(ipCIDRs, cidr)
+			}
+			return
+		}
+		lower := strings.ToLower(host)
+		if _, ok := seenDom[lower]; !ok {
+			seenDom[lower] = struct{}{}
+			domains = append(domains, lower)
+		}
+	}
+
+	add(active.Server)
+	for _, n := range all {
+		add(n.Server)
+	}
+	return ipCIDRs, domains
+}
+
+func appendUniqueStr(list []string, item string) []string {
+	for _, v := range list {
+		if v == item {
+			return list
+		}
+	}
+	return append(list, item)
 }
 
 func splitWebSocketEarlyData(rawPath string) (string, int) {
