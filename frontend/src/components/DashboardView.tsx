@@ -100,26 +100,42 @@ export function DashboardView({
         </div>
 
         <div className="flex items-center gap-2.5">
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium ${
-              status.healthStatus === 'healthy'
-                ? 'border-emerald-500/30 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300'
-                : status.healthStatus === 'rolled_back'
-                  ? 'border-amber-500/30 bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300'
-                  : 'border-slate-200 bg-white text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400'
-            }`}
-          >
-            {status.healthStatus === 'rolled_back' ? (
-              <ShieldAlert className="h-3.5 w-3.5" />
-            ) : (
-              <ShieldCheck className="h-3.5 w-3.5" />
-            )}
-            {status.healthStatus === 'healthy'
-              ? '防断网护航：网络健康'
-              : status.healthStatus === 'rolled_back'
-                ? '防断网护航：已自动回滚保护'
-                : '防断网护航：就绪'}
-          </span>
+          {(() => {
+            const isHealthy = status.healthStatus === 'healthy'
+            const isProblem =
+              status.healthStatus === 'degraded' || status.healthStatus === 'rolled_back'
+            return (
+              <span
+                title={
+                  isHealthy
+                    ? '防断网护航运行正常，当前网络健康'
+                    : isProblem
+                      ? '检测到网络异常，防断网护航已介入保护'
+                      : '防断网护航已就绪，开启代理后自动检测'
+                }
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+                  isHealthy
+                    ? 'border-emerald-500/35 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300'
+                    : isProblem
+                      ? 'border-rose-600/30 bg-rose-500 text-white shadow-xs dark:border-rose-500/40 dark:bg-rose-600 dark:text-white'
+                      : 'border-slate-200 bg-white text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400'
+                }`}
+              >
+                {isProblem ? (
+                  <ShieldAlert className="h-3.5 w-3.5" />
+                ) : (
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                )}
+                {isHealthy
+                  ? '网络健康'
+                  : status.healthStatus === 'rolled_back'
+                    ? '网络异常（已回滚）'
+                    : status.healthStatus === 'degraded'
+                      ? '网络异常'
+                      : '待检测'}
+              </span>
+            )
+          })()}
 
           <button
             onClick={onEmergencyRecover}

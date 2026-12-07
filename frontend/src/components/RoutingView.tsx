@@ -60,6 +60,7 @@ export function RoutingView({
   onPreviewConfig,
 }: Props) {
   const [filterAction, setFilterAction] = useState<'all' | RuleAction>('all')
+  const [ruleSearch, setRuleSearch] = useState('')
   const [matchType, setMatchType] = useState<RuleMatchType>('domain_suffix')
   const [value, setValue] = useState('')
   const [action, setAction] = useState<RuleAction>('direct')
@@ -125,10 +126,17 @@ export function RoutingView({
     }
   }
 
-  const filteredRules =
-    filterAction === 'all'
-      ? routing.customRules
-      : routing.customRules.filter((r) => r.action === filterAction)
+  const trimmedSearch = ruleSearch.trim().toLowerCase()
+  const filteredRules = routing.customRules.filter((r) => {
+    if (filterAction !== 'all' && r.action !== filterAction) return false
+    if (!trimmedSearch) return true
+    return (
+      r.value.toLowerCase().includes(trimmedSearch) ||
+      (r.note?.toLowerCase().includes(trimmedSearch) ?? false) ||
+      MATCH_LABELS[r.matchType].toLowerCase().includes(trimmedSearch) ||
+      ACTION_META[r.action].label.toLowerCase().includes(trimmedSearch)
+    )
+  })
 
   return (
     <div className="space-y-5">
@@ -325,28 +333,53 @@ export function RoutingView({
         </div>
       </form>
 
-      {/* Filter Pills + Rules List */}
+      {/* Filter Pills + Search Input + Rules List */}
       <div className="space-y-3">
-        <div className="flex flex-wrap items-center gap-2">
-          {(['all', 'direct', 'proxy', 'block'] as const).map((tab) => (
-            <button
-              key={tab}
-              onClick={() => setFilterAction(tab)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                filterAction === tab
-                  ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950'
-                  : 'border border-slate-200 bg-white text-slate-600 hover:text-slate-900 dark:border-transparent dark:bg-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-              }`}
-            >
-              {tab === 'all' ? `全部 (${routing.customRules.length})` : ACTION_META[tab].label}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {(['all', 'direct', 'proxy', 'block'] as const).map((tab) => (
+              <button
+                key={tab}
+                onClick={() => setFilterAction(tab)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                  filterAction === tab
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950'
+                    : 'border border-slate-200 bg-white text-slate-600 hover:text-slate-900 dark:border-transparent dark:bg-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                {tab === 'all' ? `全部 (${routing.customRules.length})` : ACTION_META[tab].label}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative flex w-full items-center sm:w-64">
+            <Search className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-slate-400" />
+            <input
+              type="text"
+              value={ruleSearch}
+              onChange={(e) => setRuleSearch(e.target.value)}
+              placeholder="搜索规则（域名 / IP / 进程 / 备注）"
+              className="w-full rounded-xl border border-slate-200 bg-white py-1.5 pl-8 pr-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500"
+            />
+            {ruleSearch && (
+              <button
+                type="button"
+                onClick={() => setRuleSearch('')}
+                title="清除搜索"
+                className="absolute right-2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="space-y-2">
           {filteredRules.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 p-8 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-transparent">
-              当前分类下暂无自定义规则
+              {trimmedSearch
+                ? `未找到匹配「${ruleSearch.trim()}」的自定义规则`
+                : '当前分类下暂无自定义规则'}
             </div>
           ) : (
             filteredRules.map((rule) => (

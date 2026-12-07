@@ -1,4 +1,5 @@
-import { Activity, Terminal } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { Activity, Search, Terminal, X } from 'lucide-react'
 import type { ConnectionInfo, LogEntry } from '../types'
 import { formatBytes } from '../lib/format'
 
@@ -8,23 +9,65 @@ interface Props {
 }
 
 export function MonitorView({ connections, logs }: Props) {
+  const [connSearch, setConnSearch] = useState('')
+  const trimmedConnSearch = connSearch.trim().toLowerCase()
+
+  const filteredConnections = useMemo(() => {
+    if (!trimmedConnSearch) return connections
+    return connections.filter((c) => {
+      return (
+        c.host.toLowerCase().includes(trimmedConnSearch) ||
+        c.destination.toLowerCase().includes(trimmedConnSearch) ||
+        (c.rule || 'default').toLowerCase().includes(trimmedConnSearch) ||
+        c.chain.toLowerCase().includes(trimmedConnSearch) ||
+        c.network.toLowerCase().includes(trimmedConnSearch)
+      )
+    })
+  }, [connections, trimmedConnSearch])
+
   return (
     <div className="space-y-6">
       {/* Live Connections */}
       <div className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900/60 dark:shadow-none">
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
             <Activity className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-            实时活跃连接 ({connections.length})
+            实时活跃连接 (
+            {trimmedConnSearch
+              ? `${filteredConnections.length} / ${connections.length}`
+              : connections.length}
+            )
           </div>
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            可直观查看每条流量命中的分流规则与出站
-          </span>
+
+          <div className="relative flex w-full items-center sm:w-72">
+            <Search className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-slate-400" />
+            <input
+              type="text"
+              value={connSearch}
+              onChange={(e) => setConnSearch(e.target.value)}
+              placeholder="搜索主机 / IP / 规则 / 出站 / 协议"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
+            />
+            {connSearch && (
+              <button
+                type="button"
+                onClick={() => setConnSearch('')}
+                title="清除搜索"
+                className="absolute right-2 rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
         {connections.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-500">
             当前暂无活跃连接（开启代理后将自动显示实时流量明细）
+          </div>
+        ) : filteredConnections.length === 0 ? (
+          <div className="p-8 text-center text-xs text-slate-500">
+            未找到匹配「{connSearch.trim()}」的活跃连接
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -39,7 +82,7 @@ export function MonitorView({ connections, logs }: Props) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
-                {connections.map((c) => (
+                {filteredConnections.map((c) => (
                   <tr key={c.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
                     <td className="px-4 py-2.5 font-mono text-slate-900 dark:text-slate-100">
                       {c.host}
