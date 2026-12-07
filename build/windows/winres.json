@@ -12,7 +12,7 @@
       "0409": {
         "identity": {
           "name": "ElevenBox",
-          "version": "0.4.2.0"
+          "version": "0.4.3.0"
         },
         "description": "ElevenBox Modern Network Proxy Client",
         "minimum-os": "win10",
@@ -36,18 +36,18 @@
     "#1": {
       "0000": {
         "fixed": {
-          "file_version": "0.4.2.0",
-          "product_version": "0.4.2.0"
+          "file_version": "0.4.3.0",
+          "product_version": "0.4.3.0"
         },
         "info": {
           "0409": {
             "CompanyName": "ElevenBox",
             "FileDescription": "ElevenBox — 现代智能网络代理",
-            "FileVersion": "0.4.2.0",
+            "FileVersion": "0.4.3.0",
             "InternalName": "ElevenBox",
             "OriginalFilename": "ElevenBox.exe",
             "ProductName": "ElevenBox",
-            "ProductVersion": "0.4.2.0"
+            "ProductVersion": "0.4.3.0"
           }
         }
       }
