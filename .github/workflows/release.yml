@@ -39,6 +39,11 @@ jobs:
           CGO_ENABLED: '0'
         run: go test -v ./...
 
+      - name: Generate Windows icon resources (.syso)
+        run: |
+          Remove-Item -Force -ErrorAction SilentlyContinue rsrc_windows_amd64.syso
+          go run github.com/tc-hib/go-winres@v0.3.3 make --in build/windows/winres.json --out rsrc --arch amd64
+
       - name: Build standalone ElevenBox.exe
         env:
           CGO_ENABLED: '0'
@@ -77,7 +82,8 @@ jobs:
             - **便携压缩包**：也可以下载 `ElevenBox-Windows-x64-Portable.zip` 解压使用。
 
             ### 核心特性
-            - **纯净白色极简默认主题**（支持一键切换夜晚暗色模式，同步切换任务栏与托盘图标）
+            - **全新「白瓷墨翠六角棱盒」品牌图标（W5）**：全套升级 512px 高清 Logo 与多分辨率 Windows 任务栏/托盘图标（16~256px），浅色与深色任务栏均锐利清晰
+            - **纯净白色极简默认主题**（支持一键切换夜晚暗色模式）
             - **一键开启 + 清晰二选一**：系统代理（日常推荐）/ TUN 全局接管（含管理员一键重启与防断网自动回滚）
             - **开箱即用智能分流**：内置 `geosite-cn` + `geoip-cn` 全量规则集，百度/微信/淘宝/B站等国内大厂自动直连，支持白名单/黑名单可视化管理与域名走向测试
             - **分组订阅 & 高精度极速测速**：支持 `/auto`、Clash `proxy-providers` 与主流分享链接导入；TUN 下自动放行测速链路防套娃，采用 Cloudflare Anycast 优先 + 跳过 TCP 慢启动的稳态带宽采样与多轮最小 RTT 测延迟
