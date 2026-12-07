@@ -158,14 +158,23 @@ func (a *App) startup(ctx context.Context) {
 			}
 		}
 
+		// Auto-refresh stale remote subscriptions (> 24h) in background if enabled
+		if st.Settings.AutoRefreshSubs {
+			time.Sleep(2 * time.Second)
+			a.autoRefreshStaleSubscriptions()
+		}
+
 		// Silent background GitHub release check (runs after auto-connect settles so proxy can accelerate GitHub)
 		if st.Settings.AutoCheckUpdate {
-			time.Sleep(3 * time.Second)
+			time.Sleep(2 * time.Second)
 			if info, err := a.checkForUpdate(true); err == nil && info.HasUpdate {
 				a.runner.AddLog("info", "updater", fmt.Sprintf("检测到 GitHub 新版本 %s（当前 %s），可在「安全与设置」中一键更新", info.LatestVersion, info.CurrentVersion))
 			}
 		}
 	}()
+
+	// Start low-overhead background health watchdog for automatic node failover
+	go a.runFailoverWatchdog()
 }
 
 // beforeClose intercepts the window close button (X): hides to system tray unless quitting explicitly.
@@ -510,9 +519,13 @@ func (a *App) ImportContent(name string, content string) (int, error) {
 	}
 
 	var nodes []model.Node
+	var usage *subscription.SubscriptionUsage
 	var err error
 	if isRemote {
-		nodes, err = subscription.FetchAndParse(trimmed, subID)
+		res, fetchErr := subscription.FetchAndParseWithMeta(trimmed, subID)
+		nodes = res.Nodes
+		usage = res.Usage
+		err = fetchErr
 	} else {
 		nodes, err = subscription.ParseContent(trimmed, subID)
 	}
@@ -531,9 +544,23 @@ func (a *App) ImportContent(name string, content string) (int, error) {
 		}
 	}
 
+	// Preserve existing Pinned state & metrics across subscription refreshes
+	prevMeta := make(map[string]model.Node, len(existingState.Nodes))
+	for _, old := range existingState.Nodes {
+		prevMeta[old.ID] = old
+	}
 	for i := range nodes {
 		nodes[i].SubscriptionID = subID
 		nodes[i].GroupName = groupName
+		if old, ok := prevMeta[nodes[i].ID]; ok {
+			nodes[i].Pinned = old.Pinned
+			if nodes[i].LatencyMs == 0 {
+				nodes[i].LatencyMs = old.LatencyMs
+			}
+			if nodes[i].SpeedBps == 0 {
+				nodes[i].SpeedBps = old.SpeedBps
+			}
+		}
 	}
 
 	err = a.store.Update(func(s *model.AppState) {
@@ -544,18 +571,31 @@ func (a *App) ImportContent(name string, content string) (int, error) {
 				s.Subscriptions[i].Name = groupName
 				s.Subscriptions[i].UpdatedAt = time.Now()
 				s.Subscriptions[i].NodeCount = len(nodes)
+				if usage != nil {
+					s.Subscriptions[i].UsedUpload = usage.Upload
+					s.Subscriptions[i].UsedDownload = usage.Download
+					s.Subscriptions[i].TotalTraffic = usage.Total
+					s.Subscriptions[i].ExpireAt = usage.Expire
+				}
 				updatedSub = true
 				break
 			}
 		}
 		if !updatedSub {
-			s.Subscriptions = append(s.Subscriptions, model.Subscription{
+			newSub := model.Subscription{
 				ID:        subID,
 				Name:      groupName,
 				URL:       subURL,
 				UpdatedAt: time.Now(),
 				NodeCount: len(nodes),
-			})
+			}
+			if usage != nil {
+				newSub.UsedUpload = usage.Upload
+				newSub.UsedDownload = usage.Download
+				newSub.TotalTraffic = usage.Total
+				newSub.ExpireAt = usage.Expire
+			}
+			s.Subscriptions = append(s.Subscriptions, newSub)
 		}
 
 		// Replace old nodes of the same subscription cleanly, keep other groups intact
@@ -616,6 +656,277 @@ func (a *App) RefreshSubscription(subID string) (int, error) {
 		return 0, errors.New("该分组为本地手动导入，无远程订阅地址可刷新")
 	}
 	return a.ImportContent(target.Name, target.URL)
+}
+
+// RefreshAllSubscriptions refreshes every saved remote subscription group.
+func (a *App) RefreshAllSubscriptions() (int, error) {
+	state := a.store.GetState()
+	total := 0
+	refreshed := 0
+	var lastErr error
+	for _, sub := range state.Subscriptions {
+		if strings.TrimSpace(sub.URL) == "" {
+			continue
+		}
+		cnt, err := a.ImportContent(sub.Name, sub.URL)
+		if err != nil {
+			lastErr = err
+			a.runner.AddLog("warn", "sub", fmt.Sprintf("刷新订阅「%s」失败: %v", sub.Name, err))
+			continue
+		}
+		total += cnt
+		refreshed++
+	}
+	if refreshed == 0 {
+		if lastErr != nil {
+			return 0, lastErr
+		}
+		return 0, errors.New("当前没有可刷新的远程订阅链接")
+	}
+	return total, nil
+}
+
+// TogglePinNode toggles the favorite/pinned flag on a node so it stays at the top of the list.
+func (a *App) TogglePinNode(nodeID string) error {
+	return a.store.Update(func(s *model.AppState) {
+		for i := range s.Nodes {
+			if s.Nodes[i].ID == nodeID {
+				s.Nodes[i].Pinned = !s.Nodes[i].Pinned
+				break
+			}
+		}
+	})
+}
+
+// QuickAddRule adds or updates a whitelist/blacklist/block rule directly from the live monitor panel.
+func (a *App) QuickAddRule(rawHost string, action string) error {
+	act := model.RuleAction(action)
+	if act != model.RuleActionDirect && act != model.RuleActionProxy && act != model.RuleActionBlock {
+		return errors.New("无效的规则动作")
+	}
+
+	host := config.SanitizeRuleValue(model.RuleMatchDomainExact, rawHost)
+	if host == "" {
+		return errors.New("无效的目标主机或 IP")
+	}
+
+	matchType := model.RuleMatchDomainSuffix
+	val := host
+	if ip := net.ParseIP(host); ip != nil {
+		matchType = model.RuleMatchIPCIDR
+		if ip.To4() != nil {
+			val = host + "/32"
+		} else {
+			val = host + "/128"
+		}
+	}
+
+	if err := a.store.Update(func(s *model.AppState) {
+		for i := range s.Routing.CustomRules {
+			r := &s.Routing.CustomRules[i]
+			if r.MatchType == matchType && strings.EqualFold(r.Value, val) {
+				r.Action = act
+				r.Enabled = true
+				return
+			}
+		}
+		newRule := model.RoutingRule{
+			ID:        fmt.Sprintf("rule-%d", time.Now().UnixMilli()),
+			Enabled:   true,
+			MatchType: matchType,
+			Value:     val,
+			Action:    act,
+			Note:      "实时诊断快捷添加",
+		}
+		s.Routing.CustomRules = append([]model.RoutingRule{newRule}, s.Routing.CustomRules...)
+	}); err != nil {
+		return err
+	}
+
+	label := "白名单直连"
+	if act == model.RuleActionProxy {
+		label = "黑名单代理"
+	} else if act == model.RuleActionBlock {
+		label = "屏蔽拦截"
+	}
+	a.runner.AddLog("info", "routing", fmt.Sprintf("快捷规则已生效：%s -> %s", val, label))
+
+	if a.runner.IsRunning() {
+		return a.Connect()
+	}
+	return nil
+}
+
+// GetLocalLANIP returns the preferred private IPv4 address of this machine for LAN proxy sharing.
+func (a *App) GetLocalLANIP() string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return "127.0.0.1"
+	}
+	fallback := ""
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		lowerName := strings.ToLower(iface.Name)
+		if strings.Contains(lowerName, "tun") || strings.Contains(lowerName, "eb-tun") || strings.Contains(lowerName, "vethernet") || strings.Contains(lowerName, "vmware") || strings.Contains(lowerName, "virtual") || strings.Contains(lowerName, "wsl") {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok || ipNet.IP == nil {
+				continue
+			}
+			ip4 := ipNet.IP.To4()
+			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
+				continue
+			}
+			ipStr := ip4.String()
+			// Exclude ElevenBox's own TUN subnet (172.23.x.x)
+			if strings.HasPrefix(ipStr, "172.23.") {
+				continue
+			}
+			if strings.HasPrefix(ipStr, "192.168.") {
+				return ipStr
+			}
+			if fallback == "" && (strings.HasPrefix(ipStr, "10.") || strings.HasPrefix(ipStr, "172.")) {
+				fallback = ipStr
+			}
+		}
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return "127.0.0.1"
+}
+
+func (a *App) autoRefreshStaleSubscriptions() {
+	state := a.store.GetState()
+	now := time.Now()
+	for _, sub := range state.Subscriptions {
+		if strings.TrimSpace(sub.URL) == "" {
+			continue
+		}
+		if !sub.UpdatedAt.IsZero() && now.Sub(sub.UpdatedAt) < 24*time.Hour {
+			continue
+		}
+		if cnt, err := a.ImportContent(sub.Name, sub.URL); err == nil {
+			a.runner.AddLog("info", "sub", fmt.Sprintf("后台自动刷新订阅「%s」成功（%d 个节点）", sub.Name, cnt))
+		}
+	}
+}
+
+func (a *App) runFailoverWatchdog() {
+	ticker := time.NewTicker(45 * time.Second)
+	defer ticker.Stop()
+	consecutiveFails := 0
+
+	for range ticker.C {
+		a.mu.RLock()
+		quitting := a.quitting
+		connecting := a.connecting
+		a.mu.RUnlock()
+		if quitting {
+			return
+		}
+		if connecting || !a.runner.IsRunning() {
+			consecutiveFails = 0
+			continue
+		}
+
+		state := a.store.GetState()
+		if !state.Settings.AutoFailover || state.Routing.Mode == model.RoutingModeDirect {
+			consecutiveFails = 0
+			continue
+		}
+
+		port := a.activeLocalProxyPort()
+		if port <= 0 {
+			continue
+		}
+
+		if err := a.guard.CheckConnectivity(port); err == nil {
+			consecutiveFails = 0
+			a.mu.Lock()
+			if a.healthStatus == "degraded" {
+				a.healthStatus = "healthy"
+			}
+			a.mu.Unlock()
+			continue
+		}
+
+		consecutiveFails++
+		a.mu.Lock()
+		a.healthStatus = "degraded"
+		a.mu.Unlock()
+
+		if consecutiveFails == 1 {
+			a.runner.AddLog("warn", "guard", "后台保活检测发现当前节点连通异常，将在下个周期复检并自动故障转移")
+			continue
+		}
+
+		// 2 consecutive failures -> try failover to fastest reachable backup node
+		if len(state.Nodes) <= 1 {
+			continue
+		}
+		a.runner.AddLog("warn", "guard", "当前节点持续不可用，正在自动探测最快备用节点进行故障转移...")
+
+		var sameGroup []model.Node
+		var others []model.Node
+		activeNode, _ := findNodeByID(state.Nodes, state.SelectedNodeID)
+		for _, n := range state.Nodes {
+			if n.ID == state.SelectedNodeID {
+				continue
+			}
+			if activeNode.SubscriptionID != "" && n.SubscriptionID == activeNode.SubscriptionID {
+				sameGroup = append(sameGroup, n)
+			} else {
+				others = append(others, n)
+			}
+		}
+
+		corePath, installed := a.runner.ResolveCorePath(state.Settings.CorePath)
+		candidates := sameGroup
+		if len(candidates) == 0 {
+			candidates = others
+		}
+		var tested []model.Node
+		if installed {
+			tested = speedtest.TestLatencyFast(corePath, filepath.Join(a.store.BaseDir(), "tmp"), candidates)
+		} else {
+			tested = speedtest.TestAll(candidates)
+		}
+		bestID := speedtest.PickBestNode(tested)
+		if bestID == "" && len(others) > 0 && len(sameGroup) > 0 {
+			if installed {
+				tested = speedtest.TestLatencyFast(corePath, filepath.Join(a.store.BaseDir(), "tmp"), others)
+			} else {
+				tested = speedtest.TestAll(others)
+			}
+			bestID = speedtest.PickBestNode(tested)
+		}
+
+		if bestID != "" {
+			_ = a.store.Update(func(s *model.AppState) {
+				mergeNodeMetrics(s.Nodes, tested)
+			})
+			if !a.runner.IsRunning() {
+				consecutiveFails = 0
+				continue
+			}
+			if err := a.SelectNode(bestID); err == nil {
+				nextNode, _ := findNodeByID(a.store.GetState().Nodes, bestID)
+				a.runner.AddLog("info", "guard", fmt.Sprintf("故障转移成功，已自动切换至节点：%s", nextNode.Name))
+				consecutiveFails = 0
+			}
+		} else {
+			a.runner.AddLog("warn", "guard", "自动故障转移暂未发现可用备用节点，将继续保活重试")
+		}
+	}
 }
 
 // RenameSubscription updates the display name of a group, all its nodes, and all historical traffic buckets.

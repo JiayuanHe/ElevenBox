@@ -58,6 +58,7 @@ type Node struct {
 	ObfsPassword   string            `json:"obfsPassword,omitempty"`
 	SubscriptionID string            `json:"subscriptionId,omitempty"`
 	GroupName      string            `json:"groupName,omitempty"`
+	Pinned         bool              `json:"pinned,omitempty"`
 	LatencyMs      int               `json:"latencyMs"` // -1 = unreachable, 0 = untested
 	SpeedBps       int64             `json:"speedBps"`  // -1 = failed, 0 = untested, >0 = bytes/sec
 	Extra          map[string]string `json:"extra,omitempty"`
@@ -65,11 +66,15 @@ type Node struct {
 
 // Subscription represents a remote or imported node group.
 type Subscription struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	URL       string    `json:"url"`
-	UpdatedAt time.Time `json:"updatedAt"`
-	NodeCount int       `json:"nodeCount"`
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	URL          string    `json:"url"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+	NodeCount    int       `json:"nodeCount"`
+	UsedUpload   int64     `json:"usedUpload,omitempty"`
+	UsedDownload int64     `json:"usedDownload,omitempty"`
+	TotalTraffic int64     `json:"totalTraffic,omitempty"`
+	ExpireAt     int64     `json:"expireAt,omitempty"` // Unix timestamp in seconds; 0 = unlimited/unknown
 }
 
 // RoutingRule represents a single user-friendly routing rule (whitelist/blacklist/block).
@@ -99,13 +104,15 @@ type AppSettings struct {
 	TunEnabled       bool   `json:"tunEnabled"`
 	TunStack         string `json:"tunStack"` // gvisor, mixed, system
 	TunStrictRoute   bool   `json:"tunStrictRoute"`
-	AutoHealthCheck  bool   `json:"autoHealthCheck"`  // 防断网健康自检
-	AutoRollback     bool   `json:"autoRollback"`     // 自检失败自动回滚网络
+	AutoHealthCheck    bool   `json:"autoHealthCheck"`    // 防断网健康自检
+	AutoRollback       bool   `json:"autoRollback"`       // 自检失败自动回滚网络
+	AutoFailover       bool   `json:"autoFailover"`       // 运行中节点掉线自动故障转移
 	AutoSelectBest     bool   `json:"autoSelectBest"`     // 启动时自动选择延迟最低节点
 	MinimizeToTray     bool   `json:"minimizeToTray"`     // 点击关闭按钮最小化到系统托盘后台运行
 	AutoStart          bool   `json:"autoStart"`          // Windows 开机自动启动
 	AutoConnectOnStart bool   `json:"autoConnectOnStart"` // 软件启动时自动连接代理
 	AutoCheckUpdate    bool   `json:"autoCheckUpdate"`    // 启动时自动检查 GitHub 更新
+	AutoRefreshSubs    bool   `json:"autoRefreshSubs"`    // 启动/每日自动刷新远程订阅
 	AllowLAN           bool   `json:"allowLan"`
 	CorePath         string `json:"corePath"`
 	Theme            string `json:"theme"` // system, dark, light

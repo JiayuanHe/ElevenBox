@@ -116,11 +116,13 @@ func DefaultState() model.AppState {
 			TunStrictRoute:     false,
 			AutoHealthCheck:    true,
 			AutoRollback:       true,
+			AutoFailover:       true,
 			AutoSelectBest:     true,
 			MinimizeToTray:     true,
 			AutoStart:          true,
 			AutoConnectOnStart: true,
 			AutoCheckUpdate:    true,
+			AutoRefreshSubs:    true,
 			AllowLAN:           false,
 			CorePath:           "",
 			Theme:              "light",
@@ -270,6 +272,12 @@ func (s *Store) loadLocked() error {
 		}
 		if _, exists := settingsMap["autoCheckUpdate"]; !exists {
 			loaded.Settings.AutoCheckUpdate = true
+		}
+		if _, exists := settingsMap["autoFailover"]; !exists {
+			loaded.Settings.AutoFailover = true
+		}
+		if _, exists := settingsMap["autoRefreshSubs"]; !exists {
+			loaded.Settings.AutoRefreshSubs = true
 		}
 	}
 

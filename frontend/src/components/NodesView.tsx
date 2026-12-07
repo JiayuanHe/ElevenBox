@@ -1,20 +1,26 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   ArrowDownToLine,
+  ArrowUpDown,
+  CalendarClock,
   Check,
   Folder,
   Gauge,
   Pencil,
   Plus,
   RefreshCw,
+  Search,
   Sparkles,
+  Star,
   Trash2,
   Upload,
   X,
   Zap,
 } from 'lucide-react'
 import type { NodeItem, SubscriptionItem } from '../types'
-import { formatSpeed } from '../lib/format'
+import { formatBytes, formatSpeed } from '../lib/format'
+
+type NodeSortMode = 'default' | 'latency' | 'speed'
 
 interface Props {
   nodes: NodeItem[]
@@ -24,14 +30,31 @@ interface Props {
   testingNodeId: string | null
   onImport: (name: string, content: string) => Promise<void>
   onRefreshSub: (subId: string) => Promise<void>
+  onRefreshAllSubs: () => Promise<void>
   onRenameSub: (subId: string, newName: string) => Promise<void>
   onDeleteSub: (subId: string) => Promise<void>
   onSelect: (id: string) => void
+  onTogglePin: (id: string) => Promise<void>
   onDelete: (id: string) => void
   onTestLatencyGroup: (subId: string) => void
   onTestSpeedGroup: (subId: string) => void
   onTestSingle: (id: string) => void
   onSelectFastest: () => void
+}
+
+function formatExpireDate(unixSec?: number): { text: string; expired: boolean } | null {
+  if (!unixSec || unixSec <= 0) return null
+  const ms = unixSec * 1000
+  const d = new Date(ms)
+  if (Number.isNaN(d.getTime())) return null
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  const expired = ms < Date.now()
+  return {
+    text: expired ? `已于 ${y}-${m}-${day} 过期` : `${y}-${m}-${day} 到期`,
+    expired,
+  }
 }
 
 function latencyBadge(ms: number) {
@@ -98,9 +121,11 @@ export function NodesView({
   testingNodeId,
   onImport,
   onRefreshSub,
+  onRefreshAllSubs,
   onRenameSub,
   onDeleteSub,
   onSelect,
+  onTogglePin,
   onDelete,
   onTestLatencyGroup,
   onTestSpeedGroup,
@@ -113,8 +138,12 @@ export function NodesView({
   const [importing, setImporting] = useState(false)
   const [activeGroupId, setActiveGroupId] = useState<string>('all')
   const [refreshingSubId, setRefreshingSubId] = useState<string | null>(null)
+  const [refreshingAll, setRefreshingAll] = useState(false)
   const [editingSubId, setEditingSubId] = useState<string | null>(null)
   const [editName, setEditName] = useState('')
+  const [nodeSearch, setNodeSearch] = useState('')
+  const [sortMode, setSortMode] = useState<NodeSortMode>('default')
+  const [pinnedOnly, setPinnedOnly] = useState(false)
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -129,15 +158,63 @@ export function NodesView({
     }
   }
 
-  const subNameById = new Map(subscriptions.map((s) => [s.id, s.name]))
+  const subNameById = useMemo(() => new Map(subscriptions.map((s) => [s.id, s.name])), [subscriptions])
+  const remoteSubCount = useMemo(
+    () => subscriptions.filter((s) => Boolean(s.url?.trim())).length,
+    [subscriptions],
+  )
   const currentSub =
     activeGroupId === 'all' ? null : subscriptions.find((s) => s.id === activeGroupId) ?? null
   const effectiveGroupId = currentSub ? activeGroupId : 'all'
 
-  const filteredNodes =
-    effectiveGroupId === 'all'
-      ? nodes
-      : nodes.filter((n) => n.subscriptionId === effectiveGroupId)
+  const groupScopedNodes = useMemo(
+    () =>
+      effectiveGroupId === 'all'
+        ? nodes
+        : nodes.filter((n) => n.subscriptionId === effectiveGroupId),
+    [nodes, effectiveGroupId],
+  )
+
+  const pinnedCount = useMemo(
+    () => groupScopedNodes.filter((n) => Boolean(n.pinned)).length,
+    [groupScopedNodes],
+  )
+
+  const trimmedSearch = nodeSearch.trim().toLowerCase()
+  const filteredNodes = useMemo(() => {
+    const list = groupScopedNodes.filter((n) => {
+      if (pinnedOnly && !n.pinned) return false
+      if (!trimmedSearch) return true
+      const groupLabel = (n.subscriptionId ? subNameById.get(n.subscriptionId) : '') || n.groupName || ''
+      return (
+        n.name.toLowerCase().includes(trimmedSearch) ||
+        n.protocol.toLowerCase().includes(trimmedSearch) ||
+        n.server.toLowerCase().includes(trimmedSearch) ||
+        groupLabel.toLowerCase().includes(trimmedSearch)
+      )
+    })
+
+    return [...list].sort((a, b) => {
+      // Pinned favorites always stay at top
+      const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))
+      if (pinDiff !== 0) return pinDiff
+
+      if (sortMode === 'latency') {
+        const la = a.latencyMs > 0 ? a.latencyMs : Number.MAX_SAFE_INTEGER
+        const lb = b.latencyMs > 0 ? b.latencyMs : Number.MAX_SAFE_INTEGER
+        return la - lb
+      }
+      if (sortMode === 'speed') {
+        const sa = a.speedBps > 0 ? a.speedBps : -1
+        const sb = b.speedBps > 0 ? b.speedBps : -1
+        if (sb !== sa) return sb - sa
+        const la = a.latencyMs > 0 ? a.latencyMs : Number.MAX_SAFE_INTEGER
+        const lb = b.latencyMs > 0 ? b.latencyMs : Number.MAX_SAFE_INTEGER
+        return la - lb
+      }
+      return 0
+    })
+  }, [groupScopedNodes, pinnedOnly, trimmedSearch, sortMode, subNameById])
 
   const handleRefresh = async (subId: string) => {
     setRefreshingSubId(subId)
@@ -145,6 +222,15 @@ export function NodesView({
       await onRefreshSub(subId)
     } finally {
       setRefreshingSubId(null)
+    }
+  }
+
+  const handleRefreshAll = async () => {
+    setRefreshingAll(true)
+    try {
+      await onRefreshAllSubs()
+    } finally {
+      setRefreshingAll(false)
     }
   }
 
@@ -272,137 +358,279 @@ export function NodesView({
                 </div>
               )
             })}
+
+            {remoteSubCount >= 2 && (
+              <button
+                type="button"
+                disabled={refreshingAll}
+                onClick={() => void handleRefreshAll()}
+                title="一键刷新所有远程订阅分组"
+                className="ml-auto inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-emerald-500/50 hover:text-emerald-700 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-emerald-300"
+              >
+                <RefreshCw className={`h-3 w-3 ${refreshingAll ? 'animate-spin text-emerald-500' : ''}`} />
+                {refreshingAll ? '刷新中...' : '刷新全部订阅'}
+              </button>
+            )}
           </div>
 
-          {currentSub && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs shadow-2xs dark:border-slate-800/90 dark:bg-slate-900/50 dark:shadow-none">
-              <div className="flex min-w-0 items-center gap-2.5">
-                {editingSubId === currentSub.id ? (
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      value={editName}
-                      onChange={(e) => setEditName(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') void saveRename(currentSub.id)
-                        if (e.key === 'Escape') setEditingSubId(null)
-                      }}
-                      autoFocus
-                      className="rounded-lg border border-emerald-500/60 bg-slate-50 px-2.5 py-1 text-xs text-slate-900 focus:outline-none dark:bg-slate-950 dark:text-slate-100"
-                    />
+          {currentSub && (() => {
+            const totalTraffic = currentSub.totalTraffic ?? 0
+            const usedTraffic = (currentSub.usedUpload ?? 0) + (currentSub.usedDownload ?? 0)
+            const remainTraffic = Math.max(0, totalTraffic - usedTraffic)
+            const usedPct =
+              totalTraffic > 0 ? Math.min(100, Math.round((usedTraffic / totalTraffic) * 100)) : 0
+            const expireInfo = formatExpireDate(currentSub.expireAt)
+            const hasQuotaMeta = totalTraffic > 0 || Boolean(expireInfo)
+
+            return (
+              <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs shadow-2xs dark:border-slate-800/90 dark:bg-slate-900/50 dark:shadow-none">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    {editingSubId === currentSub.id ? (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={editName}
+                          onChange={(e) => setEditName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void saveRename(currentSub.id)
+                            if (e.key === 'Escape') setEditingSubId(null)
+                          }}
+                          autoFocus
+                          className="rounded-lg border border-emerald-500/60 bg-slate-50 px-2.5 py-1 text-xs text-slate-900 focus:outline-none dark:bg-slate-950 dark:text-slate-100"
+                        />
+                        <button
+                          onClick={() => void saveRename(currentSub.id)}
+                          className="rounded-lg bg-emerald-500 px-2 py-1 font-medium text-white hover:bg-emerald-600 dark:text-slate-950"
+                        >
+                          保存
+                        </button>
+                        <button
+                          onClick={() => setEditingSubId(null)}
+                          className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <span className="font-semibold text-slate-900 dark:text-slate-100">
+                          分组：{currentSub.name}
+                        </span>
+                        <button
+                          onClick={() => {
+                            setEditingSubId(currentSub.id)
+                            setEditName(currentSub.name)
+                          }}
+                          title="修改分组备注"
+                          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          改名
+                        </button>
+                        {currentSub.url && (
+                          <span className="hidden truncate font-mono text-[11px] text-slate-400 md:inline">
+                            · 远程订阅
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {currentSub.url && (
+                      <button
+                        disabled={refreshingSubId === currentSub.id}
+                        onClick={() => void handleRefresh(currentSub.id)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-medium text-slate-700 transition hover:border-emerald-500/50 hover:text-emerald-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:text-emerald-300"
+                      >
+                        <RefreshCw
+                          className={`h-3 w-3 ${refreshingSubId === currentSub.id ? 'animate-spin' : ''}`}
+                        />
+                        刷新订阅
+                      </button>
+                    )}
                     <button
-                      onClick={() => void saveRename(currentSub.id)}
-                      className="rounded-lg bg-emerald-500 px-2 py-1 font-medium text-white hover:bg-emerald-600 dark:text-slate-950"
+                      onClick={() => void handleDeleteGroup(currentSub.id)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 font-medium text-rose-600 transition hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:bg-rose-500/20"
                     >
-                      保存
-                    </button>
-                    <button
-                      onClick={() => setEditingSubId(null)}
-                      className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
-                    >
-                      <X className="h-3.5 w-3.5" />
+                      <Trash2 className="h-3 w-3" />
+                      删除整组
                     </button>
                   </div>
-                ) : (
-                  <>
-                    <span className="font-semibold text-slate-900 dark:text-slate-100">
-                      分组：{currentSub.name}
-                    </span>
-                    <button
-                      onClick={() => {
-                        setEditingSubId(currentSub.id)
-                        setEditName(currentSub.name)
-                      }}
-                      title="修改分组备注"
-                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-                    >
-                      <Pencil className="h-3 w-3" />
-                      改名
-                    </button>
-                    {currentSub.url && (
-                      <span className="hidden truncate font-mono text-[11px] text-slate-400 md:inline">
-                        · 远程订阅
+                </div>
+
+                {/* Subscription Quota & Expiration Info (parsed from Subscription-Userinfo header) */}
+                {hasQuotaMeta && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-2 dark:border-slate-800/80">
+                    {totalTraffic > 0 && (
+                      <div className="flex min-w-[220px] flex-1 items-center gap-3">
+                        <span className="shrink-0 text-slate-500 dark:text-slate-400">
+                          套餐余量：
+                          <strong className="font-mono text-slate-800 dark:text-slate-100">
+                            {formatBytes(remainTraffic)}
+                          </strong>
+                          <span className="ml-1 font-mono text-[11px] text-slate-400">
+                            / {formatBytes(totalTraffic)}
+                          </span>
+                        </span>
+                        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                          <div
+                            style={{ width: `${usedPct}%` }}
+                            className={`h-full rounded-full transition-all ${
+                              usedPct >= 90
+                                ? 'bg-rose-500'
+                                : usedPct >= 75
+                                  ? 'bg-amber-500'
+                                  : 'bg-emerald-500'
+                            }`}
+                          />
+                        </div>
+                        <span className="shrink-0 font-mono text-[11px] text-slate-400">
+                          已用 {usedPct}%
+                        </span>
+                      </div>
+                    )}
+
+                    {expireInfo && (
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[11px] font-medium ${
+                          expireInfo.expired
+                            ? 'bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-300'
+                            : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        <CalendarClock className="h-3 w-3" />
+                        {expireInfo.text}
                       </span>
                     )}
-                  </>
+                  </div>
                 )}
               </div>
-
-              <div className="flex items-center gap-2">
-                {currentSub.url && (
-                  <button
-                    disabled={refreshingSubId === currentSub.id}
-                    onClick={() => void handleRefresh(currentSub.id)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-medium text-slate-700 transition hover:border-emerald-500/50 hover:text-emerald-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:text-emerald-300"
-                  >
-                    <RefreshCw
-                      className={`h-3 w-3 ${refreshingSubId === currentSub.id ? 'animate-spin' : ''}`}
-                    />
-                    刷新订阅
-                  </button>
-                )}
-                <button
-                  onClick={() => void handleDeleteGroup(currentSub.id)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 font-medium text-rose-600 transition hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:bg-rose-500/20"
-                >
-                  <Trash2 className="h-3 w-3" />
-                  删除整组
-                </button>
-              </div>
-            </div>
-          )}
+            )
+          })()}
         </div>
       )}
 
-      {/* Node List Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="text-sm font-medium text-slate-700 dark:text-slate-300">
-          {currentSub ? `分组「${currentSub.name}」节点` : '可用节点'}{' '}
-          <span className="ml-1 rounded-md bg-slate-200/80 px-2 py-0.5 text-xs text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-            {filteredNodes.length}
-          </span>
-          {testing && (
-            <span className="ml-2 text-xs text-sky-600 dark:text-sky-300">
-              {testingMode === 'latency'
-                ? '正在并发探测真实代理延迟（约 1~2 秒）...'
-                : '正在逐个采样真实下载带宽（每个可用节点约 2 秒）...'}
+      {/* Node List Header + Search & Sort Controls */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="text-sm font-medium text-slate-700 dark:text-slate-300">
+            {currentSub ? `分组「${currentSub.name}」节点` : '可用节点'}{' '}
+            <span className="ml-1 rounded-md bg-slate-200/80 px-2 py-0.5 text-xs text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+              {trimmedSearch || pinnedOnly
+                ? `${filteredNodes.length} / ${groupScopedNodes.length}`
+                : filteredNodes.length}
             </span>
-          )}
+            {testing && (
+              <span className="ml-2 text-xs text-sky-600 dark:text-sky-300">
+                {testingMode === 'latency'
+                  ? '正在并发探测真实代理延迟（约 1~2 秒）...'
+                  : '正在稳态采样真实下载带宽（自动跳过慢启动）...'}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              disabled={testing || groupScopedNodes.length === 0}
+              onClick={() => onTestLatencyGroup(effectiveGroupId)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 shadow-2xs transition hover:border-slate-300 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:shadow-none dark:hover:border-slate-700"
+            >
+              <Zap
+                className={`h-3.5 w-3.5 text-emerald-500 dark:text-emerald-400 ${
+                  testingMode === 'latency' ? 'animate-pulse' : ''
+                }`}
+              />
+              {testingMode === 'latency'
+                ? '测延迟中...'
+                : currentSub
+                  ? '测本组延迟'
+                  : '极速测延迟'}
+            </button>
+            <button
+              disabled={testing || groupScopedNodes.length === 0}
+              onClick={() => onTestSpeedGroup(effectiveGroupId)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs font-medium text-sky-700 transition hover:bg-sky-100 disabled:opacity-50 dark:border-sky-500/35 dark:bg-sky-500/10 dark:text-sky-200 dark:hover:bg-sky-500/20"
+            >
+              <Gauge className={`h-3.5 w-3.5 ${testingMode === 'speed' ? 'animate-spin' : ''}`} />
+              {testingMode === 'speed' ? '测网速中...' : currentSub ? '测本组网速' : '真测网速'}
+            </button>
+            <button
+              disabled={testing || nodes.length === 0}
+              onClick={onSelectFastest}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-medium text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/20"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              自动选最快
+            </button>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            disabled={testing || filteredNodes.length === 0}
-            onClick={() => onTestLatencyGroup(effectiveGroupId)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 shadow-2xs transition hover:border-slate-300 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:shadow-none dark:hover:border-slate-700"
-          >
-            <Zap
-              className={`h-3.5 w-3.5 text-emerald-500 dark:text-emerald-400 ${
-                testingMode === 'latency' ? 'animate-pulse' : ''
-              }`}
-            />
-            {testingMode === 'latency'
-              ? '测延迟中...'
-              : currentSub
-                ? '测本组延迟'
-                : '极速测延迟'}
-          </button>
-          <button
-            disabled={testing || filteredNodes.length === 0}
-            onClick={() => onTestSpeedGroup(effectiveGroupId)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs font-medium text-sky-700 transition hover:bg-sky-100 disabled:opacity-50 dark:border-sky-500/35 dark:bg-sky-500/10 dark:text-sky-200 dark:hover:bg-sky-500/20"
-          >
-            <Gauge className={`h-3.5 w-3.5 ${testingMode === 'speed' ? 'animate-spin' : ''}`} />
-            {testingMode === 'speed' ? '测网速中...' : currentSub ? '测本组网速' : '真测网速'}
-          </button>
-          <button
-            disabled={testing || nodes.length === 0}
-            onClick={onSelectFastest}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-medium text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/20"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            自动选最快
-          </button>
-        </div>
+
+        {/* Search + Sort + Favorites Bar */}
+        {groupScopedNodes.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="relative flex w-full items-center sm:w-72">
+              <Search className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-slate-400" />
+              <input
+                type="text"
+                value={nodeSearch}
+                onChange={(e) => setNodeSearch(e.target.value)}
+                placeholder="搜索节点名 / 协议 / 地区 / 地址"
+                className="w-full rounded-xl border border-slate-200 bg-white py-1.5 pl-8 pr-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500"
+              />
+              {nodeSearch && (
+                <button
+                  type="button"
+                  onClick={() => setNodeSearch('')}
+                  title="清除搜索"
+                  className="absolute right-2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="inline-flex items-center gap-1 text-slate-400">
+                <ArrowUpDown className="h-3 w-3" />
+                排序
+              </span>
+              {(
+                [
+                  { id: 'default', label: '默认' },
+                  { id: 'latency', label: '延迟最低' },
+                  { id: 'speed', label: '网速最快' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setSortMode(opt.id)}
+                  className={`rounded-lg border px-2.5 py-1 font-medium transition ${
+                    sortMode === opt.id
+                      ? 'border-emerald-500/50 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                      : 'border-slate-200 bg-white text-slate-600 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+
+              <button
+                type="button"
+                onClick={() => setPinnedOnly((v) => !v)}
+                className={`ml-1 inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-medium transition ${
+                  pinnedOnly
+                    ? 'border-amber-400/60 bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
+                    : 'border-slate-200 bg-white text-slate-600 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                <Star className={`h-3 w-3 ${pinnedOnly ? 'fill-amber-400 text-amber-500' : ''}`} />
+                仅收藏{pinnedCount > 0 ? ` (${pinnedCount})` : ''}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Node Cards Grid */}
@@ -410,7 +638,11 @@ export function NodesView({
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 p-12 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-transparent dark:text-slate-400">
           {nodes.length === 0
             ? '还没有任何节点，在上方粘贴订阅链接或分享链接即可一键导入。'
-            : '当前分组下暂无节点。'}
+            : trimmedSearch
+              ? `未找到匹配「${nodeSearch.trim()}」的节点。`
+              : pinnedOnly
+                ? '当前还没有收藏置顶的节点，点击任意节点卡片右上角星标即可收藏。'
+                : '当前分组下暂无节点。'}
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -461,6 +693,21 @@ export function NodesView({
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        void onTogglePin(node.id)
+                      }}
+                      title={node.pinned ? '取消收藏置顶' : '收藏并置顶该节点'}
+                      className={`rounded-lg p-1.5 transition ${
+                        node.pinned
+                          ? 'text-amber-500 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-500/15'
+                          : 'text-slate-400 hover:bg-amber-50 hover:text-amber-500 dark:hover:bg-amber-500/15 dark:hover:text-amber-300'
+                      }`}
+                    >
+                      <Star className={`h-4 w-4 ${node.pinned ? 'fill-amber-400' : ''}`} />
+                    </button>
                     <button
                       disabled={testing || isRowTesting}
                       onClick={(e) => {

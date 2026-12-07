@@ -80,6 +80,7 @@ proxies:
 	v2rayB64 := base64.StdEncoding.EncodeToString([]byte(v2rayLinks))
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Subscription-Userinfo", "upload=1073741824; download=2147483648; total=107374182400; expire=1800000000")
 		ua := strings.ToLower(r.Header.Get("User-Agent"))
 		if strings.Contains(ua, "v2rayn") {
 			_, _ = w.Write([]byte(v2rayB64))
@@ -89,11 +90,14 @@ proxies:
 	}))
 	defer srv.Close()
 
-	fetched, err := FetchAndParse(srv.URL, "sub-test")
+	res, err := FetchAndParseWithMeta(srv.URL, "sub-test")
 	if err != nil {
-		t.Fatalf("FetchAndParse failed: %v", err)
+		t.Fatalf("FetchAndParseWithMeta failed: %v", err)
 	}
-	if len(fetched) != 3 {
-		t.Fatalf("expected FetchAndParse to fall back to v2rayN and return 3 nodes, got %d", len(fetched))
+	if len(res.Nodes) != 3 {
+		t.Fatalf("expected FetchAndParseWithMeta to fall back to v2rayN and return 3 nodes, got %d", len(res.Nodes))
+	}
+	if res.Usage == nil || res.Usage.Total != 107374182400 || res.Usage.Upload != 1073741824 || res.Usage.Download != 2147483648 || res.Usage.Expire != 1800000000 {
+		t.Fatalf("unexpected parsed Subscription-Userinfo: %+v", res.Usage)
 	}
 }

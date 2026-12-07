@@ -22,6 +22,7 @@ export interface NodeItem {
   sni?: string
   subscriptionId?: string
   groupName?: string
+  pinned?: boolean
   latencyMs: number
   speedBps: number
 }
@@ -32,6 +33,10 @@ export interface SubscriptionItem {
   url: string
   updatedAt: string
   nodeCount: number
+  usedUpload?: number
+  usedDownload?: number
+  totalTraffic?: number
+  expireAt?: number
 }
 
 export interface RoutingRule {
@@ -60,11 +65,13 @@ export interface AppSettings {
   tunStrictRoute: boolean
   autoHealthCheck: boolean
   autoRollback: boolean
+  autoFailover: boolean
   autoSelectBest: boolean
   minimizeToTray: boolean
   autoStart: boolean
   autoConnectOnStart: boolean
   autoCheckUpdate: boolean
+  autoRefreshSubs: boolean
   allowLan: boolean
   corePath: string
   theme: 'dark' | 'light'

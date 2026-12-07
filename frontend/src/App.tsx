@@ -58,6 +58,7 @@ export default function App() {
   const [trafficHistory, setTrafficHistory] = useState<DailyTrafficRecord[]>([])
   const [dataDirInfo, setDataDirInfo] = useState<DataDirInfo | null>(null)
   const [appVersion, setAppVersion] = useState<string>('v0.1.0')
+  const [lanIp, setLanIp] = useState<string>('127.0.0.1')
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress>({
     status: 'idle',
     downloadedBytes: 0,
@@ -97,17 +98,19 @@ export default function App() {
   }, [])
 
   const refreshState = useCallback(async () => {
-    const [s, dir, ver, upd] = await Promise.all([
+    const [s, dir, ver, upd, ip] = await Promise.all([
       bridge.getState(),
       bridge.getDataDirInfo(),
       bridge.getAppVersion(),
       bridge.getUpdateProgress(),
+      bridge.getLocalLanIp(),
     ])
     setState(s)
     setTrafficHistory(s.trafficHistory ?? [])
     setDataDirInfo(dir)
     setAppVersion(ver)
     setUpdateProgress(upd)
+    setLanIp(ip)
   }, [])
 
   const pollTelemetry = useCallback(async () => {
@@ -233,6 +236,16 @@ export default function App() {
     }
   }
 
+  const handleRefreshAllSubs = async () => {
+    try {
+      const count = await bridge.refreshAllSubscriptions()
+      await refreshState()
+      notify('ok', `全部远程订阅已刷新，共更新 ${count} 个节点`)
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err))
+    }
+  }
+
   const handleRenameSub = async (subId: string, newName: string) => {
     try {
       await bridge.renameSubscription(subId, newName)
@@ -260,6 +273,15 @@ export default function App() {
       notify('ok', '已切换当前节点')
     } catch (err) {
       notify('err', String(err))
+    }
+  }
+
+  const handleTogglePinNode = async (id: string) => {
+    try {
+      await bridge.togglePinNode(id)
+      await refreshState()
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err))
     }
   }
 
@@ -327,6 +349,17 @@ export default function App() {
       notify('ok', '分流规则已保存并生效')
     } catch (err) {
       notify('err', String(err))
+    }
+  }
+
+  const handleQuickAddRule = async (host: string, action: 'direct' | 'proxy' | 'block') => {
+    try {
+      await bridge.quickAddRule(host, action)
+      await refreshState()
+      const label = action === 'direct' ? '白名单（直连）' : action === 'proxy' ? '黑名单（代理）' : '屏蔽拦截'
+      notify('ok', `已将 ${host} 加入${label}并生效`)
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err))
     }
   }
 
@@ -578,9 +611,11 @@ export default function App() {
               testingNodeId={testingNodeId}
               onImport={handleImport}
               onRefreshSub={handleRefreshSub}
+              onRefreshAllSubs={handleRefreshAllSubs}
               onRenameSub={handleRenameSub}
               onDeleteSub={handleDeleteSub}
               onSelect={handleSelectNode}
+              onTogglePin={handleTogglePinNode}
               onDelete={handleDeleteNode}
               onTestLatencyGroup={handleTestLatencyGroup}
               onTestSpeedGroup={handleTestSpeedGroup}
@@ -597,13 +632,20 @@ export default function App() {
               onPreviewConfig={() => bridge.exportSingBoxPreview()}
             />
           )}
-          {tab === 'monitor' && <MonitorView connections={connections} logs={logs} />}
+          {tab === 'monitor' && (
+            <MonitorView
+              connections={connections}
+              logs={logs}
+              onQuickAddRule={handleQuickAddRule}
+            />
+          )}
           {tab === 'settings' && (
             <SettingsView
               settings={state.settings}
               status={status}
               dataDirInfo={dataDirInfo}
               appVersion={appVersion}
+              lanIp={lanIp}
               updateProgress={updateProgress}
               checkingUpdate={checkingUpdate}
               onUpdateSettings={handleUpdateSettings}

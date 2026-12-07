@@ -26,9 +26,11 @@ interface WailsAppBinding {
   Disconnect: () => Promise<void>
   ImportContent: (name: string, content: string) => Promise<number>
   RefreshSubscription: (subId: string) => Promise<number>
+  RefreshAllSubscriptions: () => Promise<number>
   RenameSubscription: (subId: string, newName: string) => Promise<void>
   DeleteSubscription: (subId: string) => Promise<void>
   SelectNode: (nodeId: string) => Promise<void>
+  TogglePinNode: (nodeId: string) => Promise<void>
   DeleteNode: (nodeId: string) => Promise<void>
   TestLatencyAll: () => Promise<NodeItem[]>
   TestLatencyGroup: (subId: string) => Promise<NodeItem[]>
@@ -40,8 +42,10 @@ interface WailsAppBinding {
   SetProxyTakeoverMode: (mode: ProxyTakeoverMode) => Promise<void>
   RelaunchAsAdmin: () => Promise<void>
   UpdateRouting: (cfg: RoutingConfig) => Promise<void>
+  QuickAddRule: (rawHost: string, action: string) => Promise<void>
   TestDomainRoute: (input: string) => Promise<RouteTestResult>
   UpdateSettings: (settings: AppSettings) => Promise<void>
+  GetLocalLANIP: () => Promise<string>
   EmergencyNetworkRecover: () => Promise<EmergencyResult>
   ExportSingBoxPreview: () => Promise<string>
   GetTrafficHistory: () => Promise<DailyTrafficRecord[]>
@@ -176,11 +180,13 @@ const mockState: AppState = {
     tunStrictRoute: false,
     autoHealthCheck: true,
     autoRollback: true,
+    autoFailover: true,
     autoSelectBest: true,
     minimizeToTray: true,
     autoStart: true,
     autoConnectOnStart: true,
     autoCheckUpdate: true,
+    autoRefreshSubs: true,
     allowLan: false,
     corePath: 'core/sing-box.exe',
     theme: 'light',
@@ -427,6 +433,13 @@ export const bridge = {
     return sub.nodeCount
   },
 
+  async refreshAllSubscriptions(): Promise<number> {
+    const app = getWailsApp()
+    if (app) return app.RefreshAllSubscriptions()
+    await new Promise((r) => setTimeout(r, 400))
+    return mockState.nodes.length
+  },
+
   async renameSubscription(subId: string, newName: string): Promise<void> {
     const app = getWailsApp()
     if (app) return app.RenameSubscription(subId, newName)
@@ -458,6 +471,13 @@ export const bridge = {
     mockState.selectedNodeId = nodeId
     const target = mockState.nodes.find((n) => n.id === nodeId)
     pushMockLog('info', 'app', `已切换节点为：${target?.name ?? nodeId}`)
+  },
+
+  async togglePinNode(nodeId: string): Promise<void> {
+    const app = getWailsApp()
+    if (app) return app.TogglePinNode(nodeId)
+    const target = mockState.nodes.find((n) => n.id === nodeId)
+    if (target) target.pinned = !target.pinned
   },
 
   async deleteNode(nodeId: string): Promise<void> {
@@ -570,6 +590,26 @@ export const bridge = {
     if (app) return app.UpdateRouting(cfg)
     mockState.routing = structuredClone(cfg)
     pushMockLog('info', 'routing', '可视化分流规则已更新并重新编译')
+  },
+
+  async quickAddRule(rawHost: string, action: 'direct' | 'proxy' | 'block'): Promise<void> {
+    const app = getWailsApp()
+    if (app) return app.QuickAddRule(rawHost, action)
+    const clean = rawHost.trim().toLowerCase()
+    mockState.routing.customRules.unshift({
+      id: `rule-${Date.now()}`,
+      enabled: true,
+      matchType: 'domain_suffix',
+      value: clean,
+      action,
+      note: '实时诊断快捷添加',
+    })
+  },
+
+  async getLocalLanIp(): Promise<string> {
+    const app = getWailsApp()
+    if (app) return app.GetLocalLANIP()
+    return '192.168.1.108'
   },
 
   async testDomainRoute(input: string): Promise<RouteTestResult> {

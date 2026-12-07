@@ -2,7 +2,9 @@ import { useState } from 'react'
 import {
   AlertTriangle,
   ArrowUpCircle,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   ExternalLink,
   FolderOpen,
@@ -17,6 +19,7 @@ import {
   ShieldCheck,
   Sliders,
   Sun,
+  Wifi,
   X,
 } from 'lucide-react'
 import type { AppSettings, DataDirInfo, RuntimeStatus, UpdateProgress } from '../types'
@@ -27,6 +30,7 @@ interface Props {
   status: RuntimeStatus
   dataDirInfo: DataDirInfo | null
   appVersion: string
+  lanIp: string
   updateProgress: UpdateProgress
   checkingUpdate: boolean
   onUpdateSettings: (next: AppSettings) => void
@@ -45,6 +49,7 @@ export function SettingsView({
   status,
   dataDirInfo,
   appVersion,
+  lanIp,
   updateProgress,
   checkingUpdate,
   onUpdateSettings,
@@ -63,6 +68,18 @@ export function SettingsView({
   } | null>(null)
   const [migrateData, setMigrateData] = useState(true)
   const [switchingDir, setSwitchingDir] = useState(false)
+  const [copiedLan, setCopiedLan] = useState(false)
+
+  const handleCopyLan = async () => {
+    const addr = `${lanIp}:${settings.mixedPort}`
+    try {
+      await navigator.clipboard.writeText(addr)
+      setCopiedLan(true)
+      setTimeout(() => setCopiedLan(false), 1800)
+    } catch {
+      // ignore clipboard errors
+    }
+  }
 
   const patch = (partial: Partial<AppSettings>) => {
     onUpdateSettings({ ...settings, ...partial })
@@ -436,6 +453,23 @@ export function SettingsView({
               className="h-4 w-4 accent-emerald-500"
             />
           </label>
+
+          <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900/80 dark:shadow-none md:col-span-2">
+            <div>
+              <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                节点掉线自动故障转移（Auto-Failover）
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                后台每 45 秒轻量保活探测，连续 2 次不可达时自动切换至同组或全局最快备用节点
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.autoFailover}
+              onChange={(e) => patch({ autoFailover: e.target.checked })}
+              className="h-4 w-4 shrink-0 accent-emerald-500"
+            />
+          </label>
         </div>
       </div>
 
@@ -443,10 +477,10 @@ export function SettingsView({
       <div className="space-y-4 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900/60 dark:shadow-none">
         <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
           <MonitorCog className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-          启动与后台托盘
+          启动、后台托盘与自动同步
         </div>
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
             <div>
               <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
@@ -494,6 +528,23 @@ export function SettingsView({
               type="checkbox"
               checked={settings.autoConnectOnStart}
               onChange={(e) => patch({ autoConnectOnStart: e.target.checked })}
+              className="h-4 w-4 shrink-0 accent-emerald-500"
+            />
+          </label>
+
+          <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+            <div>
+              <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                远程订阅每日自动刷新
+              </div>
+              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                启动时自动更新超过 24 小时未刷新的订阅节点与套餐余量
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.autoRefreshSubs}
+              onChange={(e) => patch({ autoRefreshSubs: e.target.checked })}
               className="h-4 w-4 shrink-0 accent-emerald-500"
             />
           </label>
@@ -597,6 +648,56 @@ export function SettingsView({
               onChange={(e) => patch({ clashApiPort: Number(e.target.value) || 9090 })}
               className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 font-mono text-sm text-slate-900 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100"
             />
+          </div>
+
+          <div className="md:col-span-2 space-y-2.5">
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+              <div className="flex items-center gap-2.5">
+                <Wifi className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <div>
+                  <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                    允许局域网共享代理（Allow LAN）
+                  </div>
+                  <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    监听 0.0.0.0，同一 Wi-Fi 下的手机、iPad、Switch / PS5 可直接填写本机 IP 与端口共享代理
+                  </div>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.allowLan}
+                onChange={(e) => patch({ allowLan: e.target.checked })}
+                className="h-4 w-4 shrink-0 accent-emerald-500"
+              />
+            </label>
+
+            {settings.allowLan && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/60 px-3.5 py-2.5 text-xs dark:border-emerald-500/30 dark:bg-emerald-500/10">
+                <div className="text-emerald-800 dark:text-emerald-200">
+                  局域网 HTTP / SOCKS5 代理地址：
+                  <span className="ml-1.5 rounded bg-white/90 px-2 py-0.5 font-mono font-semibold text-slate-900 dark:bg-slate-950/80 dark:text-emerald-300">
+                    {lanIp}:{settings.mixedPort}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyLan()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-slate-900 dark:text-emerald-300"
+                >
+                  {copiedLan ? (
+                    <>
+                      <Check className="h-3 w-3" />
+                      已复制
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" />
+                      复制地址
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="md:col-span-2">

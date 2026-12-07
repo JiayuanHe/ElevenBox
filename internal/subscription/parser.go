@@ -18,16 +18,39 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// SubscriptionUsage holds quota and expiration parsed from the HTTP Subscription-Userinfo header.
+type SubscriptionUsage struct {
+	Upload   int64
+	Download int64
+	Total    int64
+	Expire   int64
+}
+
+// FetchResult bundles parsed nodes with optional airport subscription usage metadata.
+type FetchResult struct {
+	Nodes []model.Node
+	Usage *SubscriptionUsage
+}
+
 // FetchAndParse fetches a remote subscription URL and parses its nodes.
 // It automatically handles Clash proxy-providers, sing-box JSON, Base64/v2rayN lists,
 // and falls back across standard client User-Agents for /auto subscription endpoints.
 func FetchAndParse(subURL string, subID string) ([]model.Node, error) {
+	res, err := FetchAndParseWithMeta(subURL, subID)
+	if err != nil {
+		return nil, err
+	}
+	return res.Nodes, nil
+}
+
+// FetchAndParseWithMeta fetches a remote subscription URL, returning both nodes and Subscription-Userinfo metadata.
+func FetchAndParseWithMeta(subURL string, subID string) (FetchResult, error) {
 	return fetchWithDepth(subURL, subID, 0)
 }
 
-func fetchWithDepth(subURL string, subID string, depth int) ([]model.Node, error) {
+func fetchWithDepth(subURL string, subID string, depth int) (FetchResult, error) {
 	if depth > 2 {
-		return nil, errors.New("订阅嵌套层级过深")
+		return FetchResult{}, errors.New("订阅嵌套层级过深")
 	}
 
 	// Use standard Clash Meta / Mihomo UA first so V2Board/XBoard/SSPanel return modern protocols
@@ -39,12 +62,16 @@ func fetchWithDepth(subURL string, subID string, depth int) ([]model.Node, error
 	}
 
 	var bestNodes []model.Node
+	var bestUsage *SubscriptionUsage
 	var lastErr error
 	for i, ua := range userAgents {
-		body, err := httpGetText(subURL, ua)
+		body, usage, err := httpGetText(subURL, ua)
 		if err != nil {
 			lastErr = err
 			continue
+		}
+		if usage != nil && bestUsage == nil {
+			bestUsage = usage
 		}
 
 		nodes, providerURLs, err := parseContentWithProviders(body, subID)
@@ -61,9 +88,12 @@ func fetchWithDepth(subURL string, subID string, depth int) ([]model.Node, error
 		// Also follow Clash proxy-providers HTTP URLs (even if inline proxies are also present).
 		if len(providerURLs) > 0 && depth < 2 {
 			for _, pURL := range providerURLs {
-				pNodes, pErr := fetchWithDepth(pURL, subID, depth+1)
-				if pErr == nil && len(pNodes) > 0 {
-					collected = append(collected, pNodes...)
+				pRes, pErr := fetchWithDepth(pURL, subID, depth+1)
+				if pErr == nil && len(pRes.Nodes) > 0 {
+					collected = append(collected, pRes.Nodes...)
+					if bestUsage == nil && pRes.Usage != nil {
+						bestUsage = pRes.Usage
+					}
 				}
 			}
 		}
@@ -71,22 +101,25 @@ func fetchWithDepth(subURL string, subID string, depth int) ([]model.Node, error
 		collected = deduplicateNodes(collected)
 		if len(collected) > len(bestNodes) {
 			bestNodes = collected
+			if usage != nil {
+				bestUsage = usage
+			}
 		}
 
 		// Fast path: if the primary UA already returned modern protocols (vless/hysteria2), no need to probe further.
 		// If it only returned legacy protocols, probe the next UA (v2rayN) in case the panel hid modern nodes from Clash.
 		if len(bestNodes) > 0 && (hasModernProtocol(bestNodes) || i >= 1) {
-			return bestNodes, nil
+			return FetchResult{Nodes: bestNodes, Usage: bestUsage}, nil
 		}
 	}
 
 	if len(bestNodes) > 0 {
-		return bestNodes, nil
+		return FetchResult{Nodes: bestNodes, Usage: bestUsage}, nil
 	}
 	if lastErr != nil {
-		return nil, lastErr
+		return FetchResult{}, lastErr
 	}
-	return nil, errors.New("未从该订阅地址解析到有效节点")
+	return FetchResult{}, errors.New("未从该订阅地址解析到有效节点")
 }
 
 func hasModernProtocol(nodes []model.Node) bool {
@@ -98,29 +131,75 @@ func hasModernProtocol(nodes []model.Node) bool {
 	return false
 }
 
-func httpGetText(targetURL string, userAgent string) (string, error) {
+// ParseUserInfoHeader parses standard "upload=...; download=...; total=...; expire=..." subscription headers.
+func ParseUserInfoHeader(header string) *SubscriptionUsage {
+	trimmed := strings.TrimSpace(header)
+	if trimmed == "" {
+		return nil
+	}
+	var u SubscriptionUsage
+	found := false
+	for _, part := range strings.Split(trimmed, ";") {
+		kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(kv[0]))
+		valStr := strings.TrimSpace(kv[1])
+		if valStr == "" {
+			continue
+		}
+		f, err := strconv.ParseFloat(valStr, 64)
+		if err != nil || f < 0 {
+			continue
+		}
+		val := int64(f)
+		switch key {
+		case "upload":
+			u.Upload = val
+			found = true
+		case "download":
+			u.Download = val
+			found = true
+		case "total":
+			u.Total = val
+			found = true
+		case "expire":
+			u.Expire = val
+			found = true
+		}
+	}
+	if !found {
+		return nil
+	}
+	return &u
+}
+
+func httpGetText(targetURL string, userAgent string) (string, *SubscriptionUsage, error) {
 	client := &http.Client{Timeout: 20 * time.Second}
 	req, err := http.NewRequest(http.MethodGet, strings.TrimSpace(targetURL), nil)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	req.Header.Set("User-Agent", userAgent)
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("拉取订阅失败: %w", err)
+		return "", nil, fmt.Errorf("拉取订阅失败: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("订阅服务器返回状态码 %d", resp.StatusCode)
+		return "", nil, fmt.Errorf("订阅服务器返回状态码 %d", resp.StatusCode)
 	}
+
+	usage := ParseUserInfoHeader(resp.Header.Get("Subscription-Userinfo"))
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024))
 	if err != nil {
-		return "", fmt.Errorf("读取订阅内容失败: %w", err)
+		return "", usage, fmt.Errorf("读取订阅内容失败: %w", err)
 	}
-	return string(body), nil
+	return string(body), usage, nil
 }
 
 // ParseContent parses raw text containing share links, base64 links, Clash YAML, or sing-box JSON.
@@ -132,8 +211,8 @@ func ParseContent(raw string, subID string) ([]model.Node, error) {
 	if len(providerURLs) > 0 {
 		var collected []model.Node
 		for _, pURL := range providerURLs {
-			if pNodes, pErr := fetchWithDepth(pURL, subID, 1); pErr == nil {
-				collected = append(collected, pNodes...)
+			if pRes, pErr := fetchWithDepth(pURL, subID, 1); pErr == nil {
+				collected = append(collected, pRes.Nodes...)
 			}
 		}
 		if len(collected) > 0 {
