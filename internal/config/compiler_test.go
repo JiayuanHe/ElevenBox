@@ -90,6 +90,18 @@ func TestSanitizeAndSimulateRouting(t *testing.T) {
 	if act, _ := SimulateDomainRoute(cfg, "www.baidu.com"); act != "direct" {
 		t.Fatalf("expected baidu.com direct, got %s", act)
 	}
+	for _, qqDomain := range []string{
+		"www.qq.com", "mail.qq.com", "qqmail.com", "qzone.com",
+		"idqqimg.com", "smtcdns.net", "cdntips.net", "tenpay.com", "qcloudcdn.com",
+		"tapd.cn", "tapd.com",
+	} {
+		if act, _ := SimulateDomainRoute(cfg, qqDomain); act != "direct" {
+			t.Fatalf("expected QQ/Tencent domain %s direct, got %s", qqDomain, act)
+		}
+	}
+	if len(BuiltinCNDomainGroups) == 0 || len(BuiltinCNDomains) == 0 {
+		t.Fatalf("expected non-empty BuiltinCNDomainGroups and BuiltinCNDomains")
+	}
 	if act, _ := SimulateDomainRoute(cfg, "https://example.com/"); act != "direct" {
 		t.Fatalf("expected whitelisted example.com direct, got %s", act)
 	}

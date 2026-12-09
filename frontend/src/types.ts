@@ -166,6 +166,11 @@ export interface RouteTestResult {
   reason: string
 }
 
+export interface BuiltinDomainGroup {
+  category: string
+  domains: string[]
+}
+
 export interface UpdateInfo {
   currentVersion: string
   latestVersion: string

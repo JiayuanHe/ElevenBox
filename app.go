@@ -1319,6 +1319,11 @@ func (a *App) TestDomainRoute(input string) RouteTestResult {
 	}
 }
 
+// GetBuiltinCNDomainGroups returns the categorized built-in Chinese direct-connect domain lists for UI inspection.
+func (a *App) GetBuiltinCNDomainGroups() []config.BuiltinDomainGroup {
+	return config.BuiltinCNDomainGroups
+}
+
 // UpdateSettings persists runtime, tray, autostart, and safety settings.
 func (a *App) UpdateSettings(settings model.AppSettings) error {
 	prev := a.store.GetState().Settings

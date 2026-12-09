@@ -638,6 +638,7 @@ export default function App() {
               onChangeMode={handleChangeMode}
               onTestDomain={(input) => bridge.testDomainRoute(input)}
               onPreviewConfig={() => bridge.exportSingBoxPreview()}
+              onLoadBuiltinCNDomains={() => bridge.getBuiltinCNDomainGroups()}
             />
           )}
           {tab === 'monitor' && (

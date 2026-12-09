@@ -1,6 +1,7 @@
 import type {
   AppSettings,
   AppState,
+  BuiltinDomainGroup,
   ConnectionInfo,
   DailyTrafficRecord,
   DataDirInfo,
@@ -45,6 +46,7 @@ interface WailsAppBinding {
   UpdateRouting: (cfg: RoutingConfig) => Promise<void>
   QuickAddRule: (rawHost: string, action: string) => Promise<void>
   TestDomainRoute: (input: string) => Promise<RouteTestResult>
+  GetBuiltinCNDomainGroups: () => Promise<BuiltinDomainGroup[]>
   UpdateSettings: (settings: AppSettings) => Promise<void>
   GetLocalLANIP: () => Promise<string>
   EmergencyNetworkRecover: () => Promise<EmergencyResult>
@@ -636,10 +638,30 @@ export const bridge = {
     if (app) return app.TestDomainRoute(input)
     const domain = input.trim().replace(/^https?:\/\//i, '').split('/')[0].toLowerCase()
     if (!domain) return { domain: '', action: 'unknown', reason: '请输入有效域名' }
-    if (domain.endsWith('.cn') || domain.includes('baidu.com')) {
+    if (
+      domain.endsWith('.cn') ||
+      domain.includes('baidu.com') ||
+      domain.includes('qq.com') ||
+      domain.includes('qqmail.com') ||
+      domain.includes('tencent.com')
+    ) {
       return { domain, action: 'direct', reason: '命中内置国内大厂/CN 规则集，自动直连不走代理' }
     }
     return { domain, action: 'proxy', reason: '未命中白名单或国内直连规则，默认走代理节点' }
+  },
+
+  async getBuiltinCNDomainGroups(): Promise<BuiltinDomainGroup[]> {
+    const app = getWailsApp()
+    if (app) return app.GetBuiltinCNDomainGroups()
+    return [
+      { category: '大陆顶级域名', domains: ['cn'] },
+      {
+        category: '腾讯 / QQ / 微信系',
+        domains: ['qq.com', 'qqmail.com', 'qzone.com', 'weixin.qq.com', 'wechat.com', 'tencent.com', 'qcloud.com'],
+      },
+      { category: '百度系', domains: ['baidu.com', 'bdstatic.com', 'bcebos.com'] },
+      { category: '阿里 / 淘宝 / 支付宝系', domains: ['taobao.com', 'tmall.com', 'aliyun.com', 'alipay.com'] },
+    ]
   },
 
   async updateSettings(settings: AppSettings): Promise<void> {

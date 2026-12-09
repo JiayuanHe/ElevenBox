@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { AlertCircle, Code2, Plus, Search, ShieldBan, Split, Trash2, X } from 'lucide-react'
+import { AlertCircle, BookOpen, Code2, Plus, Search, ShieldBan, Split, Trash2, X } from 'lucide-react'
 import type {
+  BuiltinDomainGroup,
   RouteTestResult,
   RoutingConfig,
   RoutingMode,
@@ -15,6 +16,7 @@ interface Props {
   onChangeMode: (mode: RoutingMode) => void
   onTestDomain: (input: string) => Promise<RouteTestResult>
   onPreviewConfig: () => Promise<string>
+  onLoadBuiltinCNDomains: () => Promise<BuiltinDomainGroup[]>
 }
 
 const MATCH_LABELS: Record<RuleMatchType, string> = {
@@ -58,6 +60,7 @@ export function RoutingView({
   onChangeMode,
   onTestDomain,
   onPreviewConfig,
+  onLoadBuiltinCNDomains,
 }: Props) {
   const [filterAction, setFilterAction] = useState<'all' | RuleAction>('all')
   const [ruleSearch, setRuleSearch] = useState('')
@@ -66,6 +69,8 @@ export function RoutingView({
   const [action, setAction] = useState<RuleAction>('direct')
   const [note, setNote] = useState('')
   const [previewJson, setPreviewJson] = useState<string | null>(null)
+  const [builtinGroups, setBuiltinGroups] = useState<BuiltinDomainGroup[] | null>(null)
+  const [builtinSearch, setBuiltinSearch] = useState('')
 
   const [testInput, setTestInput] = useState('')
   const [testResult, setTestResult] = useState<RouteTestResult | null>(null)
@@ -125,6 +130,34 @@ export function RoutingView({
       setPreviewJson(`无法生成预览：${String(err)}`)
     }
   }
+
+  const openBuiltinList = async (e: React.MouseEvent) => {
+    e.stopPropagation()
+    try {
+      const groups = await onLoadBuiltinCNDomains()
+      setBuiltinSearch('')
+      setBuiltinGroups(groups)
+    } catch {
+      setBuiltinGroups([])
+    }
+  }
+
+  const trimmedBuiltinSearch = builtinSearch.trim().toLowerCase()
+  const filteredBuiltinGroups = (builtinGroups ?? [])
+    .map((group) => {
+      if (!trimmedBuiltinSearch) return group
+      const categoryMatched = group.category.toLowerCase().includes(trimmedBuiltinSearch)
+      const matchedDomains = categoryMatched
+        ? group.domains
+        : group.domains.filter((d) => d.toLowerCase().includes(trimmedBuiltinSearch))
+      return {
+        ...group,
+        domains: matchedDomains,
+      }
+    })
+    .filter((group) => group.domains.length > 0)
+  const totalBuiltinDomains = (builtinGroups ?? []).reduce((sum, g) => sum + g.domains.length, 0)
+  const matchedBuiltinDomains = filteredBuiltinGroups.reduce((sum, g) => sum + g.domains.length, 0)
 
   const trimmedSearch = ruleSearch.trim().toLowerCase()
   const filteredRules = routing.customRules.filter((r) => {
@@ -201,10 +234,18 @@ export function RoutingView({
             active: routing.blockAds,
           },
         ].map((item) => (
-          <button
+          <div
             key={item.key}
+            role="button"
+            tabIndex={0}
             onClick={() => toggleFlag(item.key)}
-            className={`flex items-start justify-between rounded-2xl border p-4 text-left transition ${
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                toggleFlag(item.key)
+              }
+            }}
+            className={`flex cursor-pointer items-start justify-between rounded-2xl border p-4 text-left transition ${
               item.active
                 ? 'border-emerald-500/50 bg-emerald-50/70 shadow-2xs dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:shadow-none'
                 : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700'
@@ -217,6 +258,16 @@ export function RoutingView({
               <div className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
                 {item.desc}
               </div>
+              {item.key === 'bypassCn' && (
+                <button
+                  type="button"
+                  onClick={(e) => void openBuiltinList(e)}
+                  className="mt-2 inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white/80 px-2.5 py-1 text-[11px] font-medium text-emerald-700 transition hover:border-emerald-400 hover:bg-white dark:border-emerald-500/35 dark:bg-slate-900/80 dark:text-emerald-300 dark:hover:border-emerald-400/60 dark:hover:bg-slate-900"
+                >
+                  <BookOpen className="h-3 w-3" />
+                  查看内置名单
+                </button>
+              )}
             </div>
             <span
               className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${
@@ -227,7 +278,7 @@ export function RoutingView({
             >
               {item.active ? '开启' : '关闭'}
             </span>
-          </button>
+          </div>
         ))}
       </div>
 
@@ -426,6 +477,102 @@ export function RoutingView({
           )}
         </div>
       </div>
+
+      {/* Built-in CN Direct Domain List Modal */}
+      {builtinGroups !== null && (
+        <div
+          onClick={() => setBuiltinGroups(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-6 backdrop-blur-sm dark:bg-slate-950/80"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[84vh] w-full max-w-3xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                <BookOpen className="h-4 w-4 text-emerald-500 dark:text-emerald-400" />
+                内置国内大厂与大陆网站直连名单
+                <span className="rounded-md bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                  {trimmedBuiltinSearch
+                    ? `${matchedBuiltinDomains} / ${totalBuiltinDomains} 项`
+                    : `显式域名 ${totalBuiltinDomains} 项`}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBuiltinGroups(null)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 border-b border-slate-200/80 bg-slate-50/70 px-5 py-3 dark:border-slate-800 dark:bg-slate-950/40">
+              <div className="space-y-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                <div>
+                  • <strong className="text-slate-800 dark:text-slate-100">第一层（全量规则集）</strong>
+                  ：内嵌官方 <code className="rounded bg-slate-200/70 px-1 py-0.5 font-mono text-[11px] dark:bg-slate-800">geosite-cn.srs</code>（数万条国内域名）+ <code className="rounded bg-slate-200/70 px-1 py-0.5 font-mono text-[11px] dark:bg-slate-800">geoip-cn.srs</code>（大陆 IP 网段）。
+                </div>
+                <div>
+                  • <strong className="text-slate-800 dark:text-slate-100">第二层（显式直连兜底表）</strong>
+                  ：以下高频大厂与 CDN 域名清单同时用于国内 DNS 直连解析与直连路由匹配（含子域名）。
+                </div>
+              </div>
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={builtinSearch}
+                  onChange={(e) => setBuiltinSearch(e.target.value)}
+                  placeholder="搜索内置直连域名或分类（如 qq.com、腾讯、deepseek、aliyun）"
+                  className="w-full rounded-xl border border-slate-200 bg-white py-1.5 pl-8 pr-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-950"
+                />
+                {builtinSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setBuiltinSearch('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-4 overflow-y-auto p-5">
+              {filteredBuiltinGroups.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-300 py-8 text-center text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400">
+                  未在内置显式名单中找到匹配「{builtinSearch.trim()}」的域名（仍可能已包含在官方全量 geosite-cn.srs 规则集中）
+                </div>
+              ) : (
+                filteredBuiltinGroups.map((group) => (
+                  <div key={group.category} className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        {group.category}
+                      </span>
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                        {group.domains.length}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {group.domains.map((domain) => (
+                        <span
+                          key={domain}
+                          className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-700 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-300"
+                        >
+                          .{domain}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Compiled sing-box JSON Preview Modal */}
       {previewJson !== null && (

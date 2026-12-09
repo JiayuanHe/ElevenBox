@@ -22,28 +22,109 @@ type RuleSetPaths struct {
 	GeoipCN   string
 }
 
+// BuiltinDomainGroup groups built-in direct CN domains by category for both compilation and UI inspection.
+type BuiltinDomainGroup struct {
+	Category string   `json:"category"`
+	Domains  []string `json:"domains"`
+}
+
+// BuiltinCNDomainGroups provides a categorized fallback list of major Chinese internet companies and CDNs
+// in addition to the full official geosite-cn.srs + geoip-cn.srs binary rulesets.
+var BuiltinCNDomainGroups = []BuiltinDomainGroup{
+	{
+		Category: "大陆顶级域名",
+		Domains:  []string{"cn"},
+	},
+	{
+		Category: "腾讯 / QQ / 微信系",
+		Domains: []string{
+			"qq.com", "qq.com.cn", "qqmail.com", "foxmail.com", "qzone.com", "imqq.com",
+			"qqgame.com", "qqopenapp.com", "idqqimg.com", "qlogo.cn", "qplus.com",
+			"qpic.cn", "gtimg.com", "gtimg.cn", "myapp.com", "tenpay.com", "weiyun.com",
+			"weixin.qq.com", "wechat.com", "servicewechat.com",
+			"tencent.com", "tencent-cloud.net", "tencent-cloud.com", "tencentcloudapi.com",
+			"tencentyun.com", "tencentcs.com", "tencentcdb.com", "tencentmusic.com", "tencentvideo.com",
+			"qcloud.com", "myqcloud.com", "qcloudcdn.com", "qcloudimg.com", "qcloudcos.com", "wegame.com",
+			"cdntips.com", "cdntips.net", "smtcdns.com", "smtcdns.net", "spcdntip.com", "spcdntipbak.com",
+			"gdtimg.com", "ugdtimg.com", "dnspod.com", "dnspod.net", "dns.pub",
+			"tapd.cn", "tapd.com", "sogou.com", "sogoucdn.com", "soso.com", "qidian.com", "yuewen.com",
+		},
+	},
+	{
+		Category: "百度系",
+		Domains:  []string{"baidu.com", "bdstatic.com", "baidustatic.com", "bcebos.com", "baidubce.com", "bdimg.com", "baidupcs.com", "bcelive.com"},
+	},
+	{
+		Category: "阿里 / 淘宝 / 支付宝系",
+		Domains: []string{
+			"taobao.com", "tmall.com", "alicdn.com", "aliyun.com", "aliyuncs.com",
+			"aliyunpan.com", "alipan.com", "alipay.com", "alipayobjects.com", "alibaba.com",
+			"1688.com", "mmstat.com", "amap.com", "gaode.com", "dingtalk.com", "youku.com",
+			"cainiao.com", "ele.me", "yuque.com", "quark.cn", "uc.cn",
+		},
+	},
+	{
+		Category: "字节跳动系",
+		Domains: []string{
+			"bytedance.com", "byteimg.com", "bytecdntp.com", "ibytedapm.com",
+			"douyin.com", "douyinpic.com", "douyinvod.com", "toutiao.com", "toutiaoimg.com",
+			"pstatp.com", "feishu.cn", "feishu.com", "larkoffice.com",
+			"volcengine.com", "volces.com", "snssdk.com", "doubao.com", "coze.cn",
+		},
+	},
+	{
+		Category: "京东 / 美团 / 拼多多 / 小红书 / 携程 / 快手",
+		Domains: []string{
+			"jd.com", "360buyimg.com", "jcloudcs.com",
+			"meituan.com", "meituan.net", "dianping.com",
+			"pinduoduo.com", "yangkeduo.com", "pddpic.com",
+			"xiaohongshu.com", "xhscdn.com", "ctrip.com", "trip.com",
+			"kuaishou.com", "gifshow.com", "yximgs.com", "kwimgs.com",
+		},
+	},
+	{
+		Category: "B站 / 网易 / 知乎 / 微博 / 音视频",
+		Domains: []string{
+			"bilibili.com", "hdslb.com", "bilivideo.com", "biliapi.net", "b23.tv",
+			"163.com", "126.com", "126.net", "netease.com", "ydstatic.com",
+			"zhihu.com", "zhimg.com", "weibo.com", "sina.com.cn", "sinaimg.cn",
+			"douban.com", "iqiyi.com", "mgtv.com", "kugou.com", "kuwo.cn",
+			"ximalaya.com", "xmcdn.com", "xunlei.com",
+		},
+	},
+	{
+		Category: "硬件 / 办公 / 开发 / 国内 AI / 银行",
+		Domains: []string{
+			"mi.com", "xiaomi.com", "xiaomi.net", "huawei.com", "huaweicloud.com", "vivo.com", "oppo.com",
+			"wps.cn", "wps.com", "kdocs.cn", "kingsoft.com",
+			"csdn.net", "gitee.com", "cnblogs.com", "oschina.net", "coding.net",
+			"deepseek.com", "moonshot.cn", "kimi.ai", "zhipuai.cn", "bigmodel.cn", "123pan.com",
+			"12306.cn", "cmbchina.com", "icbc.com.cn", "ccb.com", "abchina.com", "boc.cn", "bankcomm.com",
+		},
+	},
+}
+
 // BuiltinCNDomains provides an immediate fallback list of major Chinese internet companies and CDNs
 // in addition to the full official geosite-cn.srs + geoip-cn.srs binary rulesets.
-var BuiltinCNDomains = []string{
-	"cn",
-	// 百度系
-	"baidu.com", "bdstatic.com", "baidustatic.com", "bcebos.com", "baidubce.com", "bdimg.com", "baidupcs.com",
-	// 腾讯 / 微信系
-	"qq.com", "weixin.qq.com", "wechat.com", "qpic.cn", "gtimg.com", "gtimg.cn", "myqcloud.com", "tencent.com", "tencent-cloud.net", "qcloud.com", "wegame.com",
-	// 阿里 / 淘宝 / 支付宝系
-	"taobao.com", "tmall.com", "alicdn.com", "aliyun.com", "aliyuncs.com", "alipay.com", "alipayobjects.com", "alibaba.com", "1688.com", "mmstat.com", "amap.com", "dingtalk.com", "youku.com",
-	// 字节跳动系
-	"bytedance.com", "byteimg.com", "douyin.com", "douyinpic.com", "douyinvod.com", "toutiao.com", "toutiaoimg.com", "pstatp.com", "feishu.cn", "volcengine.com", "snssdk.com",
-	// 京东 / 美团 / 拼多多 / 小红书 / 携程
-	"jd.com", "360buyimg.com", "jcloudcs.com", "meituan.com", "meituan.net", "dianping.com", "pinduoduo.com", "yangkeduo.com", "xiaohongshu.com", "xhscdn.com", "ctrip.com", "trip.com",
-	// B站 / 网易 / 知乎 / 微博 / 豆瓣 / 爱奇艺 / 芒果
-	"bilibili.com", "hdslb.com", "bilivideo.com", "biliapi.net", "b23.tv",
-	"163.com", "126.com", "126.net", "netease.com", "ydstatic.com",
-	"zhihu.com", "zhimg.com", "weibo.com", "sina.com.cn", "sinaimg.cn", "douban.com", "iqiyi.com", "mgtv.com",
-	// 硬件 / 办公 / 开发镜像
-	"mi.com", "xiaomi.com", "xiaomi.net", "huawei.com", "huaweicloud.com", "vivo.com", "oppo.com",
-	"wps.cn", "wps.com", "kingsoft.com", "csdn.net", "gitee.com", "cnblogs.com", "oschina.net",
-	"12306.cn", "cmbchina.com", "icbc.com.cn", "ccb.com", "abchina.com", "boc.cn", "bankcomm.com",
+var BuiltinCNDomains = flattenBuiltinCNDomains(BuiltinCNDomainGroups)
+
+func flattenBuiltinCNDomains(groups []BuiltinDomainGroup) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, g := range groups {
+		for _, d := range g.Domains {
+			d = strings.TrimSpace(strings.ToLower(d))
+			if d == "" {
+				continue
+			}
+			if _, ok := seen[d]; ok {
+				continue
+			}
+			seen[d] = struct{}{}
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 // SanitizeRuleValue normalizes user-pasted URLs/domains like "https://www.baidu.com/" -> "www.baidu.com".
