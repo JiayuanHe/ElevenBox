@@ -95,7 +95,9 @@ export function DashboardView({
                     : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
-                {m.label}
+                {m.id === 'rule' && state.routing.ruleFinalAction === 'direct'
+                  ? '智能分流 · 仅黑名单'
+                  : m.label}
               </button>
             )
           })}

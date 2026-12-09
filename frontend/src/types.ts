@@ -50,6 +50,7 @@ export interface RoutingRule {
 
 export interface RoutingConfig {
   mode: RoutingMode
+  ruleFinalAction?: 'proxy' | 'direct'
   bypassLan: boolean
   bypassCn: boolean
   blockAds: boolean

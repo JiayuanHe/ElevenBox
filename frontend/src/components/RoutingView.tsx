@@ -1,5 +1,18 @@
 import { useState } from 'react'
-import { AlertCircle, BookOpen, Code2, Plus, Search, ShieldBan, Split, Trash2, X } from 'lucide-react'
+import {
+  AlertCircle,
+  AppWindow,
+  BookOpen,
+  CheckCircle2,
+  Code2,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldBan,
+  Split,
+  Trash2,
+  X,
+} from 'lucide-react'
 import type {
   BuiltinDomainGroup,
   RouteTestResult,
@@ -12,11 +25,13 @@ import type {
 
 interface Props {
   routing: RoutingConfig
+  tunEnabled: boolean
   onUpdateRouting: (cfg: RoutingConfig) => void
   onChangeMode: (mode: RoutingMode) => void
   onTestDomain: (input: string) => Promise<RouteTestResult>
   onPreviewConfig: () => Promise<string>
   onLoadBuiltinCNDomains: () => Promise<BuiltinDomainGroup[]>
+  onListProcesses: () => Promise<string[]>
 }
 
 const MATCH_LABELS: Record<RuleMatchType, string> = {
@@ -56,11 +71,13 @@ function cleanInputPreview(matchType: RuleMatchType, raw: string): string {
 
 export function RoutingView({
   routing,
+  tunEnabled,
   onUpdateRouting,
   onChangeMode,
   onTestDomain,
   onPreviewConfig,
   onLoadBuiltinCNDomains,
+  onListProcesses,
 }: Props) {
   const [filterAction, setFilterAction] = useState<'all' | RuleAction>('all')
   const [ruleSearch, setRuleSearch] = useState('')
@@ -71,9 +88,35 @@ export function RoutingView({
   const [previewJson, setPreviewJson] = useState<string | null>(null)
   const [builtinGroups, setBuiltinGroups] = useState<BuiltinDomainGroup[] | null>(null)
   const [builtinSearch, setBuiltinSearch] = useState('')
+  const [processList, setProcessList] = useState<string[] | null>(null)
+  const [processSearch, setProcessSearch] = useState('')
+  const [loadingProcesses, setLoadingProcesses] = useState(false)
 
   const [testInput, setTestInput] = useState('')
   const [testResult, setTestResult] = useState<RouteTestResult | null>(null)
+
+  const ruleFinalAction = routing.ruleFinalAction === 'direct' ? 'direct' : 'proxy'
+  const isDefaultDirect = routing.mode === 'rule' && ruleFinalAction === 'direct'
+
+  const setDefaultPolicy = (next: 'proxy' | 'direct') => {
+    onUpdateRouting({ ...routing, ruleFinalAction: next })
+    if (next === 'direct') {
+      setAction('proxy')
+    }
+  }
+
+  const openProcessPicker = async () => {
+    setLoadingProcesses(true)
+    try {
+      const list = await onListProcesses()
+      setProcessSearch('')
+      setProcessList(list)
+    } catch {
+      setProcessList([])
+    } finally {
+      setLoadingProcesses(false)
+    }
+  }
 
   const toggleFlag = (key: 'bypassLan' | 'bypassCn' | 'blockAds') => {
     onUpdateRouting({ ...routing, [key]: !routing[key] })
@@ -212,6 +255,75 @@ export function RoutingView({
         </div>
       )}
 
+      {/* Default Strategy Switch (only displayed under Intelligent Rule mode) */}
+      {routing.mode === 'rule' && (
+        <div className="space-y-3 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900/60 dark:shadow-none">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
+              <span>未命中规则时的默认策略</span>
+              <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                仅智能分流生效
+              </span>
+            </div>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              想仅让指定域名或软件走代理？选右侧「默认直连」即可
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => setDefaultPolicy('proxy')}
+              className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition ${
+                ruleFinalAction === 'proxy'
+                  ? 'border-emerald-500/70 bg-emerald-50/70 shadow-2xs dark:bg-emerald-500/10 dark:shadow-none'
+                  : 'border-slate-200 bg-slate-50/70 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-950/60 dark:hover:border-slate-700'
+              }`}
+            >
+              <div className="pr-3">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  默认走代理
+                  <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                    推荐
+                  </span>
+                </div>
+                <div className="mt-0.5 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                  白名单与国内大厂直连，其余未命中网站默认走代理节点
+                </div>
+              </div>
+              {ruleFinalAction === 'proxy' && (
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500 dark:text-emerald-400" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setDefaultPolicy('direct')}
+              className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition ${
+                ruleFinalAction === 'direct'
+                  ? 'border-sky-500/70 bg-sky-50/70 shadow-2xs dark:bg-sky-500/10 dark:shadow-none'
+                  : 'border-slate-200 bg-slate-50/70 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-950/60 dark:hover:border-slate-700'
+              }`}
+            >
+              <div className="pr-3">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  默认直连
+                  <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:bg-sky-500/20 dark:text-sky-300">
+                    仅黑名单走代理
+                  </span>
+                </div>
+                <div className="mt-0.5 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                  全部默认直连，只让下方黑名单里的指定域名、IP 或软件走代理
+                </div>
+              </div>
+              {ruleFinalAction === 'direct' && (
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-sky-500 dark:text-sky-400" />
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Built-in Smart Switches */}
       <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
         {[
@@ -252,8 +364,13 @@ export function RoutingView({
             }`}
           >
             <div className="pr-3">
-              <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                {item.title}
+              <div className="flex flex-wrap items-center gap-1.5 text-sm font-medium text-slate-900 dark:text-slate-100">
+                <span>{item.title}</span>
+                {item.key === 'bypassCn' && isDefaultDirect && (
+                  <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:bg-sky-500/15 dark:text-sky-300">
+                    当前默认已全直连
+                  </span>
+                )}
               </div>
               <div className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
                 {item.desc}
@@ -272,7 +389,9 @@ export function RoutingView({
             <span
               className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${
                 item.active
-                  ? 'bg-emerald-500 text-white dark:text-slate-950'
+                  ? item.key === 'bypassCn' && isDefaultDirect
+                    ? 'bg-emerald-500/50 text-white dark:bg-emerald-500/40 dark:text-slate-950'
+                    : 'bg-emerald-500 text-white dark:text-slate-950'
                   : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
               }`}
             >
@@ -329,14 +448,33 @@ export function RoutingView({
         onSubmit={addRule}
         className="space-y-3 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900/60 dark:shadow-none"
       >
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
             <Split className="h-3.5 w-3.5 text-emerald-500 dark:text-emerald-400" />
             添加自定义白名单 / 黑名单规则
           </div>
-          <span className="text-[11px] text-slate-400 dark:text-slate-500">
-            支持直接粘贴完整网址，会自动提取域名
-          </span>
+          <div className="flex items-center gap-2">
+            {matchType === 'process_name' && (
+              <button
+                type="button"
+                disabled={loadingProcesses}
+                onClick={() => void openProcessPicker()}
+                className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-medium text-sky-700 transition hover:border-sky-400 hover:bg-sky-100 disabled:opacity-50 dark:border-sky-500/35 dark:bg-sky-500/15 dark:text-sky-300 dark:hover:bg-sky-500/25"
+              >
+                {loadingProcesses ? (
+                  <RefreshCw className="h-3 w-3 animate-spin" />
+                ) : (
+                  <AppWindow className="h-3 w-3" />
+                )}
+                选择运行中软件
+              </button>
+            )}
+            <span className="text-[11px] text-slate-400 dark:text-slate-500">
+              {matchType === 'process_name'
+                ? '填写软件可执行文件名（如 Cursor.exe）'
+                : '支持直接粘贴完整网址，会自动提取域名'}
+            </span>
+          </div>
         </div>
         <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12">
           <select
@@ -363,7 +501,13 @@ export function RoutingView({
             type="text"
             value={value}
             onChange={(e) => setValue(e.target.value)}
-            placeholder="例如：claude.ai 或 company.com"
+            placeholder={
+              matchType === 'process_name'
+                ? '例如：Cursor.exe、chrome.exe、git.exe'
+                : matchType === 'ip_cidr'
+                  ? '例如：1.1.1.1/32 或 198.18.0.0/16'
+                  : '例如：claude.ai 或 company.com'
+            }
             className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-950 md:col-span-3"
           />
           <input
@@ -382,6 +526,14 @@ export function RoutingView({
             添加
           </button>
         </div>
+        {matchType === 'process_name' && !tunEnabled && (
+          <div className="flex items-center gap-1.5 rounded-lg border border-amber-200/80 bg-amber-50/70 px-3 py-1.5 text-[11px] text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
+            <span>
+              提示：按软件进程名分流（如终端、IDE、游戏或不走系统代理的桌面软件）建议在「一键总览」中开启「TUN 全局接管」。
+            </span>
+          </div>
+        )}
       </form>
 
       {/* Filter Pills + Search Input + Rules List */}
@@ -477,6 +629,104 @@ export function RoutingView({
           )}
         </div>
       </div>
+
+      {/* Running Process Picker Modal */}
+      {processList !== null && (
+        <div
+          onClick={() => setProcessList(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-6 backdrop-blur-sm dark:bg-slate-950/80"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[80vh] w-full max-w-lg flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                <AppWindow className="h-4 w-4 text-sky-500 dark:text-sky-400" />
+                选择本机运行中的软件
+                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                  {processList.length}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={loadingProcesses}
+                  onClick={() => void openProcessPicker()}
+                  title="刷新进程列表"
+                  className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                >
+                  <RefreshCw className={`h-4 w-4 ${loadingProcesses ? 'animate-spin' : ''}`} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProcessList(null)}
+                  className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="border-b border-slate-200/80 bg-slate-50/70 px-5 py-3 dark:border-slate-800 dark:bg-slate-950/40">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={processSearch}
+                  onChange={(e) => setProcessSearch(e.target.value)}
+                  autoFocus
+                  placeholder="搜索软件进程名（如 chrome、cursor、git）"
+                  className="w-full rounded-xl border border-slate-200 bg-white py-1.5 pl-8 pr-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-950"
+                />
+                {processSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setProcessSearch('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="overflow-y-auto p-3">
+              {(() => {
+                const q = processSearch.trim().toLowerCase()
+                const matched = q
+                  ? processList.filter((p) => p.toLowerCase().includes(q))
+                  : processList
+                if (matched.length === 0) {
+                  return (
+                    <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                      未找到匹配的运行中进程，可直接手动输入如 example.exe
+                    </div>
+                  )
+                }
+                return (
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                    {matched.map((proc) => (
+                      <button
+                        key={proc}
+                        type="button"
+                        onClick={() => {
+                          setValue(proc)
+                          setProcessList(null)
+                        }}
+                        className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-left font-mono text-xs text-slate-800 transition hover:border-emerald-500/60 hover:bg-emerald-50/70 hover:text-emerald-700 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-200 dark:hover:border-emerald-500/50 dark:hover:bg-emerald-500/10 dark:hover:text-emerald-300"
+                      >
+                        <span className="truncate">{proc}</span>
+                        <Plus className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                      </button>
+                    ))}
+                  </div>
+                )
+              })()}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Built-in CN Direct Domain List Modal */}
       {builtinGroups !== null && (

@@ -634,11 +634,13 @@ export default function App() {
           {tab === 'routing' && (
             <RoutingView
               routing={state.routing}
+              tunEnabled={state.settings.tunEnabled}
               onUpdateRouting={handleUpdateRouting}
               onChangeMode={handleChangeMode}
               onTestDomain={(input) => bridge.testDomainRoute(input)}
               onPreviewConfig={() => bridge.exportSingBoxPreview()}
               onLoadBuiltinCNDomains={() => bridge.getBuiltinCNDomainGroups()}
+              onListProcesses={() => bridge.listRunningProcesses()}
             />
           )}
           {tab === 'monitor' && (

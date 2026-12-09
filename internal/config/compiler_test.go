@@ -109,3 +109,63 @@ func TestSanitizeAndSimulateRouting(t *testing.T) {
 		t.Fatalf("expected blacklisted openai.com proxy, got %s", act)
 	}
 }
+
+func TestCompileRuleDefaultDirectMode(t *testing.T) {
+	st := storage.DefaultState()
+	st.Routing.Mode = model.RoutingModeRule
+	st.Routing.RuleFinalAction = "direct"
+	st.Routing.CustomRules = append(st.Routing.CustomRules, model.RoutingRule{
+		ID:        "p-cursor",
+		Enabled:   true,
+		MatchType: model.RuleMatchProcessName,
+		Value:     "Cursor.exe",
+		Action:    model.RuleActionProxy,
+	})
+
+	node := model.Node{
+		ID:       "test-vless",
+		Name:     "Test VLESS",
+		Protocol: "vless",
+		Server:   "example.com",
+		Port:     443,
+		UUID:     "11111111-1111-1111-1111-111111111111",
+		TLS:      true,
+		SNI:      "example.com",
+	}
+
+	raw, err := CompileSingBox(st, node)
+	if err != nil {
+		t.Fatalf("CompileSingBox default-direct failed: %v", err)
+	}
+	rawStr := string(raw)
+	for _, must := range []string{"Cursor.exe", "openai.com"} {
+		if !strings.Contains(rawStr, must) {
+			t.Fatalf("expected compiled default-direct config to contain %q", must)
+		}
+	}
+
+	var parsed struct {
+		DNS struct {
+			Final string `json:"final"`
+		} `json:"dns"`
+		Route struct {
+			Final string `json:"final"`
+		} `json:"route"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("unmarshal compiled JSON failed: %v", err)
+	}
+	if parsed.DNS.Final != "dns-direct" {
+		t.Fatalf("expected dns.final=dns-direct in default-direct mode, got %q", parsed.DNS.Final)
+	}
+	if parsed.Route.Final != "direct" {
+		t.Fatalf("expected route.final=direct in default-direct mode, got %q", parsed.Route.Final)
+	}
+
+	if act, _ := SimulateDomainRoute(st.Routing, "api.openai.com"); act != "proxy" {
+		t.Fatalf("expected blacklisted openai.com to use proxy in default-direct mode, got %s", act)
+	}
+	if act, _ := SimulateDomainRoute(st.Routing, "google.com"); act != "direct" {
+		t.Fatalf("expected unconfigured google.com to use direct in default-direct mode, got %s", act)
+	}
+}

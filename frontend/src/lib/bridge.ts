@@ -47,6 +47,7 @@ interface WailsAppBinding {
   QuickAddRule: (rawHost: string, action: string) => Promise<void>
   TestDomainRoute: (input: string) => Promise<RouteTestResult>
   GetBuiltinCNDomainGroups: () => Promise<BuiltinDomainGroup[]>
+  ListRunningProcesses: () => Promise<string[]>
   UpdateSettings: (settings: AppSettings) => Promise<void>
   GetLocalLANIP: () => Promise<string>
   EmergencyNetworkRecover: () => Promise<EmergencyResult>
@@ -136,6 +137,7 @@ const mockState: AppState = {
   subscriptions: [],
   routing: {
     mode: 'rule',
+    ruleFinalAction: 'proxy',
     bypassLan: true,
     bypassCn: true,
     blockAds: true,
@@ -638,6 +640,15 @@ export const bridge = {
     if (app) return app.TestDomainRoute(input)
     const domain = input.trim().replace(/^https?:\/\//i, '').split('/')[0].toLowerCase()
     if (!domain) return { domain: '', action: 'unknown', reason: '请输入有效域名' }
+    if (mockState.routing.mode === 'rule' && mockState.routing.ruleFinalAction === 'direct') {
+      const hitBlacklist = mockState.routing.customRules.some(
+        (r) => r.enabled && r.action === 'proxy' && domain.includes(r.value.toLowerCase()),
+      )
+      if (hitBlacklist) {
+        return { domain, action: 'proxy', reason: '命中自定义黑名单，走代理节点' }
+      }
+      return { domain, action: 'direct', reason: '智能分流当前为「默认直连」，未命中黑名单，自动直连' }
+    }
     if (
       domain.endsWith('.cn') ||
       domain.includes('baidu.com') ||
@@ -648,6 +659,12 @@ export const bridge = {
       return { domain, action: 'direct', reason: '命中内置国内大厂/CN 规则集，自动直连不走代理' }
     }
     return { domain, action: 'proxy', reason: '未命中白名单或国内直连规则，默认走代理节点' }
+  },
+
+  async listRunningProcesses(): Promise<string[]> {
+    const app = getWailsApp()
+    if (app) return app.ListRunningProcesses()
+    return ['chrome.exe', 'msedge.exe', 'Cursor.exe', 'Code.exe', 'git.exe', 'steam.exe']
   },
 
   async getBuiltinCNDomainGroups(): Promise<BuiltinDomainGroup[]> {

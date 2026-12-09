@@ -267,7 +267,9 @@ func CompileSingBoxWithRuleSets(state model.AppState, activeNode model.Node, rul
 		}
 	}
 
-	if state.Routing.Mode == model.RoutingModeRule && state.Routing.BypassCN {
+	isRuleDefaultDirect := state.Routing.Mode == model.RoutingModeRule && state.Routing.RuleFinalAction == "direct"
+
+	if state.Routing.Mode == model.RoutingModeRule && state.Routing.BypassCN && !isRuleDefaultDirect {
 		if hasGeositeCN {
 			dnsRules = append(dnsRules, map[string]any{
 				"rule_set": []string{"geosite-cn"},
@@ -303,7 +305,7 @@ func CompileSingBoxWithRuleSets(state model.AppState, activeNode model.Node, rul
 		"final":    "dns-remote",
 		"strategy": "prefer_ipv4",
 	}
-	if state.Routing.Mode == model.RoutingModeDirect {
+	if state.Routing.Mode == model.RoutingModeDirect || isRuleDefaultDirect {
 		dnsConfig["final"] = "dns-direct"
 	}
 
@@ -402,7 +404,7 @@ func CompileSingBoxWithRuleSets(state model.AppState, activeNode model.Node, rul
 
 	// Register embedded official binary rule-sets when available
 	var ruleSetConfigs []map[string]any
-	if state.Routing.Mode == model.RoutingModeRule && state.Routing.BypassCN {
+	if state.Routing.Mode == model.RoutingModeRule && state.Routing.BypassCN && !isRuleDefaultDirect {
 		if hasGeositeCN {
 			ruleSetConfigs = append(ruleSetConfigs, map[string]any{
 				"tag":    "geosite-cn",
@@ -436,7 +438,7 @@ func CompileSingBoxWithRuleSets(state model.AppState, activeNode model.Node, rul
 				"action": "reject",
 			})
 		}
-		if state.Routing.BypassCN {
+		if state.Routing.BypassCN && !isRuleDefaultDirect {
 			cnRuleSets := []string{}
 			if hasGeositeCN {
 				cnRuleSets = append(cnRuleSets, "geosite-cn")
@@ -458,7 +460,7 @@ func CompileSingBoxWithRuleSets(state model.AppState, activeNode model.Node, rul
 	}
 
 	finalOutbound := "proxy"
-	if state.Routing.Mode == model.RoutingModeDirect {
+	if state.Routing.Mode == model.RoutingModeDirect || isRuleDefaultDirect {
 		finalOutbound = "direct"
 	}
 
@@ -542,6 +544,10 @@ func SimulateDomainRoute(cfg model.RoutingConfig, rawInput string) (action strin
 
 	if cfg.Mode == model.RoutingModeGlobal {
 		return "proxy", "当前处于「全局代理」模式（仅白名单直连）"
+	}
+
+	if cfg.Mode == model.RoutingModeRule && cfg.RuleFinalAction == "direct" {
+		return "direct", "智能分流当前为「默认直连」，未命中黑名单，自动直连"
 	}
 
 	// 2. Built-in CN major domains & .cn check

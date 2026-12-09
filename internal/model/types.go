@@ -89,11 +89,12 @@ type RoutingRule struct {
 
 // RoutingConfig holds user-friendly routing preferences without exposing raw JSON.
 type RoutingConfig struct {
-	Mode          RoutingMode   `json:"mode"`
-	BypassLAN     bool          `json:"bypassLan"`
-	BypassCN      bool          `json:"bypassCn"`
-	BlockAds      bool          `json:"blockAds"`
-	CustomRules   []RoutingRule `json:"customRules"`
+	Mode            RoutingMode   `json:"mode"`
+	RuleFinalAction string        `json:"ruleFinalAction,omitempty"` // "proxy" (default) or "direct" (only blacklist uses proxy)
+	BypassLAN       bool          `json:"bypassLan"`
+	BypassCN        bool          `json:"bypassCn"`
+	BlockAds        bool          `json:"blockAds"`
+	CustomRules     []RoutingRule `json:"customRules"`
 }
 
 // AppSettings holds runtime and safety settings.

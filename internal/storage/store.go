@@ -76,10 +76,11 @@ func DefaultState() model.AppState {
 		Subscriptions:  []model.Subscription{},
 		TrafficHistory: []model.DailyTrafficRecord{},
 		Routing: model.RoutingConfig{
-			Mode:      model.RoutingModeRule,
-			BypassLAN: true,
-			BypassCN:  true,
-			BlockAds:  true,
+			Mode:            model.RoutingModeRule,
+			RuleFinalAction: "proxy",
+			BypassLAN:       true,
+			BypassCN:        true,
+			BlockAds:        true,
 			CustomRules: []model.RoutingRule{
 				{
 					ID:        "rule-openai",
@@ -299,6 +300,9 @@ func (s *Store) loadLocked() error {
 	}
 	if loaded.Routing.Mode == "" {
 		loaded.Routing.Mode = model.RoutingModeRule
+	}
+	if loaded.Routing.RuleFinalAction != "direct" {
+		loaded.Routing.RuleFinalAction = "proxy"
 	}
 	if loaded.Nodes == nil {
 		loaded.Nodes = []model.Node{}

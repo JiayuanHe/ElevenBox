@@ -1324,6 +1324,11 @@ func (a *App) GetBuiltinCNDomainGroups() []config.BuiltinDomainGroup {
 	return config.BuiltinCNDomainGroups
 }
 
+// ListRunningProcesses returns unique running desktop application process names for process-based routing rules.
+func (a *App) ListRunningProcesses() []string {
+	return network.ListRunningProcesses()
+}
+
 // UpdateSettings persists runtime, tray, autostart, and safety settings.
 func (a *App) UpdateSettings(settings model.AppSettings) error {
 	prev := a.store.GetState().Settings
