@@ -58,18 +58,23 @@ sips -z 256 256   "${SRC_ICON}" --out "${ICONSET_DIR}/icon_128x128@2x.png" >/dev
 sips -z 256 256   "${SRC_ICON}" --out "${ICONSET_DIR}/icon_256x256.png" >/dev/null
 sips -z 512 512   "${SRC_ICON}" --out "${ICONSET_DIR}/icon_256x256@2x.png" >/dev/null
 sips -z 512 512   "${SRC_ICON}" --out "${ICONSET_DIR}/icon_512x512.png" >/dev/null
-cp "${SRC_ICON}" "${ICONSET_DIR}/icon_512x512@2x.png"
+sips -z 1024 1024 "${SRC_ICON}" --out "${ICONSET_DIR}/icon_512x512@2x.png" >/dev/null
 iconutil -c icns "${ICONSET_DIR}" -o "${WORK_DIR}/iconfile.icns"
 
 echo "==> Building ElevenBox binary for darwin/${ARCH} (${APP_VERSION})..."
 rm -rf "${APP_DIR}"
 mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources/core"
 
+CLANG_ARCH="arm64"
+if [[ "${ARCH}" == "amd64" ]]; then
+  CLANG_ARCH="x86_64"
+fi
+
 CGO_ENABLED=1 \
 GOOS=darwin \
 GOARCH="${ARCH}" \
-CGO_CFLAGS="-mmacosx-version-min=11.0" \
-CGO_LDFLAGS="-mmacosx-version-min=11.0" \
+CGO_CFLAGS="-mmacosx-version-min=11.0 -arch ${CLANG_ARCH}" \
+CGO_LDFLAGS="-mmacosx-version-min=11.0 -arch ${CLANG_ARCH}" \
 go build \
   -tags desktop,production \
   -ldflags "-w -s -X elevenbox/internal/updater.CurrentVersion=${APP_VERSION}" \
@@ -100,12 +105,25 @@ rm -rf "${DMG_STAGE}"
 mkdir -p "${DMG_STAGE}"
 cp -R "${APP_DIR}" "${DMG_STAGE}/ElevenBox.app"
 ln -s /Applications "${DMG_STAGE}/Applications"
-hdiutil create \
-  -volname "ElevenBox" \
-  -srcfolder "${DMG_STAGE}" \
-  -ov \
-  -format UDZO \
-  "${DIST_DIR}/${DMG_NAME}"
+sync
+for attempt in 1 2 3 4 5; do
+  if hdiutil create \
+    -volname "ElevenBox" \
+    -srcfolder "${DMG_STAGE}" \
+    -nospotlight \
+    -ov \
+    -format UDZO \
+    "${DIST_DIR}/${DMG_NAME}"; then
+    break
+  fi
+  if [[ "${attempt}" -eq 5 ]]; then
+    echo "Error: hdiutil create failed after 5 attempts." >&2
+    exit 1
+  fi
+  sleep_sec=$((attempt * 3))
+  echo "hdiutil create busy, retrying in ${sleep_sec}s..."
+  sleep "${sleep_sec}"
+done
 
 (
   cd "${DIST_DIR}"

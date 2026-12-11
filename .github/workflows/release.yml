@@ -116,7 +116,15 @@ jobs:
             APP_VERSION="${DEFAULT_VER}"
           fi
           echo "Building ElevenBox macOS (${{ matrix.arch }}) version: ${APP_VERSION}"
-          bash build/macos/build-mac.sh "${{ matrix.arch }}" "${APP_VERSION}"
+          set +e
+          bash build/macos/build-mac.sh "${{ matrix.arch }}" "${APP_VERSION}" 2>&1 | tee /tmp/build-mac.log
+          RC=${PIPESTATUS[0]}
+          set -e
+          if [[ "${RC}" -ne 0 ]]; then
+            ERR_SUMMARY="$(tail -n 20 /tmp/build-mac.log | tr '\n' ' ' | cut -c1-900)"
+            echo "::error::macOS build failed: ${ERR_SUMMARY}"
+            exit "${RC}"
+          fi
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
