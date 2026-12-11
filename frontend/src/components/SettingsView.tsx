@@ -69,6 +69,7 @@ export function SettingsView({
   const [migrateData, setMigrateData] = useState(true)
   const [switchingDir, setSwitchingDir] = useState(false)
   const [copiedLan, setCopiedLan] = useState(false)
+  const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent)
 
   const handleCopyLan = async () => {
     const addr = `${lanIp}:${settings.mixedPort}`
@@ -457,7 +458,7 @@ export function SettingsView({
                 TUN 协议栈模式
               </div>
               <div className="text-xs text-slate-500 dark:text-slate-400">
-                推荐 gvisor，Windows 下兼容性最稳定
+                {isMac ? '推荐 gvisor 或 mixed，macOS 下稳定低占用' : '推荐 gvisor，Windows 下兼容性最稳定'}
               </div>
             </div>
             <select
@@ -521,7 +522,9 @@ export function SettingsView({
                 关闭时后台运行
               </div>
               <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                点右上角 × 缩小到右下角托盘，右键托盘才退出
+                {isMac
+                  ? '关闭窗口隐藏到顶部菜单栏，通过菜单栏图标退出'
+                  : '点右上角 × 缩小到右下角托盘，右键托盘才退出'}
               </div>
             </div>
             <input
@@ -538,7 +541,9 @@ export function SettingsView({
                 开机自动启动
               </div>
               <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                电脑重启后自动静默启动到右下角托盘
+                {isMac
+                  ? '开机登录后自动静默启动到顶部菜单栏'
+                  : '电脑重启后自动静默启动到右下角托盘'}
               </div>
             </div>
             <input

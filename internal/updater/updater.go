@@ -229,6 +229,24 @@ func selectReleaseAssets(assets []githubAsset, goos, goarch string) (primary *gi
 					zipCandidate = a
 				}
 			}
+		} else if goos == "darwin" {
+			if !strings.Contains(lower, "macos") && !strings.Contains(lower, "darwin") {
+				continue
+			}
+			archMatch := matchesDarwinArch(lower, goarch)
+			isUniversal := strings.Contains(lower, "universal")
+			if !archMatch && !isUniversal {
+				continue
+			}
+			if strings.HasSuffix(lower, ".zip") {
+				if zipCandidate == nil || archMatch {
+					zipCandidate = a
+				}
+			} else if strings.HasSuffix(lower, ".dmg") {
+				if exeCandidate == nil || archMatch {
+					exeCandidate = a
+				}
+			}
 		} else {
 			if strings.Contains(lower, goos) && (strings.Contains(lower, goarch) || goarch == "") {
 				if exeCandidate == nil {
@@ -238,10 +256,49 @@ func selectReleaseAssets(assets []githubAsset, goos, goarch string) (primary *gi
 		}
 	}
 
+	if goos == "darwin" {
+		// Prefer .zip on macOS so in-place .app replacement works automatically; fall back to .dmg for manual download.
+		if zipCandidate != nil {
+			return zipCandidate, checksum
+		}
+		return exeCandidate, checksum
+	}
+
 	if exeCandidate != nil {
 		return exeCandidate, checksum
 	}
 	return zipCandidate, checksum
+}
+
+func matchesDarwinArch(lowerName, goarch string) bool {
+	switch goarch {
+	case "arm64":
+		return strings.Contains(lowerName, "arm64") || strings.Contains(lowerName, "apple-silicon") || strings.Contains(lowerName, "aarch64")
+	case "amd64":
+		return strings.Contains(lowerName, "amd64") || strings.Contains(lowerName, "x64") || strings.Contains(lowerName, "x86_64") || strings.Contains(lowerName, "intel")
+	case "":
+		return true
+	default:
+		return strings.Contains(lowerName, goarch)
+	}
+}
+
+func appBundlePath(exePath string) string {
+	slashed := filepath.ToSlash(filepath.Clean(exePath))
+	idx := strings.LastIndex(strings.ToLower(slashed), ".app/contents/macos/")
+	if idx <= 0 {
+		return ""
+	}
+	return filepath.FromSlash(slashed[:idx+4])
+}
+
+func resolveInstallTarget(exePath, goos string) string {
+	if goos == "darwin" {
+		if bundle := appBundlePath(exePath); bundle != "" {
+			return bundle
+		}
+	}
+	return exePath
 }
 
 // parseChecksumForFile parses standard sha256sum format ("<64-hex>  <filename>") or a single raw hash.
@@ -295,19 +352,23 @@ func shortHash(s string) string {
 	return s
 }
 
-// CheckWritableDir verifies that the directory containing exePath allows creating/renaming files.
+// CheckWritableDir verifies that the directory containing the install target allows creating/renaming files.
 func CheckWritableDir(exePath string) error {
-	dir := filepath.Dir(exePath)
+	targetPath := resolveInstallTarget(exePath, runtime.GOOS)
+	dir := filepath.Dir(targetPath)
 	probe := filepath.Join(dir, fmt.Sprintf(".elevenbox-update-probe-%d", time.Now().UnixNano()))
 	if err := os.WriteFile(probe, []byte("ok"), 0o644); err != nil {
+		if runtime.GOOS == "darwin" {
+			return fmt.Errorf("当前应用所在目录不可写（%s），请将 ElevenBox.app 移至「应用程序」或可写目录后再更新，或前往 GitHub 手动下载", dir)
+		}
 		return fmt.Errorf("当前程序所在目录不可写（%s），请点击「以管理员重启」后再更新，或点击浏览器手动下载", dir)
 	}
 	_ = os.Remove(probe)
 	return nil
 }
 
-// DownloadAndStage downloads the release asset, verifies its integrity, and stages the new binary
-// at `<exePath>.new` ready for atomic swap.
+// DownloadAndStage downloads the release asset, verifies its integrity, and stages the new binary or .app bundle
+// at `<target>.new` ready for atomic swap.
 func DownloadAndStage(ctx context.Context, exePath string, info model.UpdateInfo, proxyPort int, cb ProgressCallback) (string, error) {
 	if info.DownloadURL == "" {
 		return "", errors.New("该版本未提供适用于当前系统的可下载安装包，请前往 GitHub Release 页面手动查看")
@@ -317,10 +378,13 @@ func DownloadAndStage(ctx context.Context, exePath string, info model.UpdateInfo
 		return "", err
 	}
 
-	downloadPath := exePath + ".download"
-	stagedPath := exePath + ".new"
-	_ = os.Remove(downloadPath)
-	_ = os.Remove(stagedPath)
+	targetPath := resolveInstallTarget(exePath, runtime.GOOS)
+	downloadPath := targetPath + ".download"
+	stagedPath := targetPath + ".new"
+	extractDir := targetPath + ".extract"
+	_ = os.RemoveAll(downloadPath)
+	_ = os.RemoveAll(stagedPath)
+	_ = os.RemoveAll(extractDir)
 
 	if cb != nil {
 		cb("downloading", 0, info.AssetSize, fmt.Sprintf("正在下载 %s...", info.AssetName))
@@ -348,8 +412,41 @@ func DownloadAndStage(ctx context.Context, exePath string, info model.UpdateInfo
 		}
 	}
 
+	lowerAsset := strings.ToLower(info.AssetName)
+	if runtime.GOOS == "darwin" && appBundlePath(exePath) != "" {
+		if strings.HasSuffix(lowerAsset, ".dmg") {
+			_ = os.Remove(downloadPath)
+			return "", errors.New("该版本仅提供 .dmg 镜像，请点击前往 GitHub Release 页面手动下载并拖入「应用程序」")
+		}
+		if !strings.HasSuffix(lowerAsset, ".zip") {
+			_ = os.Remove(downloadPath)
+			return "", fmt.Errorf("暂不支持自动安装该 macOS 安装包格式: %s", info.AssetName)
+		}
+		extractedApp, err := extractAppBundleFromZip(downloadPath, extractDir)
+		_ = os.Remove(downloadPath)
+		if err != nil {
+			_ = os.RemoveAll(extractDir)
+			return "", err
+		}
+		binName := filepath.Base(exePath)
+		candidateBin := filepath.Join(extractedApp, "Contents", "MacOS", binName)
+		if _, stErr := os.Stat(candidateBin); stErr != nil {
+			candidateBin = filepath.Join(extractedApp, "Contents", "MacOS", "ElevenBox")
+		}
+		if err := validateStagedExecutable(candidateBin, runtime.GOOS); err != nil {
+			_ = os.RemoveAll(extractDir)
+			return "", err
+		}
+		if err := os.Rename(extractedApp, stagedPath); err != nil {
+			_ = os.RemoveAll(extractDir)
+			return "", fmt.Errorf("准备新版本应用包失败: %w", err)
+		}
+		_ = os.RemoveAll(extractDir)
+		return stagedPath, nil
+	}
+
 	// If asset is a ZIP archive, extract ElevenBox.exe into stagedPath; otherwise rename downloadPath -> stagedPath
-	if strings.HasSuffix(strings.ToLower(info.AssetName), ".zip") {
+	if strings.HasSuffix(lowerAsset, ".zip") {
 		if err := extractExeFromZip(downloadPath, stagedPath); err != nil {
 			_ = os.Remove(downloadPath)
 			_ = os.Remove(stagedPath)
@@ -371,7 +468,7 @@ func DownloadAndStage(ctx context.Context, exePath string, info model.UpdateInfo
 	return stagedPath, nil
 }
 
-// validateStagedExecutable performs sanity checks (size and Windows PE "MZ" header).
+// validateStagedExecutable performs sanity checks (size and Windows PE "MZ" / macOS Mach-O magic header).
 func validateStagedExecutable(path, goos string) error {
 	stat, err := os.Stat(path)
 	if err != nil {
@@ -380,7 +477,8 @@ func validateStagedExecutable(path, goos string) error {
 	if stat.Size() < minExecutableSizeBytes {
 		return fmt.Errorf("下载文件体积异常偏小（%d 字节），可能被网络劫持或下载不完整", stat.Size())
 	}
-	if goos == "windows" {
+	switch goos {
+	case "windows":
 		f, err := os.Open(path)
 		if err != nil {
 			return err
@@ -393,52 +491,184 @@ func validateStagedExecutable(path, goos string) error {
 		if header[0] != 'M' || header[1] != 'Z' {
 			return errors.New("下载的文件不是有效的 Windows 可执行程序（缺少 MZ 文件头），已中止更新")
 		}
+	case "darwin":
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		var magic [4]byte
+		if _, err := io.ReadFull(f, magic[:]); err != nil {
+			return fmt.Errorf("读取 macOS 可执行文件头失败: %w", err)
+		}
+		if !isValidMachOMagic(magic) {
+			return errors.New("下载的文件不是有效的 macOS 可执行程序（缺少 Mach-O 文件头），已中止更新")
+		}
 	}
 	return nil
 }
 
-// ApplyStagedBinary atomically swaps exePath with stagedPath using Windows-safe rename trick.
-// On Windows, a running .exe cannot be overwritten, but CAN be renamed to .old in the same directory.
-func ApplyStagedBinary(exePath, stagedPath string) error {
-	backupPath := exePath + ".old"
-	_ = os.Remove(backupPath)
+func isValidMachOMagic(magic [4]byte) bool {
+	val := uint32(magic[0])<<24 | uint32(magic[1])<<16 | uint32(magic[2])<<8 | uint32(magic[3])
+	switch val {
+	case 0xFEEDFACE, 0xCEFAEDFE, 0xFEEDFACF, 0xCFFAEDFE, 0xCAFEBABE, 0xBEBAFECA:
+		return true
+	default:
+		return false
+	}
+}
 
-	if err := os.Rename(exePath, backupPath); err != nil {
+// ApplyStagedBinary atomically swaps the current binary or .app bundle with stagedPath.
+func ApplyStagedBinary(exePath, stagedPath string) error {
+	targetPath := resolveInstallTarget(exePath, runtime.GOOS)
+	backupPath := targetPath + ".old"
+	_ = os.RemoveAll(backupPath)
+
+	if err := os.Rename(targetPath, backupPath); err != nil {
 		return fmt.Errorf("备份当前程序失败（可能权限不足或被安全软件锁定）: %w", err)
 	}
 
-	if err := os.Rename(stagedPath, exePath); err != nil {
-		// Rollback immediately so the user is never left without ElevenBox.exe!
-		_ = os.Rename(backupPath, exePath)
+	if err := os.Rename(stagedPath, targetPath); err != nil {
+		// Rollback immediately so the user is never left without ElevenBox!
+		_ = os.Rename(backupPath, targetPath)
 		return fmt.Errorf("替换为新版本程序失败（已自动回滚）: %w", err)
 	}
 
 	return nil
 }
 
-// CleanupOldBinary removes leftover .old / .new / .download files from previous updates.
+// CleanupOldBinary removes leftover .old / .new / .download / .extract files or .app bundles from previous updates.
 func CleanupOldBinary() {
 	exePath, err := os.Executable()
 	if err != nil {
 		return
 	}
+	if resolved, evalErr := filepath.EvalSymlinks(exePath); evalErr == nil {
+		exePath = resolved
+	}
+	targetPath := resolveInstallTarget(exePath, runtime.GOOS)
 	candidates := []string{
-		exePath + ".old",
-		exePath + ".new",
-		exePath + ".download",
+		targetPath + ".old",
+		targetPath + ".new",
+		targetPath + ".download",
+		targetPath + ".extract",
 	}
 	for _, p := range candidates {
-		if _, err := os.Stat(p); err != nil {
+		if _, err := os.Lstat(p); err != nil {
 			continue
 		}
 		// Retry briefly in case the previous process just finished exiting
 		for attempt := 0; attempt < 6; attempt++ {
-			if err := os.Remove(p); err == nil || os.IsNotExist(err) {
+			if err := os.RemoveAll(p); err == nil {
 				break
 			}
 			time.Sleep(400 * time.Millisecond)
 		}
 	}
+}
+
+func extractAppBundleFromZip(zipPath, extractDir string) (string, error) {
+	if err := os.RemoveAll(extractDir); err != nil {
+		return "", fmt.Errorf("清理临时解压目录失败: %w", err)
+	}
+	if err := os.MkdirAll(extractDir, 0o755); err != nil {
+		return "", fmt.Errorf("创建临时解压目录失败: %w", err)
+	}
+
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return "", fmt.Errorf("解压 macOS 更新包失败: %w", err)
+	}
+	defer zr.Close()
+
+	cleanRoot := filepath.Clean(extractDir)
+	for _, f := range zr.File {
+		relPath := filepath.Clean(filepath.FromSlash(f.Name))
+		if relPath == "." || strings.HasPrefix(relPath, "..") || filepath.IsAbs(relPath) {
+			continue
+		}
+		if strings.HasPrefix(filepath.ToSlash(relPath), "__MACOSX/") || filepath.Base(relPath) == "__MACOSX" {
+			continue
+		}
+		destPath := filepath.Join(cleanRoot, relPath)
+		if !strings.HasPrefix(destPath, cleanRoot+string(filepath.Separator)) {
+			return "", fmt.Errorf("压缩包包含非法路径: %s", f.Name)
+		}
+
+		mode := f.Mode()
+		if f.FileInfo().IsDir() {
+			if err := os.MkdirAll(destPath, 0o755); err != nil {
+				return "", err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+			return "", err
+		}
+
+		if mode&os.ModeSymlink != 0 {
+			rc, err := f.Open()
+			if err != nil {
+				return "", err
+			}
+			linkBytes, readErr := io.ReadAll(io.LimitReader(rc, 4096))
+			_ = rc.Close()
+			if readErr != nil {
+				return "", readErr
+			}
+			_ = os.Remove(destPath)
+			if err := os.Symlink(string(linkBytes), destPath); err != nil {
+				return "", fmt.Errorf("恢复符号链接失败: %w", err)
+			}
+			continue
+		}
+
+		perm := mode.Perm()
+		if perm == 0 {
+			perm = 0o644
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return "", err
+		}
+		out, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+		if err != nil {
+			_ = rc.Close()
+			return "", err
+		}
+		_, copyErr := io.Copy(out, rc)
+		closeErr := out.Close()
+		_ = rc.Close()
+		if copyErr != nil {
+			return "", copyErr
+		}
+		if closeErr != nil {
+			return "", closeErr
+		}
+	}
+
+	var foundApp string
+	_ = filepath.WalkDir(cleanRoot, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || !d.IsDir() {
+			return nil
+		}
+		if strings.HasSuffix(strings.ToLower(d.Name()), ".app") {
+			if strings.EqualFold(d.Name(), "ElevenBox.app") {
+				foundApp = path
+				return filepath.SkipAll
+			}
+			if foundApp == "" {
+				foundApp = path
+			}
+			return filepath.SkipDir
+		}
+		return nil
+	})
+
+	if foundApp == "" {
+		return "", errors.New("更新压缩包中未找到 ElevenBox.app")
+	}
+	return foundApp, nil
 }
 
 func extractExeFromZip(zipPath, destExePath string) error {

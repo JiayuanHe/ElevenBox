@@ -200,6 +200,9 @@ func (a *App) ShowMainWindow() {
 	}
 	wailsRuntime.WindowUnminimise(a.ctx)
 	wailsRuntime.WindowShow(a.ctx)
+	if runtime.GOOS == "darwin" {
+		wailsRuntime.Show(a.ctx)
+	}
 }
 
 // QuitApp truly terminates ElevenBox (invoked from system tray context menu).

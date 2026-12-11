@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !darwin
 
 package network
 
@@ -11,21 +11,6 @@ import (
 
 func setSystemProxy(enable bool, server string) error {
 	switch runtime.GOOS {
-	case "darwin":
-		host, port, _ := net.SplitHostPort(server)
-		services := []string{"Wi-Fi", "Ethernet"}
-		for _, svc := range services {
-			if enable {
-				_ = exec.Command("networksetup", "-setwebproxy", svc, host, port).Run()
-				_ = exec.Command("networksetup", "-setsecurewebproxy", svc, host, port).Run()
-				_ = exec.Command("networksetup", "-setwebproxystate", svc, "on").Run()
-				_ = exec.Command("networksetup", "-setsecurewebproxystate", svc, "on").Run()
-			} else {
-				_ = exec.Command("networksetup", "-setwebproxystate", svc, "off").Run()
-				_ = exec.Command("networksetup", "-setsecurewebproxystate", svc, "off").Run()
-			}
-		}
-		return nil
 	case "linux":
 		if enable {
 			host, port, _ := net.SplitHostPort(server)
@@ -45,8 +30,5 @@ func setSystemProxy(enable bool, server string) error {
 }
 
 func flushDNSCache() error {
-	if runtime.GOOS == "darwin" {
-		return exec.Command("dscacheutil", "-flushcache").Run()
-	}
 	return nil
 }

@@ -63,6 +63,72 @@ func TestSelectReleaseAssets(t *testing.T) {
 	if checksum != nil {
 		t.Fatalf("expected nil checksum, got %+v", checksum)
 	}
+
+	macAssets := []githubAsset{
+		{Name: "ElevenBox.exe", Size: 22_000_000},
+		{Name: "ElevenBox-macOS-arm64.dmg", Size: 21_000_000},
+		{Name: "ElevenBox-macOS-arm64.zip", Size: 20_500_000},
+		{Name: "ElevenBox-macOS-amd64.dmg", Size: 21_500_000},
+		{Name: "ElevenBox-macOS-amd64.zip", Size: 21_000_000},
+		{Name: "SHA256SUMS.txt", Size: 300},
+	}
+	macArm, macChecksum := selectReleaseAssets(macAssets, "darwin", "arm64")
+	if macArm == nil || macArm.Name != "ElevenBox-macOS-arm64.zip" {
+		t.Fatalf("expected ElevenBox-macOS-arm64.zip for darwin/arm64, got %+v", macArm)
+	}
+	if macChecksum == nil || macChecksum.Name != "SHA256SUMS.txt" {
+		t.Fatalf("expected SHA256SUMS.txt for darwin/arm64, got %+v", macChecksum)
+	}
+	macIntel, _ := selectReleaseAssets(macAssets, "darwin", "amd64")
+	if macIntel == nil || macIntel.Name != "ElevenBox-macOS-amd64.zip" {
+		t.Fatalf("expected ElevenBox-macOS-amd64.zip for darwin/amd64, got %+v", macIntel)
+	}
+}
+
+func TestAppBundlePathAndMachOValidation(t *testing.T) {
+	got := appBundlePath("/Applications/ElevenBox.app/Contents/MacOS/ElevenBox")
+	want := filepath.FromSlash("/Applications/ElevenBox.app")
+	if got != want {
+		t.Fatalf("appBundlePath mismatch: got %q, want %q", got, want)
+	}
+	if got := appBundlePath("/usr/local/bin/elevenbox"); got != "" {
+		t.Fatalf("expected empty bundle path for non-bundle binary, got %q", got)
+	}
+
+	tmpDir := t.TempDir()
+	zipPath := filepath.Join(tmpDir, "mac.zip")
+	extractDir := filepath.Join(tmpDir, "extract")
+
+	fakeMachO := make([]byte, minExecutableSizeBytes+1024)
+	fakeMachO[0], fakeMachO[1], fakeMachO[2], fakeMachO[3] = 0xCF, 0xFA, 0xED, 0xFE
+
+	zf, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(zf)
+	w, err := zw.Create("ElevenBox.app/Contents/MacOS/ElevenBox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(fakeMachO); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zf.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	appDir, err := extractAppBundleFromZip(zipPath, extractDir)
+	if err != nil {
+		t.Fatalf("extractAppBundleFromZip failed: %v", err)
+	}
+	binPath := filepath.Join(appDir, "Contents", "MacOS", "ElevenBox")
+	if err := validateStagedExecutable(binPath, "darwin"); err != nil {
+		t.Fatalf("expected Mach-O validation to pass, got: %v", err)
+	}
 }
 
 func TestParseChecksumForFile(t *testing.T) {

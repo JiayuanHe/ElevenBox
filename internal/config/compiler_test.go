@@ -169,3 +169,13 @@ func TestCompileRuleDefaultDirectMode(t *testing.T) {
 		t.Fatalf("expected unconfigured google.com to use direct in default-direct mode, got %s", act)
 	}
 }
+
+func TestTunInterfaceNameByOS(t *testing.T) {
+	rb := [3]byte{0xab, 0xcd, 0x12}
+	if got := tunInterfaceName("darwin", rb); got != "" {
+		t.Fatalf("expected empty TUN interface_name on darwin so kernel picks utunX, got %q", got)
+	}
+	if got := tunInterfaceName("windows", rb); got != "eb-tun-abcd" {
+		t.Fatalf("expected eb-tun-abcd on windows, got %q", got)
+	}
+}

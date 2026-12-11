@@ -93,6 +93,7 @@ export function RoutingView({
   const [loadingProcesses, setLoadingProcesses] = useState(false)
 
   const [testInput, setTestInput] = useState('')
+  const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent)
   const [testResult, setTestResult] = useState<RouteTestResult | null>(null)
 
   const ruleFinalAction = routing.ruleFinalAction === 'direct' ? 'direct' : 'proxy'
@@ -471,7 +472,9 @@ export function RoutingView({
             )}
             <span className="text-[11px] text-slate-400 dark:text-slate-500">
               {matchType === 'process_name'
-                ? '填写软件可执行文件名（如 Cursor.exe）'
+                ? isMac
+                  ? '填写软件进程名（如 Cursor）'
+                  : '填写软件可执行文件名（如 Cursor.exe）'
                 : '支持直接粘贴完整网址，会自动提取域名'}
             </span>
           </div>
@@ -503,7 +506,9 @@ export function RoutingView({
             onChange={(e) => setValue(e.target.value)}
             placeholder={
               matchType === 'process_name'
-                ? '例如：Cursor.exe、chrome.exe、git.exe'
+                ? isMac
+                  ? '例如：Cursor、Google Chrome、git'
+                  : '例如：Cursor.exe、chrome.exe、git.exe'
                 : matchType === 'ip_cidr'
                   ? '例如：1.1.1.1/32 或 198.18.0.0/16'
                   : '例如：claude.ai 或 company.com'
@@ -700,7 +705,9 @@ export function RoutingView({
                 if (matched.length === 0) {
                   return (
                     <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
-                      未找到匹配的运行中进程，可直接手动输入如 example.exe
+                      {isMac
+                        ? '未找到匹配的运行中进程，可直接手动输入如 example'
+                        : '未找到匹配的运行中进程，可直接手动输入如 example.exe'}
                     </div>
                   )
                 }

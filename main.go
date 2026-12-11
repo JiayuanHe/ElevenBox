@@ -4,6 +4,7 @@ import (
 	"embed"
 	"io/fs"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -12,13 +13,18 @@ import (
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/logger"
+	"github.com/wailsapp/wails/v2/pkg/menu"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options/mac"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 )
 
 //go:embed all:frontend/dist
 var assets embed.FS
+
+//go:embed build/appicon-light.png
+var macAppIcon []byte
 
 func main() {
 	startHidden := false
@@ -50,6 +56,14 @@ func main() {
 		panic(err)
 	}
 
+	var appMenu *menu.Menu
+	if runtime.GOOS == "darwin" {
+		appMenu = menu.NewMenu()
+		appMenu.Append(menu.AppMenu())
+		appMenu.Append(menu.EditMenu())
+		appMenu.Append(menu.WindowMenu())
+	}
+
 	err = wails.Run(&options.App{
 		Title:       "ElevenBox",
 		Width:       1120,
@@ -57,6 +71,7 @@ func main() {
 		MinWidth:    960,
 		MinHeight:   640,
 		StartHidden: startHidden,
+		Menu:        appMenu,
 		AssetServer: &assetserver.Options{
 			Assets: distFS,
 		},
@@ -76,6 +91,17 @@ func main() {
 			WebviewIsTransparent: false,
 			WindowIsTranslucent:  false,
 			Theme:                windows.Light,
+		},
+		Mac: &mac.Options{
+			TitleBar:             mac.TitleBarDefault(),
+			Appearance:           mac.DefaultAppearance,
+			WebviewIsTransparent: false,
+			WindowIsTranslucent:  false,
+			About: &mac.AboutInfo{
+				Title:   "ElevenBox",
+				Message: "现代、简单、防断网的跨平台网络代理客户端\nPowered by sing-box",
+				Icon:    macAppIcon,
+			},
 		},
 		Bind: []interface{}{
 			app,

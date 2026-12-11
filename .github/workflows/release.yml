@@ -1,7 +1,9 @@
-name: Build & Release Windows Portable
+name: Build & Release Windows & macOS
 
 on:
   push:
+    branches:
+      - release
     tags:
       - 'v*'
   workflow_dispatch:
@@ -48,8 +50,10 @@ jobs:
         env:
           CGO_ENABLED: '0'
         run: |
-          $appVersion = if ("${{ github.ref }}".StartsWith("refs/tags/")) { "${{ github.ref_name }}" } else { "v0.1.0-dev" }
-          Write-Host "Building ElevenBox version: $appVersion"
+          $wailsMeta = Get-Content -Raw wails.json | ConvertFrom-Json
+          $defaultVer = "v" + $wailsMeta.info.productVersion
+          $appVersion = if ("${{ github.ref }}".StartsWith("refs/tags/")) { "${{ github.ref_name }}" } else { $defaultVer }
+          Write-Host "Building ElevenBox Windows version: $appVersion"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           go build -tags desktop,production -ldflags "-w -s -H windowsgui -X elevenbox/internal/updater.CurrentVersion=$appVersion" -o dist/ElevenBox.exe .
           Compress-Archive -Path dist/ElevenBox.exe, README.md -DestinationPath dist/ElevenBox-Windows-x64-Portable.zip -Force
@@ -58,46 +62,137 @@ jobs:
           @(
             "$exeHash  ElevenBox.exe"
             "$zipHash  ElevenBox-Windows-x64-Portable.zip"
-          ) | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          ) | Set-Content -Encoding ascii dist/SHA256SUMS-windows.txt
 
-      - name: Upload workflow artifacts
+      - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ElevenBox-Windows-x64
           path: |
             dist/ElevenBox.exe
             dist/ElevenBox-Windows-x64-Portable.zip
-            dist/SHA256SUMS.txt
+            dist/SHA256SUMS-windows.txt
 
-      - name: Publish GitHub Release
+  build-macos:
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, amd64]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run Go tests (macOS native arch)
+        if: matrix.arch == 'arm64'
+        env:
+          CGO_ENABLED: '1'
+        run: go test -v ./...
+
+      - name: Build & Package ElevenBox.app (.dmg & .zip)
+        run: |
+          DEFAULT_VER="v$(node -p "require('./wails.json').info.productVersion")"
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            APP_VERSION="${{ github.ref_name }}"
+          else
+            APP_VERSION="${DEFAULT_VER}"
+          fi
+          echo "Building ElevenBox macOS (${{ matrix.arch }}) version: ${APP_VERSION}"
+          bash build/macos/build-mac.sh "${{ matrix.arch }}" "${APP_VERSION}"
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ElevenBox-macOS-${{ matrix.arch }}
+          path: |
+            dist/ElevenBox-macOS-${{ matrix.arch }}.dmg
+            dist/ElevenBox-macOS-${{ matrix.arch }}.zip
+            dist/SHA256SUMS-macos-${{ matrix.arch }}.txt
+
+  publish-release:
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/release'
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Merge SHA256SUMS
+        working-directory: release-assets
+        run: |
+          cat SHA256SUMS-*.txt > SHA256SUMS.txt
+          rm -f SHA256SUMS-*.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Upload unified cross-platform bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ElevenBox-All-Platforms
+          path: release-assets/*
+
+      - name: Publish Official GitHub Release (Tag)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: "ElevenBox ${{ github.ref_name }} (Windows 免安装版)"
+          name: "ElevenBox ${{ github.ref_name }} (Windows & macOS)"
           generate_release_notes: true
           body: |
-            ## 下载与使用（Windows x64 免安装）
+            ## 下载与使用
 
-            - **推荐直接下载单文件**：点击下方 **`ElevenBox.exe`**，下载后双击即可直接运行（已内置 `sing-box 1.11.4` 内核与全量国内直连规则集，无需安装、无需额外文件夹）。
-            - **便携压缩包**：也可以下载 `ElevenBox-Windows-x64-Portable.zip` 解压使用。
+            ### Windows x64（免安装）
+            - **推荐直接下载单文件**：`ElevenBox.exe`（已内置 `sing-box 1.11.4` 内核与全量国内直连规则集，双击即用）。
+            - **便携压缩包**：`ElevenBox-Windows-x64-Portable.zip`。
 
-            ### v0.4.0 重点更新
-            - **订阅套餐流量余量与到期时间**：自动解析 `Subscription-Userinfo` 响应头，在分组栏直观展示剩余流量进度条与到期日
-            - **节点搜索、排序与星标置顶收藏**：支持关键词搜索、按默认 / 延迟最低 / 网速最快排序、仅看收藏筛选，刷新订阅自动保留星标与测速记录
-            - **实时诊断一键加白/黑名单 & 日志分级过滤**：活跃连接行右侧直接点 `+白名单` / `+黑名单` 即刻生效；运行日志支持 `ALL / INFO / WARN / ERROR` 过滤与一键复制
-            - **自动故障转移（Auto-Failover）**：连接中后台低开销保活，当前节点持续不可用时自动探测并切换至最快备用节点（优先同组）
-            - **远程订阅每日自动刷新 + 一键刷新全部订阅**：启动后台自动更新超过 24 小时的远程订阅，多订阅时支持一键全部刷新
-            - **局域网共享代理（Allow LAN）**：设置页一键开启，自动识别本机局域网 `IP:Port` 并支持一键复制，手机/平板同网共享代理
+            ### macOS（Apple Silicon & Intel）
+            - **Apple Silicon (M1/M2/M3/M4)**：下载 `ElevenBox-macOS-arm64.dmg`（或用于应用内热更新的 `ElevenBox-macOS-arm64.zip`）。
+            - **Intel Mac**：下载 `ElevenBox-macOS-amd64.dmg`（或 `ElevenBox-macOS-amd64.zip`）。
+            - 打开 `.dmg` 将 `ElevenBox.app` 拖入「应用程序」；如遇未公证拦截，终端执行一次 `xattr -cr /Applications/ElevenBox.app` 即可打开。
 
             ### 核心特性
-            - **全新「白瓷墨翠六角棱盒」品牌图标（W5）**：全套 512px 高清 Logo 与多分辨率 Windows 任务栏/托盘图标（16~256px），浅色与深色任务栏均锐利清晰
-            - **纯净瓷白 / 深邃夜幕双主题 & 防断网状态色护航**
-            - **一键开启 + 清晰二选一**：系统代理（日常推荐）/ TUN 全局接管（含管理员一键重启与防断网自动回滚）
-            - **开箱即用智能分流**：内置 `geosite-cn` + `geoip-cn` 全量规则集，白/黑名单搜索与实时路由命中检测
-            - **TUN 零双跳双维精准测速**：自动放行测速链路防套娃，2 轮最小 RTT 测延迟 + 稳态窗口流式测真实带宽（MB/s）
-            - **3 年多周期本地流量统计**：支持按近 7 天 / 本月 / 上个月 / 本季度 / 上个季度 / 本年与分组维度查看，支持单分组删除清空与分组改名联动
-            - **GitHub Releases 在线检查与一键自动更新**：支持启动自动检测新版本、SHA-256 校验、原地原子替换主程序并自动重启
-          files: |
-            dist/ElevenBox.exe
-            dist/ElevenBox-Windows-x64-Portable.zip
-            dist/SHA256SUMS.txt
+            - **Windows & macOS 全功能同步**：系统代理、TUN 全局接管（含一键管理员授权重启）、原生托盘/顶部菜单栏常驻、开机自启、防断网护航与一键网络急救
+            - **开箱即用智能分流**：内置 `geosite-cn` + `geoip-cn` 全量规则集，白/黑名单与进程分流、实时路由命中检测
+            - **TUN 零双跳双维精准测速**：2 轮最小 RTT 测延迟 + 稳态窗口流式测真实带宽（MB/s）
+            - **3 年多周期本地流量统计**：支持近 7 天 / 本月 / 上个月 / 本季度 / 上个季度 / 本年与分组维度查看
+            - **GitHub Releases 在线检查与一键自动更新**：支持 SHA-256 校验与原地原子热更新重启
+          files: release-assets/*
+
+      - name: Publish Release Branch Build (Pre-release)
+        if: github.ref == 'refs/heads/release'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: release-latest
+          name: "ElevenBox Release Build (Windows & macOS)"
+          prerelease: true
+          make_latest: "false"
+          body: |
+            由 `release` 分支自动打包构建的 Windows & macOS 全平台产物（内置 `sing-box 1.11.4` 内核与规则集）。
+
+            - **macOS (Apple Silicon M1/M2/M3/M4)**：`ElevenBox-macOS-arm64.dmg` / `ElevenBox-macOS-arm64.zip`
+            - **macOS (Intel x64)**：`ElevenBox-macOS-amd64.dmg` / `ElevenBox-macOS-amd64.zip`
+            - **Windows x64**：`ElevenBox.exe` / `ElevenBox-Windows-x64-Portable.zip`
+
+            > macOS 首次打开如提示「已损坏」或「无法验证开发者」，请将 `ElevenBox.app` 拖入 `/Applications` 后在终端执行一次：
+            > `xattr -cr /Applications/ElevenBox.app`
+          files: release-assets/*

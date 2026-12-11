@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -197,24 +198,26 @@ func CompileSingBoxWithRuleSets(state model.AppState, activeNode model.Node, rul
 		}
 		var randBytes [3]byte
 		_, _ = rand.Read(randBytes[:])
-		ifName := "eb-tun-" + hex.EncodeToString(randBytes[:2])
+		ifName := tunInterfaceName(runtime.GOOS, randBytes)
 		octet := int(randBytes[2]%200) + 10
 		tunAddr := fmt.Sprintf("172.23.%d.1/30", octet)
 
 		tunInbound := map[string]any{
-			"type":           "tun",
-			"tag":            "tun-in",
-			"interface_name": ifName,
-			"address":        []string{tunAddr},
-			"mtu":            1400,
-			"auto_route":     true,
-			"strict_route":   state.Settings.TunStrictRoute,
-			"stack":          stack,
+			"type":         "tun",
+			"tag":          "tun-in",
+			"address":      []string{tunAddr},
+			"mtu":          1400,
+			"auto_route":   true,
+			"strict_route": state.Settings.TunStrictRoute,
+			"stack":        stack,
 			"route_exclude_address": []string{
 				"10.0.0.0/8",
 				"192.168.0.0/16",
 				"169.254.0.0/16",
 			},
+		}
+		if ifName != "" {
+			tunInbound["interface_name"] = ifName
 		}
 		inbounds = append(inbounds, tunInbound)
 	}
@@ -816,4 +819,12 @@ func defaultStr(v, fb string) string {
 		return fb
 	}
 	return v
+}
+
+func tunInterfaceName(goos string, randBytes [3]byte) string {
+	if goos == "darwin" {
+		// macOS kernel requires utun[0-9]* and rejects arbitrary names; leaving it empty lets sing-box pick a free utunX.
+		return ""
+	}
+	return "eb-tun-" + hex.EncodeToString(randBytes[:2])
 }

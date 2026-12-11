@@ -80,13 +80,15 @@ func (r *Runner) ResolveCorePath(customPath string) (string, bool) {
 		}
 	}
 
-	// 2. Check alongside executable or local working folder
+	// 2. Check alongside executable, macOS .app bundle Resources, or local working folder
 	candidates := []string{}
 	if exePath, err := os.Executable(); err == nil {
 		exeDir := filepath.Dir(exePath)
 		candidates = append(candidates,
 			filepath.Join(exeDir, "core", binName),
 			filepath.Join(exeDir, binName),
+			filepath.Join(exeDir, "..", "Resources", "core", binName),
+			filepath.Join(exeDir, "..", "Resources", binName),
 		)
 	}
 	candidates = append(candidates,

@@ -10,7 +10,7 @@
 
 [![Latest Release](https://img.shields.io/github/v/release/JiayuanHe/ElevenBox?style=flat-square&color=10b981&label=Release)](https://github.com/JiayuanHe/ElevenBox/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/JiayuanHe/ElevenBox/total?style=flat-square&color=0ea5e9&label=Downloads)](https://github.com/JiayuanHe/ElevenBox/releases)
-![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0ea5e9?style=flat-square)
+![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS%20(arm64%20%2F%20amd64)-0ea5e9?style=flat-square)
 ![Core](https://img.shields.io/badge/Core-sing--box%201.11.4-10b981?style=flat-square)
 ![Stack](https://img.shields.io/badge/Stack-Go%20%2B%20Wails%20%2B%20React-6366f1?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-slate?style=flat-square)
@@ -36,7 +36,9 @@
 
 ## 三步极速上手
 
-1. **下载运行**：从 [Releases 最新版](https://github.com/JiayuanHe/ElevenBox/releases/latest) 下载单文件免安装版 `ElevenBox.exe`，双击直接打开（无需安装，无需额外文件夹）。
+1. **下载运行**：
+   - **Windows**：从 [Releases 最新版](https://github.com/JiayuanHe/ElevenBox/releases/latest) 下载单文件免安装版 `ElevenBox.exe`，双击直接打开。
+   - **macOS**：下载对应芯片版本的 `ElevenBox-macOS-arm64.dmg`（Apple Silicon M 系列）或 `ElevenBox-macOS-amd64.dmg`（Intel），打开后将 `ElevenBox.app` 拖入 **「应用程序」**（如首次打开提示未公证拦截，可在终端执行一次 `xattr -cr /Applications/ElevenBox.app`）。
 2. **导入节点**：进入 **「节点与订阅」**，粘贴你的订阅链接（或 `vless://`、`vmess://`、`trojan://`、`ss://`、`hy2://` 分享链接），可选填分组备注后点击 **导入**。
 3. **一键开启**：回到 **「一键总览」**，默认已选好 **智能分流 + 系统代理**，点击中心电源按钮即可启动连接。
 
@@ -140,6 +142,18 @@ go test -v ./...
 go run github.com/tc-hib/go-winres@v0.3.3 make --in build/windows/winres.json --out rsrc --arch amd64
 $env:CGO_ENABLED = "0"
 go build -tags desktop,production -ldflags "-w -s -H windowsgui" -o dist/ElevenBox.exe .
+```
+
+### 编译 macOS `.app` / `.dmg` 安装包（需在 macOS 上执行）
+```bash
+cd frontend
+npm install
+npm run build
+cd ..
+
+go test -v ./...
+# Apple Silicon (arm64) 或 Intel (amd64)
+bash build/macos/build-mac.sh arm64
 ```
 
 ---
