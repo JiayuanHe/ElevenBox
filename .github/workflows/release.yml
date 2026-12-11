@@ -121,7 +121,7 @@ jobs:
           RC=${PIPESTATUS[0]}
           set -e
           if [[ "${RC}" -ne 0 ]]; then
-            ERR_SUMMARY="$(tail -n 20 /tmp/build-mac.log | tr '\n' ' ' | cut -c1-900)"
+            ERR_SUMMARY="$(tail -n 30 /tmp/build-mac.log | tr '\n' ' ' | tail -c 900)"
             echo "::error::macOS build failed: ${ERR_SUMMARY}"
             exit "${RC}"
           fi

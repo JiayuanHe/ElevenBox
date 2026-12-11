@@ -74,7 +74,7 @@ CGO_ENABLED=1 \
 GOOS=darwin \
 GOARCH="${ARCH}" \
 CGO_CFLAGS="-mmacosx-version-min=11.0 -arch ${CLANG_ARCH}" \
-CGO_LDFLAGS="-mmacosx-version-min=11.0 -arch ${CLANG_ARCH}" \
+CGO_LDFLAGS="-mmacosx-version-min=11.0 -arch ${CLANG_ARCH} -framework UniformTypeIdentifiers" \
 go build \
   -tags desktop,production \
   -ldflags "-w -s -X elevenbox/internal/updater.CurrentVersion=${APP_VERSION}" \
