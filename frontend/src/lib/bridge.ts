@@ -97,6 +97,9 @@ const mockState: AppState = {
       port: 443,
       tls: true,
       network: 'tcp',
+      subscriptionId: 'demo-sub-1',
+      groupName: '高速专线',
+      pinned: true,
       latencyMs: 36,
       speedBps: 18_400_000,
     },
@@ -108,6 +111,8 @@ const mockState: AppState = {
       port: 443,
       tls: true,
       network: 'udp',
+      subscriptionId: 'demo-sub-1',
+      groupName: '高速专线',
       latencyMs: 58,
       speedBps: 24_200_000,
     },
@@ -119,6 +124,8 @@ const mockState: AppState = {
       port: 443,
       tls: true,
       network: 'ws',
+      subscriptionId: 'demo-sub-1',
+      groupName: '高速专线',
       latencyMs: 74,
       speedBps: 11_600_000,
     },
@@ -130,11 +137,25 @@ const mockState: AppState = {
       port: 443,
       tls: true,
       network: 'grpc',
+      subscriptionId: 'demo-sub-1',
+      groupName: '高速专线',
       latencyMs: 148,
       speedBps: 9_800_000,
     },
   ],
-  subscriptions: [],
+  subscriptions: [
+    {
+      id: 'demo-sub-1',
+      name: '高速专线',
+      url: 'https://sub.example.com/api/v1/client/subscribe',
+      updatedAt: new Date(Date.now() - 3600_000 * 2).toISOString(),
+      nodeCount: 4,
+      usedUpload: 18 * 1024 * 1024 * 1024,
+      usedDownload: 124 * 1024 * 1024 * 1024,
+      totalTraffic: 500 * 1024 * 1024 * 1024,
+      expireAt: Math.floor(Date.now() / 1000) + 60 * 86400,
+    },
+  ],
   routing: {
     mode: 'rule',
     ruleFinalAction: 'proxy',
@@ -157,6 +178,14 @@ const mockState: AppState = {
         value: 'github.com',
         action: 'proxy',
         note: 'GitHub 加速访问',
+      },
+      {
+        id: 'rule-cursor-proc',
+        enabled: true,
+        matchType: 'process_name',
+        value: 'Cursor.exe',
+        action: 'proxy',
+        note: 'AI IDE 强制走代理',
       },
       {
         id: 'rule-local',
@@ -199,11 +228,43 @@ const mockState: AppState = {
   },
   trafficHistory: [
     {
+      date: new Date(Date.now() - 86400_000 * 6).toISOString().slice(0, 10),
+      upload: 35 * 1024 * 1024,
+      download: 290 * 1024 * 1024,
+      byGroup: {
+        'demo-sub-1': { groupName: '高速专线', upload: 35 * 1024 * 1024, download: 290 * 1024 * 1024 },
+      },
+    },
+    {
+      date: new Date(Date.now() - 86400_000 * 5).toISOString().slice(0, 10),
+      upload: 58 * 1024 * 1024,
+      download: 440 * 1024 * 1024,
+      byGroup: {
+        'demo-sub-1': { groupName: '高速专线', upload: 58 * 1024 * 1024, download: 440 * 1024 * 1024 },
+      },
+    },
+    {
+      date: new Date(Date.now() - 86400_000 * 4).toISOString().slice(0, 10),
+      upload: 49 * 1024 * 1024,
+      download: 510 * 1024 * 1024,
+      byGroup: {
+        'demo-sub-1': { groupName: '高速专线', upload: 49 * 1024 * 1024, download: 510 * 1024 * 1024 },
+      },
+    },
+    {
+      date: new Date(Date.now() - 86400_000 * 3).toISOString().slice(0, 10),
+      upload: 92 * 1024 * 1024,
+      download: 780 * 1024 * 1024,
+      byGroup: {
+        'demo-sub-1': { groupName: '高速专线', upload: 92 * 1024 * 1024, download: 780 * 1024 * 1024 },
+      },
+    },
+    {
       date: new Date(Date.now() - 86400_000 * 2).toISOString().slice(0, 10),
       upload: 42 * 1024 * 1024,
       download: 380 * 1024 * 1024,
       byGroup: {
-        ungrouped: { groupName: '高速专线', upload: 42 * 1024 * 1024, download: 380 * 1024 * 1024 },
+        'demo-sub-1': { groupName: '高速专线', upload: 42 * 1024 * 1024, download: 380 * 1024 * 1024 },
       },
     },
     {
@@ -211,15 +272,15 @@ const mockState: AppState = {
       upload: 76 * 1024 * 1024,
       download: 620 * 1024 * 1024,
       byGroup: {
-        ungrouped: { groupName: '高速专线', upload: 76 * 1024 * 1024, download: 620 * 1024 * 1024 },
+        'demo-sub-1': { groupName: '高速专线', upload: 76 * 1024 * 1024, download: 620 * 1024 * 1024 },
       },
     },
     {
       date: new Date().toISOString().slice(0, 10),
-      upload: 18 * 1024 * 1024,
-      download: 142 * 1024 * 1024,
+      upload: 24 * 1024 * 1024,
+      download: 215 * 1024 * 1024,
       byGroup: {
-        ungrouped: { groupName: '高速专线', upload: 18 * 1024 * 1024, download: 142 * 1024 * 1024 },
+        'demo-sub-1': { groupName: '高速专线', upload: 24 * 1024 * 1024, download: 215 * 1024 * 1024 },
       },
     },
   ],
@@ -817,7 +878,7 @@ export const bridge = {
   async getAppVersion(): Promise<string> {
     const app = getWailsApp()
     if (app) return app.GetAppVersion()
-    return 'v0.1.0'
+    return 'v0.4.5'
   },
 
   async getUpdateProgress(): Promise<UpdateProgress> {
