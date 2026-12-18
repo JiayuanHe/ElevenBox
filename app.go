@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -15,6 +17,7 @@ import (
 
 	"elevenbox/internal/config"
 	"elevenbox/internal/core"
+	"elevenbox/internal/helper"
 	"elevenbox/internal/model"
 	"elevenbox/internal/network"
 	"elevenbox/internal/speedtest"
@@ -28,11 +31,12 @@ import (
 
 // App exposes ElevenBox backend capabilities to the Wails frontend.
 type App struct {
-	ctx     context.Context
-	store   *storage.Store
-	runner  *core.Runner
-	guard   *network.Guard
-	trayMgr *tray.Manager
+	ctx          context.Context
+	store        *storage.Store
+	runner       *core.Runner
+	guard        *network.Guard
+	trayMgr      *tray.Manager
+	helperClient *helper.Client
 
 	mu              sync.RWMutex
 	connecting      bool
@@ -43,6 +47,11 @@ type App struct {
 	justUpdated     bool
 	healthStatus    string
 	lastError       string
+
+	helperProbeMu        sync.Mutex
+	helperProbeAt        time.Time
+	helperInstalledCache bool
+	helperRunningCache   bool
 
 	updateMu    sync.RWMutex
 	updating    bool
@@ -56,12 +65,15 @@ func NewApp() *App {
 	}
 
 	runner := core.NewRunner(store.BaseDir())
+	helperClient := helper.NewClient()
+	runner.SetHelperClient(helperClient)
 	guard := network.NewGuard()
 
 	app := &App{
 		store:        store,
 		runner:       runner,
 		guard:        guard,
+		helperClient: helperClient,
 		healthStatus: "idle",
 		updateState: model.UpdateProgress{
 			Status: "idle",
@@ -86,7 +98,7 @@ func NewApp() *App {
 		app.mu.Unlock()
 
 		if wasSysProxy {
-			_ = guard.DisableSystemProxy()
+			_, _ = guard.DisableSystemProxySafe()
 		}
 		runner.AddLog("warn", "guard", "检测到内核异常退出，已触发防断网自动回滚")
 	})
@@ -146,10 +158,10 @@ func (a *App) startup(ctx context.Context) {
 		if p, ok := a.runner.ResolveCorePath(st.Settings.CorePath); ok {
 			a.runner.AddLog("info", "core", fmt.Sprintf("sing-box 内核已就绪: %s", p))
 		}
-		// Auto-connect on launch if enabled and nodes exist
+		// Auto-connect on launch if enabled and nodes exist (admin or Helper service allows silent TUN boot)
 		if st.Settings.AutoConnectOnStart && len(st.Nodes) > 0 {
-			if st.Settings.TunEnabled && !network.IsAdmin() {
-				a.runner.AddLog("warn", "app", "开机自启跳过 TUN 自动连接（需管理员权限），可在主界面手动切换")
+			if st.Settings.TunEnabled && !a.canUseTun() {
+				a.runner.AddLog("warn", "app", "开机自启跳过 TUN 自动连接（需管理员权限或安装 TUN 后台护航服务），可在主界面手动授权")
 			} else {
 				time.Sleep(600 * time.Millisecond)
 				if err := a.Connect(); err != nil {
@@ -274,24 +286,30 @@ func (a *App) GetRuntimeStatus() model.RuntimeStatus {
 	lastErr := a.lastError
 	a.mu.RUnlock()
 
+	isAdmin := network.IsAdmin()
+	helperInstalled, helperRunning := a.probeHelperStatus(false)
+
 	return model.RuntimeStatus{
-		Connected:      a.runner.IsRunning(),
-		Connecting:     connecting,
-		CoreInstalled:  installed,
-		CorePath:       corePath,
-		ActiveNodeID:   state.SelectedNodeID,
-		ActiveNodeName: activeName,
-		RoutingMode:    string(state.Routing.Mode),
-		SystemProxyOn:  sysProxy,
-		TunActive:      tunActive,
-		IsAdmin:        network.IsAdmin(),
-		HealthStatus:   health,
-		LastError:      lastErr,
-		UptimeSeconds:  a.runner.UptimeSeconds(),
-		UploadSpeed:    upSpeed,
-		DownloadSpeed:  downSpeed,
-		UploadTotal:    upTotal,
-		DownloadTotal:  downTotal,
+		Connected:       a.runner.IsRunning(),
+		Connecting:      connecting,
+		CoreInstalled:   installed,
+		CorePath:        corePath,
+		ActiveNodeID:    state.SelectedNodeID,
+		ActiveNodeName:  activeName,
+		RoutingMode:     string(state.Routing.Mode),
+		SystemProxyOn:   sysProxy,
+		TunActive:       tunActive,
+		IsAdmin:         isAdmin,
+		HelperInstalled: helperInstalled,
+		HelperRunning:   helperRunning,
+		CanUseTun:       isAdmin || helperRunning,
+		HealthStatus:    health,
+		LastError:       lastErr,
+		UptimeSeconds:   a.runner.UptimeSeconds(),
+		UploadSpeed:     upSpeed,
+		DownloadSpeed:   downSpeed,
+		UploadTotal:     upTotal,
+		DownloadTotal:   downTotal,
 	}
 }
 
@@ -357,10 +375,16 @@ func (a *App) Connect() error {
 		selectedNode, _ = findNodeByID(state.Nodes, state.SelectedNodeID)
 	}
 
-	if state.Settings.TunEnabled && !network.IsAdmin() {
-		msg := "TUN 全局接管模式需要管理员权限，请点击「以管理员重启」或切换回「系统代理模式」"
-		a.setError(msg)
-		return errors.New(msg)
+	isAdmin := network.IsAdmin()
+	useHelper := false
+	if state.Settings.TunEnabled && !isAdmin {
+		if _, helperOK := a.probeHelperStatus(true); helperOK {
+			useHelper = true
+		} else {
+			msg := "TUN 全局接管需要管理员权限，或安装一次「TUN 后台护航服务」即可永久免提权运行"
+			a.setError(msg)
+			return errors.New(msg)
+		}
 	}
 
 	if state.Settings.TunEnabled {
@@ -392,18 +416,31 @@ func (a *App) Connect() error {
 		}
 	}
 
+	clashSecret := generateSessionSecret()
 	geositeCN, geoipCN := core.EnsureRuleSets(a.store.BaseDir())
-	compiledJSON, err := config.CompileSingBoxWithRuleSets(effectiveState, selectedNode, config.RuleSetPaths{
-		GeositeCN: geositeCN,
-		GeoipCN:   geoipCN,
+	compiledJSON, err := config.CompileSingBoxWithOptions(effectiveState, selectedNode, config.CompileOptions{
+		RuleSets: config.RuleSetPaths{
+			GeositeCN: geositeCN,
+			GeoipCN:   geoipCN,
+		},
+		ClashAPISecret: clashSecret,
 	})
 	if err != nil {
 		a.setError(err.Error())
 		return err
 	}
 
-	a.runner.AddLog("info", "app", fmt.Sprintf("正在连接节点：%s (%s, TUN: %v)", selectedNode.Name, strings.ToUpper(selectedNode.Protocol), effectiveState.Settings.TunEnabled))
-	if err := a.runner.Start(effectiveState.Settings.CorePath, compiledJSON, effectiveState.Settings.ClashAPIPort, effectiveState.Settings.TunEnabled); err != nil {
+	loadedTags := collectOutboundTags(selectedNode, effectiveState.Nodes)
+	a.runner.AddLog("info", "app", fmt.Sprintf("正在连接节点：%s (%s, TUN: %v, 免提权服务: %v)", selectedNode.Name, strings.ToUpper(selectedNode.Protocol), effectiveState.Settings.TunEnabled, useHelper))
+	if err := a.runner.StartWithOptions(core.StartOptions{
+		CorePath:       effectiveState.Settings.CorePath,
+		ConfigJSON:     compiledJSON,
+		ClashAPIPort:   effectiveState.Settings.ClashAPIPort,
+		ClashAPISecret: clashSecret,
+		IsTun:          effectiveState.Settings.TunEnabled,
+		UseHelper:      useHelper,
+		LoadedNodeTags: loadedTags,
+	}); err != nil {
 		a.setError(err.Error())
 		return err
 	}
@@ -417,8 +454,8 @@ func (a *App) Connect() error {
 			a.runner.AddLog("info", "guard", fmt.Sprintf("系统代理已指向 127.0.0.1:%d", effectiveState.Settings.MixedPort))
 		}
 	} else {
-		// Ensure stale system proxy is cleared when running in TUN or local-only mode.
-		_ = a.guard.DisableSystemProxy()
+		// Ensure ElevenBox's own stale system proxy is cleared when running in TUN or local-only mode without touching third-party proxies.
+		_, _ = a.guard.DisableSystemProxySafe()
 	}
 
 	// Anti-disconnect health self-check (with retry for TUN route settle window)
@@ -443,7 +480,7 @@ func (a *App) Connect() error {
 			if state.Settings.AutoRollback {
 				a.runner.AddLog("error", "guard", fmt.Sprintf("连通性自检失败，自动回滚网络配置：%v", checkErr))
 				if sysProxyOn {
-					_ = a.guard.DisableSystemProxy()
+					_, _ = a.guard.DisableSystemProxySafe()
 				}
 				_ = a.runner.Stop()
 				a.mu.Lock()
@@ -484,10 +521,13 @@ func (a *App) Disconnect() error {
 	a.mu.Unlock()
 
 	if wasSysProxy {
-		if err := a.guard.DisableSystemProxy(); err != nil {
+		cleared, err := a.guard.DisableSystemProxySafe()
+		if err != nil {
 			a.runner.AddLog("warn", "guard", fmt.Sprintf("关闭系统代理时提示: %v", err))
+		} else if cleared {
+			a.runner.AddLog("info", "guard", "已安全清除 ElevenBox 系统代理")
 		} else {
-			a.runner.AddLog("info", "guard", "已关闭系统代理")
+			a.runner.AddLog("info", "guard", "检测到系统代理已被外部接管，已保留外部配置未做覆盖")
 		}
 	}
 
@@ -1040,7 +1080,7 @@ func (a *App) DeleteSubscription(subID string) error {
 	})
 }
 
-// SelectNode changes the active node and hot-reloads if currently connected.
+// SelectNode changes the active node and hot-switches via Clash API when possible (zero downtime).
 func (a *App) SelectNode(nodeID string) error {
 	if err := a.store.Update(func(s *model.AppState) {
 		s.SelectedNodeID = nodeID
@@ -1048,6 +1088,18 @@ func (a *App) SelectNode(nodeID string) error {
 		return err
 	}
 	if a.runner.IsRunning() {
+		tag := config.NodeOutboundTag(nodeID)
+		if a.runner.HasLoadedNodeTag(tag) {
+			if err := a.runner.SwitchProxy("proxy", tag); err == nil {
+				node, _ := findNodeByID(a.store.GetState().Nodes, nodeID)
+				name := node.Name
+				if name == "" {
+					name = nodeID
+				}
+				a.runner.AddLog("info", "app", fmt.Sprintf("已无感热切换节点：%s（不断流）", name))
+				return nil
+			}
+		}
 		return a.Connect()
 	}
 	return nil
@@ -1186,6 +1238,8 @@ func (a *App) TestNode(nodeID string) (model.Node, error) {
 }
 
 // SetProxyTakeoverMode switches cleanly between mutually exclusive proxy modes: "system", "tun", or "local".
+// When switching to "tun" without admin rights or an active Helper service, it automatically installs the
+// background Helper service with a single OS authorization prompt so the GUI never needs to restart as admin.
 func (a *App) SetProxyTakeoverMode(mode string) error {
 	switch mode {
 	case "system":
@@ -1197,8 +1251,10 @@ func (a *App) SetProxyTakeoverMode(mode string) error {
 			return err
 		}
 	case "tun":
-		if !network.IsAdmin() {
-			return errors.New("开启 TUN 全局接管需要管理员权限，请点击「以管理员重启」")
+		if !a.canUseTun() {
+			if err := a.InstallTunHelper(); err != nil {
+				return fmt.Errorf("未完成 TUN 后台护航服务授权: %w", err)
+			}
 		}
 		err := a.store.Update(func(s *model.AppState) {
 			s.Settings.SystemProxy = false
@@ -1222,6 +1278,43 @@ func (a *App) SetProxyTakeoverMode(mode string) error {
 	if a.runner.IsRunning() {
 		return a.Connect()
 	}
+	return nil
+}
+
+// InstallTunHelper prompts OS authorization once to install the privileged background TUN Helper service.
+func (a *App) InstallTunHelper() error {
+	a.runner.AddLog("info", "helper", "正在安装并启动 TUN 免提权后台护航服务...")
+	if err := helper.InstallElevated(); err != nil {
+		a.invalidateHelperProbe()
+		return fmt.Errorf("安装 TUN 后台服务失败（可能取消了系统授权）: %w", err)
+	}
+	a.invalidateHelperProbe()
+	_, running := a.probeHelperStatus(true)
+	if !running {
+		return errors.New("TUN 后台服务已安装但暂未响应，请稍后重试或以管理员重启")
+	}
+	a.runner.AddLog("info", "helper", "TUN 后台护航服务已就绪，后续开启 TUN 与开机自启均无需管理员弹窗")
+	return nil
+}
+
+// UninstallTunHelper stops any active non-admin TUN session and removes the background TUN Helper service.
+func (a *App) UninstallTunHelper() error {
+	st := a.store.GetState()
+	if !network.IsAdmin() && st.Settings.TunEnabled {
+		if a.runner.IsRunning() {
+			_ = a.Disconnect()
+		}
+		_ = a.store.Update(func(s *model.AppState) {
+			s.Settings.TunEnabled = false
+			s.Settings.SystemProxy = true
+		})
+	}
+	if err := helper.UninstallElevated(); err != nil {
+		a.invalidateHelperProbe()
+		return fmt.Errorf("卸载 TUN 后台服务失败: %w", err)
+	}
+	a.invalidateHelperProbe()
+	a.runner.AddLog("info", "helper", "TUN 后台护航服务已卸载")
 	return nil
 }
 
@@ -1270,7 +1363,7 @@ func (a *App) SelectFastestNode() (string, error) {
 	return bestID, nil
 }
 
-// SetRoutingMode switches between rule / global / direct presets.
+// SetRoutingMode switches between rule / global / direct presets (hot-switched via Clash API when running).
 func (a *App) SetRoutingMode(mode string) error {
 	m := model.RoutingMode(mode)
 	if m != model.RoutingModeRule && m != model.RoutingModeGlobal && m != model.RoutingModeDirect {
@@ -1282,6 +1375,10 @@ func (a *App) SetRoutingMode(mode string) error {
 		return err
 	}
 	if a.runner.IsRunning() {
+		if err := a.runner.SwitchMode(string(m)); err == nil {
+			a.runner.AddLog("info", "routing", fmt.Sprintf("已无感热切换分流模式：%s（不断流）", mode))
+			return nil
+		}
 		return a.Connect()
 	}
 	return nil
@@ -1397,9 +1494,12 @@ func (a *App) ExportSingBoxPreview() (string, error) {
 		node = state.Nodes[0]
 	}
 	geositeCN, geoipCN := core.EnsureRuleSets(a.store.BaseDir())
-	raw, err := config.CompileSingBoxWithRuleSets(state, node, config.RuleSetPaths{
-		GeositeCN: geositeCN,
-		GeoipCN:   geoipCN,
+	raw, err := config.CompileSingBoxWithOptions(state, node, config.CompileOptions{
+		RuleSets: config.RuleSetPaths{
+			GeositeCN: geositeCN,
+			GeoipCN:   geoipCN,
+		},
+		ClashAPISecret: "<session-random-secret>",
 	})
 	if err != nil {
 		return "", err
@@ -1813,6 +1913,77 @@ func findNearbyFreePort(startPort int) int {
 		return addr.Port
 	}
 	return 0
+}
+
+func (a *App) invalidateHelperProbe() {
+	a.helperProbeMu.Lock()
+	a.helperProbeAt = time.Time{}
+	a.helperProbeMu.Unlock()
+}
+
+func (a *App) probeHelperStatus(force bool) (installed bool, running bool) {
+	a.helperProbeMu.Lock()
+	if !force && !a.helperProbeAt.IsZero() && time.Since(a.helperProbeAt) < 2500*time.Millisecond {
+		inst, run := a.helperInstalledCache, a.helperRunningCache
+		a.helperProbeMu.Unlock()
+		return inst, run
+	}
+	a.helperProbeMu.Unlock()
+
+	inst := false
+	run := false
+	if a.helperClient != nil {
+		inst = a.helperClient.IsInstalled()
+		run = a.helperClient.IsAvailable()
+		if run {
+			inst = true
+		}
+	}
+
+	a.helperProbeMu.Lock()
+	a.helperInstalledCache = inst
+	a.helperRunningCache = run
+	a.helperProbeAt = time.Now()
+	a.helperProbeMu.Unlock()
+	return inst, run
+}
+
+func (a *App) canUseTun() bool {
+	if network.IsAdmin() {
+		return true
+	}
+	_, running := a.probeHelperStatus(true)
+	return running
+}
+
+func generateSessionSecret() string {
+	var b [24]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("eb-%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
+}
+
+func collectOutboundTags(active model.Node, all []model.Node) []string {
+	seen := make(map[string]struct{}, len(all)+1)
+	var tags []string
+	if active.ID != "" {
+		t := config.NodeOutboundTag(active.ID)
+		seen[t] = struct{}{}
+		tags = append(tags, t)
+	}
+	for _, n := range all {
+		if n.ID == "" || n.Server == "" || n.Port <= 0 {
+			continue
+		}
+		t := config.NodeOutboundTag(n.ID)
+		if _, ok := seen[t]; ok {
+			continue
+		}
+		seen[t] = struct{}{}
+		tags = append(tags, t)
+	}
+	return tags
 }
 
 func findNodeByID(nodes []model.Node, id string) (model.Node, bool) {

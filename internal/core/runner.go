@@ -2,11 +2,13 @@ package core
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,29 +18,53 @@ import (
 	"sync"
 	"time"
 
+	"elevenbox/internal/helper"
 	"elevenbox/internal/model"
 )
 
 var ansiRegexp = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 
+// StartOptions configures how Runner launches sing-box (direct child or privileged Helper).
+type StartOptions struct {
+	CorePath       string
+	ConfigJSON     []byte
+	ClashAPIPort   int
+	ClashAPISecret string
+	IsTun          bool
+	UseHelper      bool
+	LoadedNodeTags []string
+}
+
 // Runner manages the lifecycle of the sing-box core process and reads telemetry via Clash API.
 type Runner struct {
-	mu           sync.RWMutex
-	cmd          *exec.Cmd
-	exitDone     chan struct{}
-	running      bool
-	tunSession   bool
-	startedAt    time.Time
-	baseDir      string
-	clashAPIPort int
-	logs         []model.LogEntry
-	onUnexpected func(err error)
+	mu             sync.RWMutex
+	cmd            *exec.Cmd
+	exitDone       chan struct{}
+	running        bool
+	tunSession     bool
+	viaHelper      bool
+	helperStopCh   chan struct{}
+	helperClient   *helper.Client
+	startedAt      time.Time
+	baseDir        string
+	clashAPIPort   int
+	clashAPISecret string
+	loadedNodeTags map[string]struct{}
+	logs           []model.LogEntry
+	onUnexpected   func(err error)
 
 	lastUpTotal   int64
 	lastDownTotal int64
 	lastSampleAt  time.Time
 	upSpeed       int64
 	downSpeed     int64
+}
+
+// SetHelperClient attaches the privileged Helper IPC client used for admin-free TUN launches.
+func (r *Runner) SetHelperClient(c *helper.Client) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.helperClient = c
 }
 
 // NewRunner creates a sing-box core manager.
@@ -119,30 +145,83 @@ func (r *Runner) ResolveCorePath(customPath string) (string, bool) {
 }
 
 // Start writes the compiled sing-box config and launches the core process.
-// It waits cleanly for any previous core instance to exit and verifies the new instance stays alive.
 func (r *Runner) Start(customCorePath string, configJSON []byte, clashAPIPort int, isTun bool) error {
+	return r.StartWithOptions(StartOptions{
+		CorePath:     customCorePath,
+		ConfigJSON:   configJSON,
+		ClashAPIPort: clashAPIPort,
+		IsTun:        isTun,
+	})
+}
+
+// StartWithOptions writes the compiled sing-box config and launches the core process directly
+// or via the privileged Helper service for admin-free TUN mode.
+func (r *Runner) StartWithOptions(opts StartOptions) error {
 	// Ensure any previous sing-box process has fully exited and released ports & Wintun adapter
 	_ = r.Stop()
 
 	r.mu.Lock()
-	corePath, ok := r.ResolveCorePath(customCorePath)
+	corePath, ok := r.ResolveCorePath(opts.CorePath)
 	if !ok {
 		r.mu.Unlock()
 		return fmt.Errorf("未找到 sing-box 内核文件，请下载并放置到 %s", corePath)
 	}
+	baseDir := r.baseDir
+	helperClient := r.helperClient
 	r.mu.Unlock()
+
+	tagSet := make(map[string]struct{}, len(opts.LoadedNodeTags))
+	for _, t := range opts.LoadedNodeTags {
+		if t != "" {
+			tagSet[t] = struct{}{}
+		}
+	}
+
+	cfgPath := filepath.Join(baseDir, "runtime-sing-box.json")
+	if err := os.WriteFile(cfgPath, opts.ConfigJSON, 0o600); err != nil {
+		return fmt.Errorf("写入运行时配置失败: %w", err)
+	}
+
+	if opts.UseHelper {
+		if helperClient == nil {
+			return errors.New("TUN 后台护航服务客户端未初始化")
+		}
+		pid, err := helperClient.Start(corePath, cfgPath, opts.IsTun)
+		if err != nil {
+			return err
+		}
+		stopCh := make(chan struct{})
+		r.mu.Lock()
+		r.cmd = nil
+		r.exitDone = nil
+		r.running = true
+		r.viaHelper = true
+		r.helperStopCh = stopCh
+		r.tunSession = opts.IsTun
+		r.startedAt = time.Now()
+		r.clashAPIPort = opts.ClashAPIPort
+		r.clashAPISecret = opts.ClashAPISecret
+		r.loadedNodeTags = tagSet
+		r.lastUpTotal = 0
+		r.lastDownTotal = 0
+		r.upSpeed = 0
+		r.downSpeed = 0
+		r.lastSampleAt = time.Now()
+		r.appendLogLocked("info", "core", fmt.Sprintf("sing-box 已通过免提权服务启动 (PID: %d, TUN: %v)", pid, opts.IsTun))
+		r.mu.Unlock()
+
+		var sinceSeq int64
+		if logsResp, logErr := helperClient.Logs(0); logErr == nil {
+			sinceSeq = logsResp.LastSeq
+		}
+		go r.watchHelper(helperClient, stopCh, sinceSeq)
+		return nil
+	}
 
 	// Clean up any orphaned ElevenBox sing-box process left behind from a prior crash/force-kill
 	cleanupStaleOwnCore(corePath)
 
 	r.mu.Lock()
-
-	cfgPath := filepath.Join(r.baseDir, "runtime-sing-box.json")
-	if err := os.WriteFile(cfgPath, configJSON, 0o600); err != nil {
-		r.mu.Unlock()
-		return fmt.Errorf("写入运行时配置失败: %w", err)
-	}
-
 	cmd := exec.Command(corePath, "run", "-c", cfgPath)
 	configureCommandWindow(cmd)
 
@@ -166,15 +245,19 @@ func (r *Runner) Start(customCorePath string, configJSON []byte, clashAPIPort in
 	r.cmd = cmd
 	r.exitDone = exitDone
 	r.running = true
-	r.tunSession = isTun
+	r.viaHelper = false
+	r.helperStopCh = nil
+	r.tunSession = opts.IsTun
 	r.startedAt = time.Now()
-	r.clashAPIPort = clashAPIPort
+	r.clashAPIPort = opts.ClashAPIPort
+	r.clashAPISecret = opts.ClashAPISecret
+	r.loadedNodeTags = tagSet
 	r.lastUpTotal = 0
 	r.lastDownTotal = 0
 	r.upSpeed = 0
 	r.downSpeed = 0
 	r.lastSampleAt = time.Now()
-	r.appendLogLocked("info", "core", fmt.Sprintf("sing-box 已启动 (PID: %d, TUN: %v)", cmd.Process.Pid, isTun))
+	r.appendLogLocked("info", "core", fmt.Sprintf("sing-box 已启动 (PID: %d, TUN: %v)", cmd.Process.Pid, opts.IsTun))
 	r.mu.Unlock()
 
 	go r.streamOutput("core", stdout)
@@ -214,7 +297,7 @@ func (r *Runner) Start(customCorePath string, configJSON []byte, clashAPIPort in
 
 	// Observe brief startup window so immediate FATAL errors (port/TUN/config) are returned with real reason
 	observeWait := 650 * time.Millisecond
-	if isTun {
+	if opts.IsTun {
 		observeWait = 1200 * time.Millisecond
 	}
 	select {
@@ -230,19 +313,84 @@ func (r *Runner) Start(customCorePath string, configJSON []byte, clashAPIPort in
 	}
 }
 
+func (r *Runner) watchHelper(client *helper.Client, stopCh chan struct{}, lastSeq int64) {
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-ticker.C:
+			if logsResp, err := client.Logs(lastSeq); err == nil {
+				if len(logsResp.Items) > 0 {
+					r.mu.Lock()
+					for _, it := range logsResp.Items {
+						r.appendLogLocked(it.Level, "core", it.Message)
+					}
+					r.mu.Unlock()
+				}
+				if logsResp.LastSeq > lastSeq {
+					lastSeq = logsResp.LastSeq
+				}
+			}
+
+			st, err := client.Status()
+			if err != nil {
+				continue
+			}
+			if !st.Running {
+				r.mu.Lock()
+				wasRunning := r.running && r.viaHelper && r.helperStopCh == stopCh
+				if wasRunning {
+					r.running = false
+					r.viaHelper = false
+					r.helperStopCh = nil
+					r.upSpeed = 0
+					r.downSpeed = 0
+					msg := st.LastError
+					if msg == "" {
+						msg = "Helper 托管的 sing-box 进程提前结束"
+					}
+					r.appendLogLocked("error", "guard", fmt.Sprintf("sing-box 意外退出: %s", msg))
+				}
+				handler := r.onUnexpected
+				r.mu.Unlock()
+
+				if wasRunning && handler != nil {
+					errMsg := st.LastError
+					if errMsg == "" {
+						errMsg = "sing-box 进程意外退出"
+					}
+					handler(errors.New(errMsg))
+				}
+				return
+			}
+		}
+	}
+}
+
 // CleanupOrphans terminates any orphaned ElevenBox sing-box processes (used by emergency recovery).
 func (r *Runner) CleanupOrphans(customCorePath string) {
 	if corePath, ok := r.ResolveCorePath(customCorePath); ok {
 		cleanupStaleOwnCore(corePath)
+		r.mu.RLock()
+		hc := r.helperClient
+		r.mu.RUnlock()
+		if hc != nil && hc.IsAvailable() {
+			_ = hc.Cleanup(corePath)
+		}
 	}
 }
 
 // Stop terminates the running sing-box process and waits until it has completely exited.
 func (r *Runner) Stop() error {
 	r.mu.Lock()
-	if !r.running || r.cmd == nil {
+	if !r.running || (r.cmd == nil && !r.viaHelper) {
 		r.running = false
 		r.cmd = nil
+		r.viaHelper = false
+		r.helperStopCh = nil
 		r.upSpeed = 0
 		r.downSpeed = 0
 		r.mu.Unlock()
@@ -251,14 +399,29 @@ func (r *Runner) Stop() error {
 	cmd := r.cmd
 	done := r.exitDone
 	wasTun := r.tunSession
+	wasHelper := r.viaHelper
+	stopCh := r.helperStopCh
+	hc := r.helperClient
 	r.running = false
 	r.tunSession = false
+	r.viaHelper = false
+	r.helperStopCh = nil
 	r.cmd = nil
 	r.exitDone = nil
 	r.upSpeed = 0
 	r.downSpeed = 0
 	r.appendLogLocked("info", "core", "正在停止 sing-box 内核")
 	r.mu.Unlock()
+
+	if wasHelper {
+		if stopCh != nil {
+			close(stopCh)
+		}
+		if hc != nil {
+			return hc.Stop()
+		}
+		return nil
+	}
 
 	if cmd.Process != nil {
 		_ = cmd.Process.Kill()
@@ -380,23 +543,88 @@ func (r *Runner) PollTelemetry() (upSpeed, downSpeed, upTotal, downTotal int64, 
 	return
 }
 
-// PollTelemetryWithDelta returns live traffic, exact incremental bytes since the previous poll, and active connections.
-func (r *Runner) PollTelemetryWithDelta() (upSpeed, downSpeed, upTotal, downTotal, deltaUp, deltaDown int64, conns []model.ConnectionInfo) {
+// HasLoadedNodeTag reports whether the currently running sing-box selector contains the given outbound tag.
+func (r *Runner) HasLoadedNodeTag(tag string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if !r.running || r.loadedNodeTags == nil {
+		return false
+	}
+	_, ok := r.loadedNodeTags[tag]
+	return ok
+}
+
+// SwitchProxy hot-switches the active outbound inside a sing-box selector group via Clash API.
+func (r *Runner) SwitchProxy(groupTag, outboundTag string) error {
+	payload, err := json.Marshal(map[string]string{"name": outboundTag})
+	if err != nil {
+		return err
+	}
+	resp, err := r.doClashAPIRequest(http.MethodPut, "/proxies/"+url.PathEscape(groupTag), bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("Clash API 切换节点失败 (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	return nil
+}
+
+// SwitchMode hot-switches clash_mode ("rule" / "global" / "direct") via Clash API without restarting sing-box.
+func (r *Runner) SwitchMode(mode string) error {
+	payload, err := json.Marshal(map[string]string{"mode": mode})
+	if err != nil {
+		return err
+	}
+	resp, err := r.doClashAPIRequest(http.MethodPatch, "/configs", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("Clash API 切换分流模式失败 (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	return nil
+}
+
+func (r *Runner) doClashAPIRequest(method, path string, body io.Reader) (*http.Response, error) {
 	r.mu.RLock()
 	running := r.running
 	port := r.clashAPIPort
+	secret := r.clashAPISecret
 	r.mu.RUnlock()
 
 	if !running || port <= 0 {
-		return 0, 0, 0, 0, 0, 0, []model.ConnectionInfo{}
+		return nil, errors.New("Clash API 未运行")
 	}
 
-	client := &http.Client{Timeout: 800 * time.Millisecond}
-	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/connections", port))
+	req, err := http.NewRequest(method, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), body)
+	if err != nil {
+		return nil, err
+	}
+	if secret != "" {
+		req.Header.Set("Authorization", "Bearer "+secret)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	client := &http.Client{Timeout: 1200 * time.Millisecond}
+	return client.Do(req)
+}
+
+// PollTelemetryWithDelta returns live traffic, exact incremental bytes since the previous poll, and active connections.
+func (r *Runner) PollTelemetryWithDelta() (upSpeed, downSpeed, upTotal, downTotal, deltaUp, deltaDown int64, conns []model.ConnectionInfo) {
+	resp, err := r.doClashAPIRequest(http.MethodGet, "/connections", nil)
 	if err != nil {
 		return r.cachedTraffic(), r.cachedDownSpeed(), r.lastUpTotal, r.lastDownTotal, 0, 0, []model.ConnectionInfo{}
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return r.cachedTraffic(), r.cachedDownSpeed(), r.lastUpTotal, r.lastDownTotal, 0, 0, []model.ConnectionInfo{}
+	}
 
 	var payload clashConnectionsResp
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {

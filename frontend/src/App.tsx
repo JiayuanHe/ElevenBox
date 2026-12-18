@@ -41,6 +41,9 @@ const EMPTY_STATUS: RuntimeStatus = {
   systemProxyOn: false,
   tunActive: false,
   isAdmin: false,
+  helperInstalled: false,
+  helperRunning: false,
+  canUseTun: false,
   healthStatus: 'idle',
   uptimeSeconds: 0,
   uploadSpeed: 0,
@@ -177,12 +180,41 @@ export default function App() {
   }
 
   const handleChangeTakeoverMode = async (mode: ProxyTakeoverMode) => {
+    setBusy(true)
     try {
       await bridge.setProxyTakeoverMode(mode)
       await Promise.all([refreshState(), pollTelemetry()])
       notify('ok', mode === 'tun' ? '已切换为 TUN 全局接管模式' : '已切换为系统代理模式')
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleInstallTunHelper = async () => {
+    setBusy(true)
+    try {
+      await bridge.installTunHelper()
+      await Promise.all([refreshState(), pollTelemetry()])
+      notify('ok', 'TUN 后台护航服务已安装并启动，后续开启 TUN 无需管理员重启')
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleUninstallTunHelper = async () => {
+    setBusy(true)
+    try {
+      await bridge.uninstallTunHelper()
+      await Promise.all([refreshState(), pollTelemetry()])
+      notify('ok', '已卸载 TUN 后台护航服务')
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -504,9 +536,11 @@ export default function App() {
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
               {isWailsRuntime()
-                ? status.isAdmin
-                  ? '管理员模式 · sing-box'
-                  : 'sing-box 原生版'
+                ? status.helperRunning
+                  ? '免提权 TUN · sing-box'
+                  : status.isAdmin
+                    ? '管理员模式 · sing-box'
+                    : 'sing-box 原生版'
                 : '前端交互预览版'}
             </div>
           </div>
@@ -601,6 +635,7 @@ export default function App() {
               onToggleConnect={handleToggleConnect}
               onChangeMode={handleChangeMode}
               onChangeTakeoverMode={handleChangeTakeoverMode}
+              onInstallTunHelper={handleInstallTunHelper}
               onRelaunchAsAdmin={handleRelaunchAsAdmin}
               onSelectFastest={handleSelectFastest}
               onEmergencyRecover={handleEmergencyRecover}
@@ -660,6 +695,9 @@ export default function App() {
               updateProgress={updateProgress}
               checkingUpdate={checkingUpdate}
               onUpdateSettings={handleUpdateSettings}
+              onInstallTunHelper={handleInstallTunHelper}
+              onUninstallTunHelper={handleUninstallTunHelper}
+              onRelaunchAsAdmin={handleRelaunchAsAdmin}
               onEmergencyRecover={handleEmergencyRecover}
               onOpenDataDir={handleOpenDataDir}
               onBrowseDataDir={() => bridge.browseDataDir()}

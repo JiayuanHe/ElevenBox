@@ -174,6 +174,9 @@ type RuntimeStatus struct {
 	SystemProxyOn   bool   `json:"systemProxyOn"`
 	TunActive       bool   `json:"tunActive"`
 	IsAdmin         bool   `json:"isAdmin"`
+	HelperInstalled bool   `json:"helperInstalled"`
+	HelperRunning   bool   `json:"helperRunning"`
+	CanUseTun       bool   `json:"canUseTun"`
 	HealthStatus    string `json:"healthStatus"` // idle, healthy, degraded, rolled_back
 	LastError       string `json:"lastError,omitempty"`
 	UptimeSeconds   int64  `json:"uptimeSeconds"`

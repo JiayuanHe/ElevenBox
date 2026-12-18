@@ -4,6 +4,7 @@ package network
 
 import (
 	"os/exec"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/windows/registry"
@@ -48,6 +49,59 @@ func setSystemProxy(enable bool, server string) error {
 	_, _, _ = internetSetOptionW.Call(0, internetOptionSettingsChg, 0, 0)
 	_, _, _ = internetSetOptionW.Call(0, internetOptionRefresh, 0, 0)
 	return nil
+}
+
+func forceDisableSystemProxy() error {
+	return setSystemProxy(false, "")
+}
+
+// disableSystemProxyIfOwned clears Windows system proxy only when ProxyServer still matches
+// the address ElevenBox set, avoiding clobbering third-party proxy/capture tools.
+func disableSystemProxyIfOwned(expectedServer string) (bool, error) {
+	k, err := registry.OpenKey(registry.CURRENT_USER, internetSettingsKey, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return false, err
+	}
+	defer k.Close()
+
+	enabled, _, err := k.GetIntegerValue("ProxyEnable")
+	if err == nil && enabled == 0 {
+		return false, nil
+	}
+
+	if strings.TrimSpace(expectedServer) != "" {
+		currentServer, _, err := k.GetStringValue("ProxyServer")
+		if err != nil || !proxyServerMatches(currentServer, expectedServer) {
+			return false, nil
+		}
+	}
+
+	if err := k.SetDWordValue("ProxyEnable", 0); err != nil {
+		return false, err
+	}
+
+	_, _, _ = internetSetOptionW.Call(0, internetOptionSettingsChg, 0, 0)
+	_, _, _ = internetSetOptionW.Call(0, internetOptionRefresh, 0, 0)
+	return true, nil
+}
+
+func proxyServerMatches(current, expected string) bool {
+	c := strings.TrimSpace(strings.ToLower(current))
+	e := strings.TrimSpace(strings.ToLower(expected))
+	if c == "" || e == "" {
+		return false
+	}
+	if c == e {
+		return true
+	}
+	// Handle protocol-prefixed format such as "http=127.0.0.1:7890;https=127.0.0.1:7890"
+	for _, part := range strings.Split(c, ";") {
+		kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
+		if len(kv) == 2 && strings.TrimSpace(kv[1]) == e {
+			return true
+		}
+	}
+	return false
 }
 
 func flushDNSCache() error {

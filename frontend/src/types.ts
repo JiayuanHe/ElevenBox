@@ -127,6 +127,9 @@ export interface RuntimeStatus {
   systemProxyOn: boolean
   tunActive: boolean
   isAdmin: boolean
+  helperInstalled: boolean
+  helperRunning: boolean
+  canUseTun: boolean
   healthStatus: 'idle' | 'healthy' | 'degraded' | 'rolled_back'
   lastError?: string
   uptimeSeconds: number

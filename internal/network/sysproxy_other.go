@@ -29,6 +29,15 @@ func setSystemProxy(enable bool, server string) error {
 	}
 }
 
+func forceDisableSystemProxy() error {
+	return setSystemProxy(false, "")
+}
+
+func disableSystemProxyIfOwned(_ string) (bool, error) {
+	err := setSystemProxy(false, "")
+	return err == nil, err
+}
+
 func flushDNSCache() error {
 	return nil
 }

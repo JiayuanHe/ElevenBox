@@ -164,6 +164,75 @@ func isVirtualOrSecondaryService(svc string) bool {
 		strings.Contains(lower, "utun")
 }
 
+func forceDisableSystemProxy() error {
+	return setSystemProxy(false, "")
+}
+
+// disableSystemProxyIfOwned turns off macOS proxy toggles only on interfaces/protocols
+// whose Server:Port matches the address ElevenBox configured.
+func disableSystemProxyIfOwned(expectedServer string) (bool, error) {
+	expectedHost, expectedPort, err := net.SplitHostPort(strings.TrimSpace(expectedServer))
+	if err != nil || expectedHost == "" || expectedPort == "" {
+		err = setSystemProxy(false, "")
+		return err == nil, err
+	}
+
+	services, err := listEnabledNetworkServices()
+	if err != nil {
+		return false, err
+	}
+	if len(services) == 0 {
+		services = []string{"Wi-Fi", "Ethernet"}
+	}
+
+	type proxyCheck struct {
+		getFlag string
+		setFlag string
+	}
+	checks := []proxyCheck{
+		{"-getwebproxy", "-setwebproxystate"},
+		{"-getsecurewebproxy", "-setsecurewebproxystate"},
+		{"-getsocksfirewallproxy", "-setsocksfirewallproxystate"},
+	}
+
+	clearedAny := false
+	var firstErr error
+	for _, svc := range services {
+		for _, chk := range checks {
+			out, err := exec.Command("networksetup", chk.getFlag, svc).Output()
+			if err != nil {
+				continue
+			}
+			enabled, host, port := parseNetworkSetupProxy(string(out))
+			if enabled && strings.EqualFold(host, expectedHost) && port == expectedPort {
+				if err := exec.Command("networksetup", chk.setFlag, svc, "off").Run(); err != nil {
+					if firstErr == nil {
+						firstErr = err
+					}
+				} else {
+					clearedAny = true
+				}
+			}
+		}
+	}
+	return clearedAny, firstErr
+}
+
+func parseNetworkSetupProxy(output string) (enabled bool, server string, port string) {
+	for _, raw := range strings.Split(output, "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "Enabled:") {
+			val := strings.TrimSpace(strings.TrimPrefix(line, "Enabled:"))
+			enabled = strings.EqualFold(val, "Yes")
+		} else if strings.HasPrefix(line, "Server:") {
+			server = strings.TrimSpace(strings.TrimPrefix(line, "Server:"))
+		} else if strings.HasPrefix(line, "Port:") {
+			port = strings.TrimSpace(strings.TrimPrefix(line, "Port:"))
+		}
+	}
+	return enabled, server, port
+}
+
 func flushDNSCache() error {
 	err := exec.Command("dscacheutil", "-flushcache").Run()
 	_ = exec.Command("killall", "-HUP", "mDNSResponder").Run()

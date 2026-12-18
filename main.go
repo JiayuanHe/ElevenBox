@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"elevenbox/internal/helper"
 	"elevenbox/internal/updater"
 
 	"github.com/wailsapp/wails/v2"
@@ -27,6 +28,26 @@ var assets embed.FS
 var macAppIcon []byte
 
 func main() {
+	for _, arg := range os.Args[1:] {
+		switch arg {
+		case "--helper-service":
+			if err := helper.RunService(); err != nil {
+				os.Exit(1)
+			}
+			return
+		case "--helper-install":
+			if err := helper.InstallLocal(); err != nil {
+				os.Exit(1)
+			}
+			return
+		case "--helper-uninstall":
+			if err := helper.UninstallLocal(); err != nil {
+				os.Exit(1)
+			}
+			return
+		}
+	}
+
 	startHidden := false
 	justUpdated := false
 	for _, arg := range os.Args[1:] {

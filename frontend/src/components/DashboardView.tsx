@@ -33,6 +33,7 @@ interface Props {
   onToggleConnect: () => void
   onChangeMode: (mode: RoutingMode) => void
   onChangeTakeoverMode: (mode: ProxyTakeoverMode) => void
+  onInstallTunHelper: () => void
   onRelaunchAsAdmin: () => void
   onSelectFastest: () => void
   onEmergencyRecover: () => void
@@ -58,6 +59,7 @@ export function DashboardView({
   onToggleConnect,
   onChangeMode,
   onChangeTakeoverMode,
+  onInstallTunHelper,
   onRelaunchAsAdmin,
   onSelectFastest,
   onEmergencyRecover,
@@ -337,16 +339,14 @@ export function DashboardView({
               {/* TUN Global Mode Option */}
               <div
                 onClick={() => {
-                  if (status.isAdmin) {
+                  if (!busy) {
                     onChangeTakeoverMode('tun')
                   }
                 }}
-                className={`relative flex flex-col justify-center rounded-2xl border p-4 text-left transition ${
+                className={`relative flex cursor-pointer flex-col justify-center rounded-2xl border p-4 text-left transition ${
                   takeoverMode === 'tun'
                     ? 'border-sky-500/60 bg-sky-50/80 shadow-xs dark:bg-sky-500/10'
-                    : status.isAdmin
-                      ? 'cursor-pointer border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700'
-                      : 'border-slate-200/80 bg-white/80 dark:border-slate-800/80 dark:bg-slate-900/40'
+                    : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700'
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
@@ -361,8 +361,17 @@ export function DashboardView({
                       <Zap className="h-5 w-5" />
                     </div>
                     <div className="min-w-0">
-                      <div className="whitespace-nowrap text-sm font-semibold text-slate-900 dark:text-slate-100">
-                        TUN 全局接管
+                      <div className="flex items-center gap-1.5 whitespace-nowrap text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        <span>TUN 全局接管</span>
+                        {status.helperRunning ? (
+                          <span className="shrink-0 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:bg-sky-500/20 dark:text-sky-300">
+                            免提权就绪
+                          </span>
+                        ) : status.isAdmin ? (
+                          <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                            管理员就绪
+                          </span>
+                        ) : null}
                       </div>
                       <div className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
                         接管命令行、游戏与全部应用，防断网护航
@@ -374,21 +383,36 @@ export function DashboardView({
                   )}
                 </div>
 
-                {!status.isAdmin && (
-                  <div className="mt-3 flex items-center justify-between gap-2">
+                {!status.canUseTun && (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] text-amber-600 dark:text-amber-300/90">
-                      需管理员权限启用
+                      点击直接授权一次后台服务，永久免重启
                     </span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        onRelaunchAsAdmin()
-                      }}
-                      className="rounded-lg border border-sky-500/40 bg-sky-50 px-2.5 py-1 text-[11px] font-medium text-sky-700 transition hover:bg-sky-100 dark:bg-sky-500/15 dark:text-sky-200 dark:hover:bg-sky-500/25"
-                    >
-                      以管理员重启
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onInstallTunHelper()
+                        }}
+                        className="rounded-lg border border-sky-500/40 bg-sky-50 px-2.5 py-1 text-[11px] font-medium text-sky-700 transition hover:bg-sky-100 disabled:opacity-50 dark:bg-sky-500/15 dark:text-sky-200 dark:hover:bg-sky-500/25"
+                      >
+                        一键免提权授权
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onRelaunchAsAdmin()
+                        }}
+                        title="临时以管理员重启（不安装后台服务）"
+                        className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-600 transition hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                      >
+                        提权重启
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>

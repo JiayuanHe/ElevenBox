@@ -4,13 +4,17 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"elevenbox/internal/model"
 )
 
 // Guard manages system proxy settings, connectivity health checks, and emergency network recovery.
-type Guard struct{}
+type Guard struct {
+	mu               sync.Mutex
+	ownedProxyServer string
+}
 
 func NewGuard() *Guard {
 	return &Guard{}
@@ -18,12 +22,34 @@ func NewGuard() *Guard {
 
 // EnableSystemProxy configures OS HTTP/HTTPS proxy pointing to the local mixed port.
 func (g *Guard) EnableSystemProxy(port int) error {
-	return setSystemProxy(true, fmt.Sprintf("127.0.0.1:%d", port))
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	if err := setSystemProxy(true, addr); err != nil {
+		return err
+	}
+	g.mu.Lock()
+	g.ownedProxyServer = addr
+	g.mu.Unlock()
+	return nil
 }
 
-// DisableSystemProxy clears OS proxy settings cleanly.
+// DisableSystemProxy clears OS proxy settings only if they still point to ElevenBox.
 func (g *Guard) DisableSystemProxy() error {
-	return setSystemProxy(false, "")
+	_, err := g.DisableSystemProxySafe()
+	return err
+}
+
+// DisableSystemProxySafe clears OS proxy settings only when owned by ElevenBox and reports
+// whether a proxy entry was actually turned off (false means untouched or already off).
+func (g *Guard) DisableSystemProxySafe() (bool, error) {
+	g.mu.Lock()
+	owned := g.ownedProxyServer
+	g.ownedProxyServer = ""
+	g.mu.Unlock()
+
+	if owned == "" {
+		return false, nil
+	}
+	return disableSystemProxyIfOwned(owned)
 }
 
 // CheckConnectivity verifies that the local proxy port is actually forwarding traffic
@@ -69,10 +95,13 @@ func (g *Guard) EmergencyRecover() model.EmergencyResult {
 	var actions []string
 	var firstErr error
 
-	if err := g.DisableSystemProxy(); err != nil {
+	if err := forceDisableSystemProxy(); err != nil {
 		firstErr = err
 		actions = append(actions, fmt.Sprintf("关闭系统代理失败: %v", err))
 	} else {
+		g.mu.Lock()
+		g.ownedProxyServer = ""
+		g.mu.Unlock()
 		actions = append(actions, "已强制关闭系统代理并恢复直连")
 	}
 

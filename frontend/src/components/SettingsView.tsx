@@ -34,6 +34,9 @@ interface Props {
   updateProgress: UpdateProgress
   checkingUpdate: boolean
   onUpdateSettings: (next: AppSettings) => void
+  onInstallTunHelper: () => Promise<void>
+  onUninstallTunHelper: () => Promise<void>
+  onRelaunchAsAdmin: () => Promise<void>
   onEmergencyRecover: () => void
   onOpenDataDir: () => void
   onBrowseDataDir: () => Promise<string>
@@ -53,6 +56,9 @@ export function SettingsView({
   updateProgress,
   checkingUpdate,
   onUpdateSettings,
+  onInstallTunHelper,
+  onUninstallTunHelper,
+  onRelaunchAsAdmin,
   onEmergencyRecover,
   onOpenDataDir,
   onBrowseDataDir,
@@ -505,6 +511,69 @@ export function SettingsView({
               className="h-4 w-4 shrink-0 accent-emerald-500"
             />
           </label>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900/80 dark:shadow-none md:col-span-2">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 text-sm font-medium text-slate-900 dark:text-slate-100">
+                <span>TUN 后台护航服务（免管理员重启）</span>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                    status.helperRunning
+                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                      : status.helperInstalled
+                        ? 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
+                        : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  {status.helperRunning ? '运行中 · 免提权' : status.helperInstalled ? '已安装未运行' : '未安装'}
+                </span>
+              </div>
+              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                {isMac
+                  ? '通过 macOS LaunchDaemon 仅授权一次，之后切换 TUN 与开机自启均无需输入管理员密码'
+                  : '通过 Windows 系统服务仅授权一次，之后切换 TUN 与开机自启均无需 UAC 管理员重启'}
+              </div>
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {status.helperRunning || status.helperInstalled ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void onInstallTunHelper()}
+                    className="rounded-lg border border-sky-500/40 bg-sky-50 px-3 py-1.5 text-xs font-medium text-sky-700 transition hover:bg-sky-100 dark:bg-sky-500/15 dark:text-sky-200 dark:hover:bg-sky-500/25"
+                  >
+                    修复/重装服务
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void onUninstallTunHelper()}
+                    className="rounded-lg border border-rose-500/35 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 transition hover:bg-rose-100 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:bg-rose-500/20"
+                  >
+                    卸载服务
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void onInstallTunHelper()}
+                    className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-600 dark:text-slate-950 dark:hover:bg-sky-400"
+                  >
+                    一键安装服务
+                  </button>
+                  {!status.isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => void onRelaunchAsAdmin()}
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                    >
+                      以管理员重启（备用）
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
         </div>
       </div>
 

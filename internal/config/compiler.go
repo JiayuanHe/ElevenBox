@@ -23,6 +23,17 @@ type RuleSetPaths struct {
 	GeoipCN   string
 }
 
+// CompileOptions configures optional compilation inputs such as rulesets and Clash API authentication.
+type CompileOptions struct {
+	RuleSets       RuleSetPaths
+	ClashAPISecret string
+}
+
+// NodeOutboundTag returns the deterministic sing-box outbound tag for a saved node ID.
+func NodeOutboundTag(nodeID string) string {
+	return "node-" + nodeID
+}
+
 // BuiltinDomainGroup groups built-in direct CN domains by category for both compilation and UI inspection.
 type BuiltinDomainGroup struct {
 	Category string   `json:"category"`
@@ -159,20 +170,51 @@ func SanitizeRuleValue(matchType model.RuleMatchType, raw string) string {
 
 // CompileSingBox compiles without external ruleset files (uses built-in CN domain list).
 func CompileSingBox(state model.AppState, activeNode model.Node) ([]byte, error) {
-	return CompileSingBoxWithRuleSets(state, activeNode, RuleSetPaths{})
+	return CompileSingBoxWithOptions(state, activeNode, CompileOptions{})
 }
 
 // CompileSingBoxWithRuleSets translates ElevenBox's simplified state into a modern sing-box 1.11+ JSON config.
 func CompileSingBoxWithRuleSets(state model.AppState, activeNode model.Node, ruleSets RuleSetPaths) ([]byte, error) {
+	return CompileSingBoxWithOptions(state, activeNode, CompileOptions{RuleSets: ruleSets})
+}
+
+// CompileSingBoxWithOptions compiles ElevenBox state into a sing-box 1.11+ JSON config with hot-switchable
+// node selector and clash_mode routing plus optional Clash API secret authentication.
+func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts CompileOptions) ([]byte, error) {
 	if activeNode.Server == "" || activeNode.Port <= 0 {
 		return nil, errors.New("未选择有效的代理节点")
 	}
 
-	proxyOutbound, err := buildProxyOutbound(activeNode)
+	activeOutbound, err := buildProxyOutbound(activeNode)
 	if err != nil {
 		return nil, err
 	}
+	activeTag := NodeOutboundTag(activeNode.ID)
+	activeOutbound["tag"] = activeTag
 
+	nodeOutbounds := []map[string]any{activeOutbound}
+	selectorTags := []string{activeTag}
+	seenTags := map[string]struct{}{activeTag: {}}
+
+	for _, n := range state.Nodes {
+		if n.ID == "" || n.Server == "" || n.Port <= 0 {
+			continue
+		}
+		tag := NodeOutboundTag(n.ID)
+		if _, exists := seenTags[tag]; exists {
+			continue
+		}
+		ob, obErr := buildProxyOutbound(n)
+		if obErr != nil {
+			continue
+		}
+		ob["tag"] = tag
+		seenTags[tag] = struct{}{}
+		nodeOutbounds = append(nodeOutbounds, ob)
+		selectorTags = append(selectorTags, tag)
+	}
+
+	ruleSets := opts.RuleSets
 	hasGeositeCN := fileExists(ruleSets.GeositeCN)
 	hasGeoipCN := fileExists(ruleSets.GeoipCN)
 
@@ -226,7 +268,7 @@ func CompileSingBoxWithRuleSets(state model.AppState, activeNode model.Node, rul
 	// proxy traffic or speedtest traffic through another proxy node (prevents TUN double-hop).
 	nodeIPCIDRs, nodeDomains := collectNodeEndpoints(activeNode, state.Nodes)
 
-	// Build DNS rules aligned with custom whitelist/blacklist & CN bypass so CN sites resolve to fast domestic IPs.
+	// Build DNS rules aligned with clash_mode hot-switching, custom whitelist/blacklist & CN bypass.
 	dnsRules := []map[string]any{
 		{
 			"outbound": "any",
@@ -239,40 +281,48 @@ func CompileSingBoxWithRuleSets(state model.AppState, activeNode model.Node, rul
 			"server": "dns-direct",
 		})
 	}
+	dnsRules = append(dnsRules,
+		map[string]any{
+			"clash_mode": "direct",
+			"server":     "dns-direct",
+		},
+		map[string]any{
+			"clash_mode": "global",
+			"server":     "dns-remote",
+		},
+	)
 
-	// User custom domain rules take highest DNS priority as well
-	if state.Routing.Mode != model.RoutingModeDirect {
-		for _, r := range state.Routing.CustomRules {
-			if !r.Enabled {
-				continue
-			}
-			val := SanitizeRuleValue(r.MatchType, r.Value)
-			if val == "" {
-				continue
-			}
-			var server string
-			switch r.Action {
-			case model.RuleActionDirect:
-				server = "dns-direct"
-			case model.RuleActionProxy:
-				server = "dns-remote"
-			default:
-				continue
-			}
-			switch r.MatchType {
-			case model.RuleMatchDomainExact:
-				dnsRules = append(dnsRules, map[string]any{"domain": []string{val}, "server": server})
-			case model.RuleMatchDomainSuffix:
-				dnsRules = append(dnsRules, map[string]any{"domain_suffix": []string{val}, "server": server})
-			case model.RuleMatchDomainKeyword:
-				dnsRules = append(dnsRules, map[string]any{"domain_keyword": []string{val}, "server": server})
-			}
+	// User custom domain rules take priority under rule mode
+	for _, r := range state.Routing.CustomRules {
+		if !r.Enabled {
+			continue
+		}
+		val := SanitizeRuleValue(r.MatchType, r.Value)
+		if val == "" {
+			continue
+		}
+		var server string
+		switch r.Action {
+		case model.RuleActionDirect:
+			server = "dns-direct"
+		case model.RuleActionProxy:
+			server = "dns-remote"
+		default:
+			continue
+		}
+		switch r.MatchType {
+		case model.RuleMatchDomainExact:
+			dnsRules = append(dnsRules, map[string]any{"domain": []string{val}, "server": server})
+		case model.RuleMatchDomainSuffix:
+			dnsRules = append(dnsRules, map[string]any{"domain_suffix": []string{val}, "server": server})
+		case model.RuleMatchDomainKeyword:
+			dnsRules = append(dnsRules, map[string]any{"domain_keyword": []string{val}, "server": server})
 		}
 	}
 
 	isRuleDefaultDirect := state.Routing.Mode == model.RoutingModeRule && state.Routing.RuleFinalAction == "direct"
 
-	if state.Routing.Mode == model.RoutingModeRule && state.Routing.BypassCN && !isRuleDefaultDirect {
+	if state.Routing.BypassCN && !isRuleDefaultDirect {
 		if hasGeositeCN {
 			dnsRules = append(dnsRules, map[string]any{
 				"rule_set": []string{"geosite-cn"},
@@ -308,7 +358,7 @@ func CompileSingBoxWithRuleSets(state model.AppState, activeNode model.Node, rul
 		"final":    "dns-remote",
 		"strategy": "prefer_ipv4",
 	}
-	if state.Routing.Mode == model.RoutingModeDirect || isRuleDefaultDirect {
+	if isRuleDefaultDirect {
 		dnsConfig["final"] = "dns-direct"
 	}
 
@@ -364,50 +414,60 @@ func CompileSingBoxWithRuleSets(state model.AppState, activeNode model.Node, rul
 		})
 	}
 
-	// User custom rules (Whitelist = direct, Blacklist = proxy, Block = reject) ALWAYS have top priority
-	// right after LAN bypass, so user choices override built-in lists.
-	if state.Routing.Mode != model.RoutingModeDirect {
-		for _, r := range state.Routing.CustomRules {
-			if !r.Enabled {
-				continue
-			}
-			val := SanitizeRuleValue(r.MatchType, r.Value)
-			if val == "" {
-				continue
-			}
-			entry := map[string]any{}
-			switch r.MatchType {
-			case model.RuleMatchDomainExact:
-				entry["domain"] = []string{val}
-			case model.RuleMatchDomainSuffix:
-				entry["domain_suffix"] = []string{val}
-			case model.RuleMatchDomainKeyword:
-				entry["domain_keyword"] = []string{val}
-			case model.RuleMatchIPCIDR:
-				entry["ip_cidr"] = []string{val}
-			case model.RuleMatchProcessName:
-				entry["process_name"] = []string{val}
-			default:
-				continue
-			}
+	// Hot-switchable clash_mode rules sit right after loop/LAN safety guards so switching
+	// between rule / global / direct via Clash API works instantaneously without restarting sing-box.
+	routeRules = append(routeRules,
+		map[string]any{
+			"clash_mode": "direct",
+			"outbound":   "direct",
+		},
+		map[string]any{
+			"clash_mode": "global",
+			"outbound":   "proxy",
+		},
+	)
 
-			switch r.Action {
-			case model.RuleActionDirect:
-				entry["outbound"] = "direct"
-			case model.RuleActionProxy:
-				entry["outbound"] = "proxy"
-			case model.RuleActionBlock:
-				entry["action"] = "reject"
-			default:
-				continue
-			}
-			routeRules = append(routeRules, entry)
+	// User custom rules (Whitelist = direct, Blacklist = proxy, Block = reject) take priority in rule mode.
+	for _, r := range state.Routing.CustomRules {
+		if !r.Enabled {
+			continue
 		}
+		val := SanitizeRuleValue(r.MatchType, r.Value)
+		if val == "" {
+			continue
+		}
+		entry := map[string]any{}
+		switch r.MatchType {
+		case model.RuleMatchDomainExact:
+			entry["domain"] = []string{val}
+		case model.RuleMatchDomainSuffix:
+			entry["domain_suffix"] = []string{val}
+		case model.RuleMatchDomainKeyword:
+			entry["domain_keyword"] = []string{val}
+		case model.RuleMatchIPCIDR:
+			entry["ip_cidr"] = []string{val}
+		case model.RuleMatchProcessName:
+			entry["process_name"] = []string{val}
+		default:
+			continue
+		}
+
+		switch r.Action {
+		case model.RuleActionDirect:
+			entry["outbound"] = "direct"
+		case model.RuleActionProxy:
+			entry["outbound"] = "proxy"
+		case model.RuleActionBlock:
+			entry["action"] = "reject"
+		default:
+			continue
+		}
+		routeRules = append(routeRules, entry)
 	}
 
-	// Register embedded official binary rule-sets when available
+	// Register embedded official binary rule-sets whenever CN bypass is enabled so hot-switching to rule works seamlessly
 	var ruleSetConfigs []map[string]any
-	if state.Routing.Mode == model.RoutingModeRule && state.Routing.BypassCN && !isRuleDefaultDirect {
+	if state.Routing.BypassCN && !isRuleDefaultDirect {
 		if hasGeositeCN {
 			ruleSetConfigs = append(ruleSetConfigs, map[string]any{
 				"tag":    "geosite-cn",
@@ -427,53 +487,59 @@ func CompileSingBoxWithRuleSets(state model.AppState, activeNode model.Node, rul
 	}
 
 	// Built-in ad blocking & comprehensive China direct bypass (official geosite-cn + geoip-cn + major CN domains)
-	if state.Routing.Mode == model.RoutingModeRule {
-		if state.Routing.BlockAds {
+	if state.Routing.BlockAds {
+		routeRules = append(routeRules, map[string]any{
+			"domain_suffix": []string{
+				"doubleclick.net",
+				"googlesyndication.com",
+				"googleadservices.com",
+				"adservice.google.com",
+				"cpro.baidu.com",
+				"pos.baidu.com",
+			},
+			"action": "reject",
+		})
+	}
+	if state.Routing.BypassCN && !isRuleDefaultDirect {
+		cnRuleSets := []string{}
+		if hasGeositeCN {
+			cnRuleSets = append(cnRuleSets, "geosite-cn")
+		}
+		if hasGeoipCN {
+			cnRuleSets = append(cnRuleSets, "geoip-cn")
+		}
+		if len(cnRuleSets) > 0 {
 			routeRules = append(routeRules, map[string]any{
-				"domain_suffix": []string{
-					"doubleclick.net",
-					"googlesyndication.com",
-					"googleadservices.com",
-					"adservice.google.com",
-					"cpro.baidu.com",
-					"pos.baidu.com",
-				},
-				"action": "reject",
+				"rule_set": cnRuleSets,
+				"outbound": "direct",
 			})
 		}
-		if state.Routing.BypassCN && !isRuleDefaultDirect {
-			cnRuleSets := []string{}
-			if hasGeositeCN {
-				cnRuleSets = append(cnRuleSets, "geosite-cn")
-			}
-			if hasGeoipCN {
-				cnRuleSets = append(cnRuleSets, "geoip-cn")
-			}
-			if len(cnRuleSets) > 0 {
-				routeRules = append(routeRules, map[string]any{
-					"rule_set": cnRuleSets,
-					"outbound": "direct",
-				})
-			}
-			routeRules = append(routeRules, map[string]any{
-				"domain_suffix": BuiltinCNDomains,
-				"outbound":      "direct",
-			})
-		}
+		routeRules = append(routeRules, map[string]any{
+			"domain_suffix": BuiltinCNDomains,
+			"outbound":      "direct",
+		})
 	}
 
 	finalOutbound := "proxy"
-	if state.Routing.Mode == model.RoutingModeDirect || isRuleDefaultDirect {
+	if isRuleDefaultDirect {
 		finalOutbound = "direct"
 	}
 
-	outbounds := []map[string]any{
-		proxyOutbound,
-		{
-			"type": "direct",
-			"tag":  "direct",
-		},
+	selectorOutbound := map[string]any{
+		"type":                      "selector",
+		"tag":                       "proxy",
+		"outbounds":                 selectorTags,
+		"default":                   activeTag,
+		"interrupt_exist_connections": false,
 	}
+
+	outbounds := make([]map[string]any, 0, len(nodeOutbounds)+2)
+	outbounds = append(outbounds, selectorOutbound)
+	outbounds = append(outbounds, nodeOutbounds...)
+	outbounds = append(outbounds, map[string]any{
+		"type": "direct",
+		"tag":  "direct",
+	})
 
 	routeObj := map[string]any{
 		"auto_detect_interface": true,
@@ -495,10 +561,15 @@ func CompileSingBoxWithRuleSets(state model.AppState, activeNode model.Node, rul
 		"route":     routeObj,
 	}
 	if state.Settings.ClashAPIPort > 0 {
+		clashAPICfg := map[string]any{
+			"external_controller": fmt.Sprintf("127.0.0.1:%d", state.Settings.ClashAPIPort),
+			"default_mode":        defaultStr(string(state.Routing.Mode), string(model.RoutingModeRule)),
+		}
+		if strings.TrimSpace(opts.ClashAPISecret) != "" {
+			clashAPICfg["secret"] = opts.ClashAPISecret
+		}
 		root["experimental"] = map[string]any{
-			"clash_api": map[string]any{
-				"external_controller": fmt.Sprintf("127.0.0.1:%d", state.Settings.ClashAPIPort),
-			},
+			"clash_api": clashAPICfg,
 		}
 	}
 

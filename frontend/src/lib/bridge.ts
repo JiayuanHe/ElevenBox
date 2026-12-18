@@ -42,6 +42,8 @@ interface WailsAppBinding {
   SelectFastestNode: () => Promise<string>
   SetRoutingMode: (mode: RoutingMode) => Promise<void>
   SetProxyTakeoverMode: (mode: ProxyTakeoverMode) => Promise<void>
+  InstallTunHelper: () => Promise<void>
+  UninstallTunHelper: () => Promise<void>
   RelaunchAsAdmin: () => Promise<void>
   UpdateRouting: (cfg: RoutingConfig) => Promise<void>
   QuickAddRule: (rawHost: string, action: string) => Promise<void>
@@ -362,7 +364,10 @@ export const bridge = {
       routingMode: mockState.routing.mode,
       systemProxyOn: mockConnected && mockState.settings.systemProxy && !mockState.settings.tunEnabled,
       tunActive: mockConnected && mockState.settings.tunEnabled,
-      isAdmin: true,
+      isAdmin: false,
+      helperInstalled: true,
+      helperRunning: true,
+      canUseTun: true,
       healthStatus: mockConnected ? 'healthy' : 'idle',
       uptimeSeconds: mockConnected ? Math.floor((Date.now() - mockStartedAt) / 1000) : 0,
       uploadSpeed: upSpeed,
@@ -643,6 +648,18 @@ export const bridge = {
     mockState.settings.systemProxy = mode === 'system'
     mockState.settings.tunEnabled = mode === 'tun'
     pushMockLog('info', 'app', `接管模式已切换为：${mode === 'tun' ? 'TUN 全局接管' : mode === 'system' ? '系统代理' : '仅本地端口'}`)
+  },
+
+  async installTunHelper(): Promise<void> {
+    const app = getWailsApp()
+    if (app) return app.InstallTunHelper()
+    pushMockLog('info', 'helper', '预览模式：TUN 后台护航服务已就绪')
+  },
+
+  async uninstallTunHelper(): Promise<void> {
+    const app = getWailsApp()
+    if (app) return app.UninstallTunHelper()
+    pushMockLog('info', 'helper', '预览模式：已卸载 TUN 后台护航服务')
   },
 
   async relaunchAsAdmin(): Promise<void> {

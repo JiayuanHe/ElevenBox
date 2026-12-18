@@ -37,15 +37,29 @@ func TestCompileSingBoxAndValidate(t *testing.T) {
 	}
 	st.Nodes = []model.Node{node, otherNode}
 
-	raw, err := CompileSingBox(st, node)
+	raw, err := CompileSingBoxWithOptions(st, node, CompileOptions{
+		ClashAPISecret: "test-secret-123",
+	})
 	if err != nil {
 		t.Fatalf("CompileSingBox failed: %v", err)
 	}
 
 	rawStr := string(raw)
-	for _, mustContain := range []string{"sing-box.exe", "223.5.5.5/32", "203.0.113.10/32", "example.com"} {
+	for _, mustContain := range []string{
+		"sing-box.exe",
+		"223.5.5.5/32",
+		"203.0.113.10/32",
+		"example.com",
+		`"type": "selector"`,
+		`"node-test-vless"`,
+		`"node-test-ss"`,
+		`"clash_mode": "direct"`,
+		`"clash_mode": "global"`,
+		`"secret": "test-secret-123"`,
+		`"default_mode": "rule"`,
+	} {
 		if !strings.Contains(rawStr, mustContain) {
-			t.Fatalf("expected compiled TUN config to contain %q for speedtest bypass", mustContain)
+			t.Fatalf("expected compiled TUN config to contain %q", mustContain)
 		}
 	}
 
@@ -68,11 +82,16 @@ func TestCompileSingBoxAndValidate(t *testing.T) {
 	}
 
 	// Validate against bundled sing-box binary if present
-	binPath := filepath.Join("..", "..", "dist", "ElevenBox-Portable", "core", "sing-box.exe")
-	if _, err := os.Stat(binPath); err == nil {
-		out, err := exec.Command(binPath, "check", "-c", tmpCfg).CombinedOutput()
-		if err != nil {
-			t.Fatalf("sing-box check failed: %v\noutput:\n%s\nconfig:\n%s", err, string(out), string(raw))
+	for _, binPath := range []string{
+		filepath.Join("..", "..", "dist", "ElevenBox-Portable", "core", "sing-box.exe"),
+		filepath.Join("..", "..", "dist", "ElevenBox-Windows-x64-Portable", "core", "sing-box.exe"),
+	} {
+		if _, err := os.Stat(binPath); err == nil {
+			out, err := exec.Command(binPath, "check", "-c", tmpCfg).CombinedOutput()
+			if err != nil {
+				t.Fatalf("sing-box check failed (%s): %v\noutput:\n%s\nconfig:\n%s", binPath, err, string(out), string(raw))
+			}
+			break
 		}
 	}
 }
