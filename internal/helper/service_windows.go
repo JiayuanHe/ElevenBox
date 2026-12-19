@@ -3,10 +3,17 @@
 package helper
 
 import (
+	"bytes"
+	"compress/gzip"
+	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"elevenbox/internal/core/embedded"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/Microsoft/go-winio"
+	"golang.org/x/sys/windows"
 	"io"
 	"net"
 	"net/http"
@@ -28,11 +35,61 @@ var (
 )
 
 func helperBaseDir() string {
-	programData := strings.TrimSpace(os.Getenv("ProgramData"))
-	if programData == "" {
-		programData = `C:\ProgramData`
+	dir, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
+	if err != nil {
+		return `C:\Program Files\ElevenBoxHelper`
 	}
-	return filepath.Join(programData, "ElevenBox")
+	return filepath.Join(dir, "ElevenBoxHelper")
+}
+
+func pipeName(token string) string {
+	return fmt.Sprintf(`\\.\pipe\ElevenBoxHelper-%x`, sha256.Sum256([]byte(token)))
+}
+
+func dialHelper(ctx context.Context, token string) (net.Conn, error) {
+	return winio.DialPipeAccess(ctx, pipeName(token), windows.GENERIC_READ|windows.FILE_WRITE_DATA)
+}
+
+func dirSDDL(sid string) string {
+	return "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;" + sid + ")"
+}
+func protectDir(dir, sid string) error {
+	sd, err := windows.SecurityDescriptorFromString(dirSDDL(sid))
+	if err != nil {
+		return err
+	}
+	acl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	return windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil)
+}
+
+// Only the service's embedded core is staged here, never a GUI-supplied file.
+func trustedCore() (string, error) {
+	path := filepath.Join(helperBaseDir(), "elevenbox-tun.exe")
+	gz, err := gzip.NewReader(bytes.NewReader(embedded.WindowsCore))
+	if err != nil {
+		return "", err
+	}
+	defer gz.Close()
+	f, err := os.CreateTemp(helperBaseDir(), "core-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(f.Name())
+	_, err = io.Copy(f, gz)
+	closeErr := f.Close()
+	if err != nil {
+		return "", err
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	if err = os.Rename(f.Name(), path); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 func helperBinPath() string {
@@ -43,48 +100,24 @@ func helperTokenPath() string {
 	return filepath.Join(helperBaseDir(), "helper.token")
 }
 
-func helperAddrPath() string {
-	return filepath.Join(helperBaseDir(), "helper.addr")
-}
-
 func isHelperInstalled() bool {
-	if _, err := os.Stat(helperTokenPath()); err != nil {
+	// Query SCM with minimal rights so stale files from legacy installs don't look like a running service.
+	m, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
 		return false
 	}
-	if _, err := os.Stat(helperBinPath()); err != nil {
-		return false
+	defer windows.CloseServiceHandle(m)
+	h, err := windows.OpenService(m, syscall.StringToUTF16Ptr(ServiceName), windows.SERVICE_QUERY_STATUS)
+	if err != nil {
+		return errors.Is(err, windows.ERROR_ACCESS_DENIED)
 	}
+	windows.CloseServiceHandle(h)
 	return true
 }
 
 func configureHelperCmd(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		HideWindow: true,
-	}
-}
-
-func cleanupOrphanedCore(corePath string) {
-	if strings.TrimSpace(corePath) == "" {
-		return
-	}
-	absTarget, err := filepath.Abs(corePath)
-	if err != nil {
-		absTarget = corePath
-	}
-	baseName := strings.TrimSuffix(filepath.Base(absTarget), filepath.Ext(absTarget))
-	if baseName == "" {
-		return
-	}
-
-	escapedPath := strings.ReplaceAll(absTarget, `'`, `''`)
-	escapedName := strings.ReplaceAll(baseName, `'`, `''`)
-	psCmd := `$procs = Get-Process -Name '` + escapedName + `' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '` + escapedPath + `' }; ` +
-		`if ($procs) { $procs | Stop-Process -Force -ErrorAction SilentlyContinue; Write-Output "KILLED" }`
-
-	cmd := exec.Command("powershell", "-NoProfile", "-Command", psCmd)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	if out, err := cmd.Output(); err == nil && strings.Contains(string(out), "KILLED") {
-		time.Sleep(250 * time.Millisecond)
 	}
 }
 
@@ -138,16 +171,18 @@ func RunService() error {
 		return errors.New("helper token is empty")
 	}
 
-	ln, err := net.Listen("tcp", DefaultWindowsAddr)
+	rawSID, err := os.ReadFile(filepath.Join(helperBaseDir(), "owner.sid"))
 	if err != nil {
-		ln, err = net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			return fmt.Errorf("failed to listen on loopback: %w", err)
-		}
+		return err
 	}
-	_ = os.MkdirAll(helperBaseDir(), 0o755)
-	_ = os.WriteFile(helperAddrPath(), []byte(ln.Addr().String()), 0o644)
-
+	owner, err := windows.StringToSid(string(rawSID))
+	if err != nil {
+		return err
+	}
+	ln, err := winio.ListenPipe(pipeName(token), &winio.PipeConfig{SecurityDescriptor: "D:P(A;;GA;;;SY)(A;;0x0012008b;;;" + owner.String() + ")"})
+	if err != nil {
+		return err
+	}
 	srv := NewServer(token)
 	httpSrv := &http.Server{
 		Handler:           srv.Handler(),
@@ -168,6 +203,14 @@ func RunService() error {
 
 // InstallLocal installs or upgrades the ElevenBoxHelper Windows Service (requires elevated privileges).
 func InstallLocal() error {
+	if len(os.Args) != 3 {
+		return errors.New("missing installer SID")
+	}
+	owner, err := windows.StringToSid(os.Args[2])
+	if err != nil {
+		return err
+	}
+
 	exePath, err := os.Executable()
 	if err != nil {
 		return err
@@ -179,13 +222,8 @@ func InstallLocal() error {
 	}
 	defer m.Disconnect()
 
-	// Stop and remove any previous service registration so binary replacement never fails on file locks
-	if existing, openErr := m.OpenService(ServiceName); openErr == nil {
-		_, _ = existing.Control(svc.Stop)
-		waitServiceStopped(existing, 6*time.Second)
-		_ = existing.Delete()
-		_ = existing.Close()
-		time.Sleep(400 * time.Millisecond)
+	if err := removeService(m); err != nil {
+		return err
 	}
 
 	dir := helperBaseDir()
@@ -193,6 +231,12 @@ func InstallLocal() error {
 		return fmt.Errorf("创建 Helper 目录失败: %w", err)
 	}
 
+	if err := protectDir(dir, owner.String()); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "owner.sid"), []byte(owner.String()), 0600); err != nil {
+		return err
+	}
 	dstBin := helperBinPath()
 	if err := copyFileAtomic(exePath, dstBin); err != nil {
 		return fmt.Errorf("部署 Helper 可执行文件失败: %w", err)
@@ -203,7 +247,7 @@ func InstallLocal() error {
 		return err
 	}
 	token := hex.EncodeToString(rawTok[:])
-	if err := os.WriteFile(helperTokenPath(), []byte(token), 0o644); err != nil {
+	if err := os.WriteFile(helperTokenPath(), []byte(token), 0o600); err != nil {
 		return fmt.Errorf("写入 Helper 密钥失败: %w", err)
 	}
 
@@ -223,21 +267,38 @@ func InstallLocal() error {
 	return nil
 }
 
+func removeService(m *mgr.Mgr) error {
+	existing, err := m.OpenService(ServiceName)
+	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer existing.Close()
+	_, _ = existing.Control(svc.Stop)
+	if err := waitServiceStopped(existing, 8*time.Second); err != nil {
+		return err
+	}
+	return existing.Delete()
+}
+
 // UninstallLocal stops and removes the ElevenBoxHelper Windows Service (requires elevated privileges).
 func UninstallLocal() error {
-	if m, err := mgr.Connect(); err == nil {
-		defer m.Disconnect()
-		if s, openErr := m.OpenService(ServiceName); openErr == nil {
-			_, _ = s.Control(svc.Stop)
-			waitServiceStopped(s, 6*time.Second)
-			_ = s.Delete()
-			_ = s.Close()
-			time.Sleep(300 * time.Millisecond)
-		}
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
 	}
-
+	defer m.Disconnect()
+	if err := removeService(m); err != nil {
+		return err
+	}
 	_ = os.Remove(helperTokenPath())
-	_ = os.Remove(helperAddrPath())
+	_ = os.Remove(filepath.Join(helperBaseDir(), "owner.sid"))
+	_ = os.Remove(filepath.Join(helperBaseDir(), "elevenbox-tun.exe"))
+	_ = os.Remove(filepath.Join(helperBaseDir(), "rulesets", "geoip-cn.srs"))
+	_ = os.Remove(filepath.Join(helperBaseDir(), "rulesets", "geosite-cn.srs"))
+	_ = os.Remove(filepath.Join(helperBaseDir(), "rulesets"))
 	_ = os.Remove(helperBinPath())
 	_ = os.Remove(helperBaseDir())
 	return nil
@@ -245,7 +306,11 @@ func UninstallLocal() error {
 
 // InstallElevated prompts UAC (if not already admin) to install & start the Helper service, then waits until ready.
 func InstallElevated() error {
-	if err := runElevatedFlag("--helper-install"); err != nil {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return err
+	}
+	if err := runElevatedFlag("--helper-install " + user.User.Sid.String()); err != nil {
 		return err
 	}
 	return NewClient().WaitReady(10 * time.Second)
@@ -253,7 +318,17 @@ func InstallElevated() error {
 
 // UninstallElevated prompts UAC (if not already admin) to uninstall the Helper service.
 func UninstallElevated() error {
-	return runElevatedFlag("--helper-uninstall")
+	if err := runElevatedFlag("--helper-uninstall"); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(12 * time.Second)
+	for time.Now().Before(deadline) {
+		if !isHelperInstalled() && !NewClient().IsAvailable() {
+			return nil
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	return errors.New("卸载服务超时")
 }
 
 func runElevatedFlag(flag string) error {
@@ -288,15 +363,19 @@ func runElevatedFlag(flag string) error {
 	return nil
 }
 
-func waitServiceStopped(s *mgr.Service, timeout time.Duration) {
+func waitServiceStopped(s *mgr.Service, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		st, err := s.Query()
-		if err != nil || st.State == svc.Stopped {
-			return
+		if err != nil {
+			return err
+		}
+		if st.State == svc.Stopped {
+			return nil
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+	return errors.New("等待旧版服务退出超时")
 }
 
 func copyFileAtomic(src, dst string) error {

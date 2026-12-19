@@ -3,7 +3,9 @@
 package helper
 
 import (
+	"context"
 	"errors"
+	"net"
 	"os/exec"
 )
 
@@ -11,7 +13,7 @@ func helperTokenPath() string {
 	return ""
 }
 
-func helperAddrPath() string {
+func helperBaseDir() string {
 	return ""
 }
 
@@ -21,7 +23,8 @@ func isHelperInstalled() bool {
 
 func configureHelperCmd(_ *exec.Cmd) {}
 
-func cleanupOrphanedCore(_ string) {}
+func trustedCore() (string, error)                         { return "", errors.New("unsupported") }
+func dialHelper(context.Context, string) (net.Conn, error) { return nil, errors.New("unsupported") }
 
 func RunService() error {
 	return errors.New("helper service is unsupported on this platform")

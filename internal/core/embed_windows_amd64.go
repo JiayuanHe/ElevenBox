@@ -5,15 +5,14 @@ package core
 import (
 	"bytes"
 	"compress/gzip"
-	_ "embed"
+	"elevenbox/internal/core/embedded"
 	"io"
 	"os"
 	"path/filepath"
 	"sync"
 )
 
-//go:embed embedded/sing-box.exe.gz
-var embeddedSingBoxGZ []byte
+var embeddedSingBoxGZ = embedded.WindowsCore
 
 const embeddedCoreFileName = "sing-box-1.11.4.exe"
 

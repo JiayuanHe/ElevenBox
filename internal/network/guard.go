@@ -1,9 +1,13 @@
 package network
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -12,44 +16,103 @@ import (
 
 // Guard manages system proxy settings, connectivity health checks, and emergency network recovery.
 type Guard struct {
-	mu               sync.Mutex
-	ownedProxyServer string
+	mu   sync.Mutex
+	path string
+}
+
+type proxyJournal struct {
+	Server string
+	Before proxySnapshot
 }
 
 func NewGuard() *Guard {
-	return &Guard{}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return &Guard{}
+	}
+	return &Guard{path: filepath.Join(home, ".elevenbox", "proxy-restore.json")}
 }
 
-// EnableSystemProxy configures OS HTTP/HTTPS proxy pointing to the local mixed port.
-func (g *Guard) EnableSystemProxy(port int) error {
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	if err := setSystemProxy(true, addr); err != nil {
+// Persist before modifying the OS so a crash cannot erase the original settings.
+func (g *Guard) save(j proxyJournal) error {
+	if g.path == "" {
+		return errors.New("找不到代理备份目录")
+	}
+	dir := filepath.Dir(g.path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
+	f, err := os.CreateTemp(dir, ".proxy-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	err = json.NewEncoder(f).Encode(j)
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), g.path)
+}
+
+func (g *Guard) EnableSystemProxy(port int) error {
 	g.mu.Lock()
-	g.ownedProxyServer = addr
-	g.mu.Unlock()
+	defer g.mu.Unlock()
+	if _, err := g.restore(); err != nil {
+		return err
+	}
+	before, err := captureProxy()
+	if err != nil {
+		return err
+	}
+	j := proxyJournal{Server: fmt.Sprintf("127.0.0.1:%d", port), Before: before}
+	if err := g.save(j); err != nil {
+		return err
+	}
+	if err := before.apply(j.Server); err != nil {
+		_, restoreErr := g.restore()
+		return errors.Join(err, restoreErr)
+	}
 	return nil
 }
 
-// DisableSystemProxy clears OS proxy settings only if they still point to ElevenBox.
 func (g *Guard) DisableSystemProxy() error {
 	_, err := g.DisableSystemProxySafe()
 	return err
 }
 
-// DisableSystemProxySafe clears OS proxy settings only when owned by ElevenBox and reports
-// whether a proxy entry was actually turned off (false means untouched or already off).
 func (g *Guard) DisableSystemProxySafe() (bool, error) {
 	g.mu.Lock()
-	owned := g.ownedProxyServer
-	g.ownedProxyServer = ""
-	g.mu.Unlock()
+	defer g.mu.Unlock()
+	return g.restore()
+}
 
-	if owned == "" {
+func (g *Guard) restore() (bool, error) {
+	raw, err := os.ReadFile(g.path)
+	if os.IsNotExist(err) {
 		return false, nil
 	}
-	return disableSystemProxyIfOwned(owned)
+	if err != nil {
+		return false, err
+	}
+	var j proxyJournal
+	if err = json.Unmarshal(raw, &j); err != nil {
+		return false, err
+	}
+	if j.Server == "" {
+		return false, errors.New("系统代理备份无效")
+	}
+	changed, err := j.Before.restore(j.Server)
+	if err != nil {
+		return changed, err
+	}
+	return changed, os.Remove(g.path)
 }
 
 // CheckConnectivity verifies that the local proxy port is actually forwarding traffic
@@ -95,13 +158,15 @@ func (g *Guard) EmergencyRecover() model.EmergencyResult {
 	var actions []string
 	var firstErr error
 
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	if err := forceDisableSystemProxy(); err != nil {
 		firstErr = err
 		actions = append(actions, fmt.Sprintf("关闭系统代理失败: %v", err))
 	} else {
-		g.mu.Lock()
-		g.ownedProxyServer = ""
-		g.mu.Unlock()
+		if err := os.Remove(g.path); err != nil && !os.IsNotExist(err) {
+			firstErr = err
+		}
 		actions = append(actions, "已强制关闭系统代理并恢复直连")
 	}
 

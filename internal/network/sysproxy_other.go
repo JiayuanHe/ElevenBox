@@ -33,7 +33,11 @@ func forceDisableSystemProxy() error {
 	return setSystemProxy(false, "")
 }
 
-func disableSystemProxyIfOwned(_ string) (bool, error) {
+type proxySnapshot struct{}
+
+func captureProxy() (proxySnapshot, error)    { return proxySnapshot{}, nil }
+func (proxySnapshot) apply(addr string) error { return setSystemProxy(true, addr) }
+func (proxySnapshot) restore(_ string) (bool, error) {
 	err := setSystemProxy(false, "")
 	return err == nil, err
 }

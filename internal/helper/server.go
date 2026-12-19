@@ -2,7 +2,11 @@ package helper
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/subtle"
+	"elevenbox/internal/config"
+	"elevenbox/internal/core/embedded"
+	"elevenbox/internal/updater"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,18 +25,19 @@ var ansiRegexp = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 
 // Server supervises the privileged sing-box child process and serves an authenticated local HTTP API.
 type Server struct {
-	token string
+	token     string
+	lifecycle sync.Mutex
 
-	mu         sync.Mutex
-	cmd        *exec.Cmd
-	exitDone   chan struct{}
-	running    bool
-	tun        bool
-	pid        int
-	startedAt  time.Time
-	lastError  string
-	logs       []LogItem
-	nextSeq    int64
+	mu        sync.Mutex
+	cmd       *exec.Cmd
+	exitDone  chan struct{}
+	running   bool
+	tun       bool
+	pid       int
+	startedAt time.Time
+	lastError string
+	logs      []LogItem
+	nextSeq   int64
 }
 
 // NewServer constructs a helper server authenticated with the given bearer token.
@@ -51,7 +56,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/stop", s.handleStop)
 	mux.HandleFunc("/v1/status", s.handleStatus)
 	mux.HandleFunc("/v1/logs", s.handleLogs)
-	mux.HandleFunc("/v1/cleanup", s.handleCleanup)
 	return s.authMiddleware(mux)
 }
 
@@ -82,7 +86,7 @@ func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, PingResponse{
 		OK:      true,
-		Version: ProtocolVersion,
+		Version: ProtocolVersion, Build: updater.CurrentVersion,
 		PID:     os.Getpid(),
 		Running: running,
 		TUN:     tun,
@@ -144,16 +148,19 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req StartRequest
-	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || dec.Decode(&struct{}{}) != io.EOF {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}
-	if err := ValidateCoreAndConfig(req.CorePath, req.ConfigPath); err != nil {
+	site, ip := embedded.EnsureRuleSets(helperBaseDir())
+	raw, err := req.compile(config.RuleSetPaths{GeositeCN: site, GeoipCN: ip})
+	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-
-	pid, err := s.StartCore(req.CorePath, req.ConfigPath, req.TUN)
+	pid, err := s.startCore(raw)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -170,26 +177,18 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, StopResponse{OK: true})
 }
 
-func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
+func (s *Server) startCore(raw []byte) (int, error) {
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
+	s.stopCore()
+	corePath, err := trustedCore()
+	if err != nil {
+		return 0, err
 	}
-	var req CleanupRequest
-	_ = json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req)
-	s.StopCore()
-	if strings.TrimSpace(req.CorePath) != "" {
-		cleanupOrphanedCore(req.CorePath)
-	}
-	writeJSON(w, http.StatusOK, StopResponse{OK: true})
-}
-
-// StartCore stops any active core child and starts sing-box with the validated paths.
-func (s *Server) StartCore(corePath, configPath string, isTun bool) (int, error) {
-	s.StopCore()
-	cleanupOrphanedCore(corePath)
-
-	cmd := exec.Command(corePath, "run", "-c", configPath)
+	const isTun = true
+	cmd := exec.Command(corePath, "run", "-c", "stdin")
+	cmd.Stdin = bytes.NewReader(raw)
+	cmd.Dir = helperBaseDir()
 	configureHelperCmd(cmd)
 
 	stdout, err := cmd.StdoutPipe()
@@ -274,6 +273,11 @@ func (s *Server) StartCore(corePath, configPath string, isTun bool) (int, error)
 
 // StopCore terminates the managed sing-box child process cleanly.
 func (s *Server) StopCore() {
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
+	s.stopCore()
+}
+func (s *Server) stopCore() {
 	s.mu.Lock()
 	if !s.running || s.cmd == nil {
 		s.running = false

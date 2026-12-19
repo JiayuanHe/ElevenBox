@@ -3,6 +3,7 @@ package helper
 import (
 	"bytes"
 	"context"
+	"elevenbox/internal/updater"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"runtime"
 	"strings"
 	"time"
 )
@@ -72,18 +72,19 @@ func (c *Client) Ping() (PingResponse, error) {
 func (c *Client) PingWithTimeout(timeout time.Duration) (PingResponse, error) {
 	var resp PingResponse
 	err := c.doJSON(http.MethodGet, "/v1/ping", nil, &resp, timeout)
+	if err == nil && (!resp.OK || resp.Version != ProtocolVersion || resp.Build != updater.CurrentVersion) {
+		err = errors.New("TUN 服务版本不匹配，请更新服务")
+	}
 	return resp, err
 }
 
-func (c *Client) Start(corePath, configPath string, isTun bool) (int, error) {
-	req := StartRequest{
-		CorePath:   corePath,
-		ConfigPath: configPath,
-		TUN:        isTun,
-	}
+func (c *Client) Start(req StartRequest) (int, error) {
 	var resp StartResponse
 	if err := c.doJSON(http.MethodPost, "/v1/start", req, &resp, 10*time.Second); err != nil {
 		return 0, err
+	}
+	if !resp.OK || resp.PID <= 0 {
+		return 0, errors.New("TUN 服务未返回有效进程")
 	}
 	return resp.PID, nil
 }
@@ -103,11 +104,6 @@ func (c *Client) Logs(since int64) (LogsResponse, error) {
 	var resp LogsResponse
 	err := c.doJSON(http.MethodGet, fmt.Sprintf("/v1/logs?since=%d", since), nil, &resp, 2*time.Second)
 	return resp, err
-}
-
-func (c *Client) Cleanup(corePath string) error {
-	var resp StopResponse
-	return c.doJSON(http.MethodPost, "/v1/cleanup", CleanupRequest{CorePath: corePath}, &resp, 5*time.Second)
 }
 
 func (c *Client) doJSON(method, path string, bodyPayload any, out any, timeout time.Duration) error {
@@ -152,7 +148,7 @@ func (c *Client) doJSON(method, path string, bodyPayload any, out any, timeout t
 		return fmt.Errorf("Helper 返回状态码 %d", resp.StatusCode)
 	}
 
-	if out != nil && len(respBytes) > 0 {
+	if out != nil {
 		if err := json.Unmarshal(respBytes, out); err != nil {
 			return err
 		}
@@ -174,22 +170,6 @@ func (c *Client) resolveTransport(timeout time.Duration) (baseURL, token string,
 		return "", "", nil, errors.New("Helper 鉴权凭据为空")
 	}
 
-	if runtime.GOOS == "darwin" {
-		sock := DarwinSocketPath
-		tr := &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				var d net.Dialer
-				return d.DialContext(ctx, "unix", sock)
-			},
-		}
-		return "http://unix", token, &http.Client{Transport: tr, Timeout: timeout}, nil
-	}
-
-	addr := DefaultWindowsAddr
-	if rawAddr, err := os.ReadFile(helperAddrPath()); err == nil {
-		if trimmed := strings.TrimSpace(string(rawAddr)); trimmed != "" {
-			addr = trimmed
-		}
-	}
-	return "http://" + addr, token, &http.Client{Timeout: timeout}, nil
+	tr := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dialHelper(ctx, token) }}
+	return "http://localhost", token, &http.Client{Transport: tr, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
 }

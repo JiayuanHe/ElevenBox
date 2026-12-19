@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net"
 	"os/exec"
+	"slices"
+	"sort"
 	"strings"
 )
 
@@ -22,66 +24,154 @@ var darwinBypassDomains = []string{
 	"*.local",
 }
 
-func setSystemProxy(enable bool, server string) error {
+var proxyKinds = []string{"webproxy", "securewebproxy", "socksfirewallproxy"}
+
+type proxyEntry struct {
+	Enabled    bool
+	Host, Port string
+}
+type serviceSnapshot struct {
+	Service string
+	Entries map[string]proxyEntry
+	Bypass  []string
+}
+type proxySnapshot struct{ Services []serviceSnapshot }
+
+func getProxy(svc, kind string) (proxyEntry, error) {
+	out, err := exec.Command("networksetup", "-get"+kind, svc).Output()
+	if err != nil {
+		return proxyEntry{}, err
+	}
+	raw := string(out)
+	if !strings.Contains(raw, "Enabled:") || strings.Contains(raw, "Authenticated Proxy Enabled: 1") {
+		return proxyEntry{}, fmt.Errorf("无法无损接管 %s 的 %s 认证代理", svc, kind)
+	}
+	enabled, host, port := parseNetworkSetupProxy(raw)
+	return proxyEntry{enabled, host, port}, nil
+}
+func getBypass(svc string) ([]string, error) {
+	out, err := exec.Command("networksetup", "-getproxybypassdomains", svc).Output()
+	if err != nil {
+		return nil, err
+	}
+	raw := strings.TrimSpace(string(out))
+	if raw == "" || strings.HasPrefix(raw, "There aren't any bypass domains") {
+		return nil, nil
+	}
+	return strings.Split(raw, "\n"), nil
+}
+
+func captureProxy() (proxySnapshot, error) {
+	var snap proxySnapshot
 	services, err := listEnabledNetworkServices()
+	if err != nil {
+		return snap, err
+	}
+	for _, svc := range selectActiveNetworkServices(services) {
+		entry := serviceSnapshot{Service: svc, Entries: map[string]proxyEntry{}}
+		for _, kind := range proxyKinds {
+			v, err := getProxy(svc, kind)
+			if err != nil {
+				return snap, err
+			}
+			entry.Entries[kind] = v
+		}
+		entry.Bypass, err = getBypass(svc)
+		if err != nil {
+			return snap, err
+		}
+		snap.Services = append(snap.Services, entry)
+	}
+	if len(snap.Services) == 0 {
+		return snap, errors.New("未找到可配置的网络服务")
+	}
+	return snap, nil
+}
+
+func setProxyEntry(svc, kind string, v proxyEntry) error {
+	if v.Host != "" {
+		if err := exec.Command("networksetup", "-set"+kind, svc, v.Host, v.Port).Run(); err != nil {
+			return err
+		}
+	}
+	mode := "off"
+	if v.Enabled {
+		mode = "on"
+	}
+	return exec.Command("networksetup", "-set"+kind+"state", svc, mode).Run()
+}
+
+func setBypass(svc string, entries []string) error {
+	if len(entries) == 0 {
+		entries = []string{"Empty"}
+	}
+	return exec.Command("networksetup", append([]string{"-setproxybypassdomains", svc}, entries...)...).Run()
+}
+
+func (snap proxySnapshot) apply(server string) error {
+	host, port, err := net.SplitHostPort(server)
 	if err != nil {
 		return err
 	}
-	if len(services) == 0 {
-		services = []string{"Wi-Fi", "Ethernet"}
-	}
-
-	if !enable {
-		var firstErr error
-		for _, svc := range services {
-			for _, flag := range []string{"-setwebproxystate", "-setsecurewebproxystate", "-setsocksfirewallproxystate"} {
-				if err := exec.Command("networksetup", flag, svc, "off").Run(); err != nil && firstErr == nil {
-					firstErr = err
-				}
+	for _, svc := range snap.Services {
+		for _, kind := range proxyKinds {
+			if err := setProxyEntry(svc.Service, kind, proxyEntry{true, host, port}); err != nil {
+				return err
 			}
 		}
-		return firstErr
-	}
-
-	host, port, err := net.SplitHostPort(server)
-	if err != nil || host == "" || port == "" {
-		return fmt.Errorf("无效的代理地址: %s", server)
-	}
-
-	targets := selectActiveNetworkServices(services)
-	configured := 0
-	var lastErr error
-
-	for _, svc := range targets {
-		cmds := [][]string{
-			{"-setwebproxy", svc, host, port},
-			{"-setsecurewebproxy", svc, host, port},
-			{"-setsocksfirewallproxy", svc, host, port},
-			{"-setwebproxystate", svc, "on"},
-			{"-setsecurewebproxystate", svc, "on"},
-			{"-setsocksfirewallproxystate", svc, "on"},
-			append([]string{"-setproxybypassdomains", svc}, darwinBypassDomains...),
+		if err := setBypass(svc.Service, darwinBypassDomains); err != nil {
+			return err
 		}
-		svcOK := true
-		for _, args := range cmds {
-			if err := exec.Command("networksetup", args...).Run(); err != nil {
-				lastErr = err
-				svcOK = false
-				break
-			}
-		}
-		if svcOK {
-			configured++
-		}
-	}
-
-	if configured == 0 {
-		if lastErr != nil {
-			return lastErr
-		}
-		return errors.New("未找到可配置系统代理的活跃 macOS 网络服务")
 	}
 	return nil
+}
+
+func sameBypass(a, b []string) bool {
+	a = slices.Clone(a)
+	b = slices.Clone(b)
+	sort.Strings(a)
+	sort.Strings(b)
+	return slices.Equal(a, b)
+}
+
+func (snap proxySnapshot) restore(server string) (bool, error) {
+	host, port, err := net.SplitHostPort(server)
+	if err != nil {
+		return false, err
+	}
+	changed := false
+	var failures []error
+	for _, svc := range snap.Services {
+		owned := []string{}
+		for _, kind := range proxyKinds {
+			current, err := getProxy(svc.Service, kind)
+			if err != nil {
+				failures = append(failures, err)
+				continue
+			}
+			if current.Enabled && current.Host == host && current.Port == port {
+				owned = append(owned, kind)
+			}
+		}
+		if len(owned) > 0 {
+			bypass, err := getBypass(svc.Service)
+			if err == nil && sameBypass(bypass, darwinBypassDomains) {
+				err = setBypass(svc.Service, svc.Bypass)
+			}
+			if err != nil {
+				failures = append(failures, err)
+				continue
+			}
+		}
+		for _, kind := range owned {
+			if err := setProxyEntry(svc.Service, kind, svc.Entries[kind]); err != nil {
+				failures = append(failures, err)
+			} else {
+				changed = true
+			}
+		}
+	}
+	return changed, errors.Join(failures...)
 }
 
 func listEnabledNetworkServices() ([]string, error) {
@@ -165,57 +255,19 @@ func isVirtualOrSecondaryService(svc string) bool {
 }
 
 func forceDisableSystemProxy() error {
-	return setSystemProxy(false, "")
-}
-
-// disableSystemProxyIfOwned turns off macOS proxy toggles only on interfaces/protocols
-// whose Server:Port matches the address ElevenBox configured.
-func disableSystemProxyIfOwned(expectedServer string) (bool, error) {
-	expectedHost, expectedPort, err := net.SplitHostPort(strings.TrimSpace(expectedServer))
-	if err != nil || expectedHost == "" || expectedPort == "" {
-		err = setSystemProxy(false, "")
-		return err == nil, err
-	}
-
 	services, err := listEnabledNetworkServices()
 	if err != nil {
-		return false, err
+		return err
 	}
-	if len(services) == 0 {
-		services = []string{"Wi-Fi", "Ethernet"}
-	}
-
-	type proxyCheck struct {
-		getFlag string
-		setFlag string
-	}
-	checks := []proxyCheck{
-		{"-getwebproxy", "-setwebproxystate"},
-		{"-getsecurewebproxy", "-setsecurewebproxystate"},
-		{"-getsocksfirewallproxy", "-setsocksfirewallproxystate"},
-	}
-
-	clearedAny := false
-	var firstErr error
+	var errs []error
 	for _, svc := range services {
-		for _, chk := range checks {
-			out, err := exec.Command("networksetup", chk.getFlag, svc).Output()
-			if err != nil {
-				continue
-			}
-			enabled, host, port := parseNetworkSetupProxy(string(out))
-			if enabled && strings.EqualFold(host, expectedHost) && port == expectedPort {
-				if err := exec.Command("networksetup", chk.setFlag, svc, "off").Run(); err != nil {
-					if firstErr == nil {
-						firstErr = err
-					}
-				} else {
-					clearedAny = true
-				}
+		for _, kind := range proxyKinds {
+			if err := setProxyEntry(svc, kind, proxyEntry{}); err != nil {
+				errs = append(errs, err)
 			}
 		}
 	}
-	return clearedAny, firstErr
+	return errors.Join(errs...)
 }
 
 func parseNetworkSetupProxy(output string) (enabled bool, server string, port string) {

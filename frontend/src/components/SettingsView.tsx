@@ -525,13 +525,13 @@ export function SettingsView({
                         : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
                   }`}
                 >
-                  {status.helperRunning ? '运行中 · 免提权' : status.helperInstalled ? '已安装未运行' : '未安装'}
+                  {status.helperRunning ? '运行中 · 免提权' : status.helperInstalled ? '需启动或更新' : '未安装'}
                 </span>
               </div>
               <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 {isMac
-                  ? '通过 macOS LaunchDaemon 仅授权一次，之后切换 TUN 与开机自启均无需输入管理员密码'
-                  : '通过 Windows 系统服务仅授权一次，之后切换 TUN 与开机自启均无需 UAC 管理员重启'}
+                  ? '使用 macOS LaunchDaemon 和随应用提供的内核。安装或升级服务时需要授权。'
+                  : '使用 Windows 服务和内置内核。安装或升级服务时需要授权。'}
               </div>
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-2">

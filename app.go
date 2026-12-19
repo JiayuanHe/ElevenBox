@@ -130,6 +130,11 @@ func NewApp() *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	if restored, err := a.guard.DisableSystemProxySafe(); err != nil {
+		a.runner.AddLog("warn", "guard", "恢复上次系统代理失败："+err.Error())
+	} else if restored {
+		a.runner.AddLog("info", "guard", "已恢复上次异常退出前的系统代理")
+	}
 	a.runner.AddLog("info", "app", fmt.Sprintf("ElevenBox %s 已启动，防断网护航与托盘驻留就绪", updater.CurrentVersion))
 	if a.justUpdated {
 		a.runner.AddLog("info", "updater", fmt.Sprintf("已成功完成在线更新，当前版本：%s", updater.CurrentVersion))
@@ -157,6 +162,11 @@ func (a *App) startup(ctx context.Context) {
 		}
 		if p, ok := a.runner.ResolveCorePath(st.Settings.CorePath); ok {
 			a.runner.AddLog("info", "core", fmt.Sprintf("sing-box 内核已就绪: %s", p))
+		}
+		if a.justUpdated && a.helperClient.IsInstalled() && !a.helperClient.IsAvailable() {
+			if err := a.InstallTunHelper(); err != nil {
+				a.runner.AddLog("warn", "helper", err.Error())
+			}
 		}
 		// Auto-connect on launch if enabled and nodes exist (admin or Helper service allows silent TUN boot)
 		if st.Settings.AutoConnectOnStart && len(st.Nodes) > 0 {
@@ -378,10 +388,15 @@ func (a *App) Connect() error {
 	isAdmin := network.IsAdmin()
 	useHelper := false
 	if state.Settings.TunEnabled && !isAdmin {
-		if _, helperOK := a.probeHelperStatus(true); helperOK {
+		if installed, ready := a.probeHelperStatus(true); installed && !ready {
+			if err := a.InstallTunHelper(); err != nil {
+				return err
+			}
+		}
+		if _, helperOK := a.probeHelperStatus(false); helperOK {
 			useHelper = true
 		} else {
-			msg := "TUN 全局接管需要管理员权限，或安装一次「TUN 后台护航服务」即可永久免提权运行"
+			msg := "TUN 全局接管需要管理员权限，或安装一次「TUN 后台护航服务」即可使用内置内核"
 			a.setError(msg)
 			return errors.New(msg)
 		}
@@ -398,7 +413,15 @@ func (a *App) Connect() error {
 	}
 
 	// Stop current managed process & clean any orphaned ElevenBox sing-box before checking ports
-	_ = a.runner.Stop()
+	if err := a.guard.DisableSystemProxy(); err != nil {
+		return fmt.Errorf("恢复系统代理失败: %w", err)
+	}
+	a.mu.Lock()
+	a.systemProxyOn = false
+	a.mu.Unlock()
+	if err := a.runner.Stop(); err != nil {
+		return err
+	}
 	a.runner.CleanupOrphans(state.Settings.CorePath)
 
 	// Auto-fallback to nearby free port if another third-party app is occupying MixedPort or ClashAPIPort
@@ -416,7 +439,15 @@ func (a *App) Connect() error {
 		}
 	}
 
-	clashSecret := generateSessionSecret()
+	clashSecret, err := generateSessionSecret()
+	if err != nil {
+		return err
+	}
+	var helperRequest *helper.StartRequest
+	if useHelper {
+		effectiveState.Settings.CorePath = ""
+		helperRequest = &helper.StartRequest{Selected: selectedNode.ID, Nodes: effectiveState.Nodes, Settings: effectiveState.Settings, Routing: effectiveState.Routing, Secret: clashSecret}
+	}
 	geositeCN, geoipCN := core.EnsureRuleSets(a.store.BaseDir())
 	compiledJSON, err := config.CompileSingBoxWithOptions(effectiveState, selectedNode, config.CompileOptions{
 		RuleSets: config.RuleSetPaths{
@@ -438,7 +469,7 @@ func (a *App) Connect() error {
 		ClashAPIPort:   effectiveState.Settings.ClashAPIPort,
 		ClashAPISecret: clashSecret,
 		IsTun:          effectiveState.Settings.TunEnabled,
-		UseHelper:      useHelper,
+		HelperRequest:  helperRequest,
 		LoadedNodeTags: loadedTags,
 	}); err != nil {
 		a.setError(err.Error())
@@ -448,7 +479,10 @@ func (a *App) Connect() error {
 	sysProxyOn := false
 	if effectiveState.Settings.SystemProxy && !effectiveState.Settings.TunEnabled {
 		if err := a.guard.EnableSystemProxy(effectiveState.Settings.MixedPort); err != nil {
-			a.runner.AddLog("warn", "guard", fmt.Sprintf("启用系统代理失败: %v", err))
+			_ = a.runner.Stop()
+			msg := fmt.Sprintf("启用系统代理失败: %v", err)
+			a.setError(msg)
+			return errors.New(msg)
 		} else {
 			sysProxyOn = true
 			a.runner.AddLog("info", "guard", fmt.Sprintf("系统代理已指向 127.0.0.1:%d", effectiveState.Settings.MixedPort))
@@ -525,7 +559,7 @@ func (a *App) Disconnect() error {
 		if err != nil {
 			a.runner.AddLog("warn", "guard", fmt.Sprintf("关闭系统代理时提示: %v", err))
 		} else if cleared {
-			a.runner.AddLog("info", "guard", "已安全清除 ElevenBox 系统代理")
+			a.runner.AddLog("info", "guard", "已恢复连接前的系统代理设置")
 		} else {
 			a.runner.AddLog("info", "guard", "检测到系统代理已被外部接管，已保留外部配置未做覆盖")
 		}
@@ -1283,6 +1317,11 @@ func (a *App) SetProxyTakeoverMode(mode string) error {
 
 // InstallTunHelper prompts OS authorization once to install the privileged background TUN Helper service.
 func (a *App) InstallTunHelper() error {
+	if a.runner.IsRunning() && a.store.GetState().Settings.TunEnabled {
+		if err := a.Disconnect(); err != nil {
+			return err
+		}
+	}
 	a.runner.AddLog("info", "helper", "正在安装并启动 TUN 免提权后台护航服务...")
 	if err := helper.InstallElevated(); err != nil {
 		a.invalidateHelperProbe()
@@ -1956,12 +1995,12 @@ func (a *App) canUseTun() bool {
 	return running
 }
 
-func generateSessionSecret() string {
+func generateSessionSecret() (string, error) {
 	var b [24]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Sprintf("eb-%d", time.Now().UnixNano())
+		return "", fmt.Errorf("生成本地接口密钥失败: %w", err)
 	}
-	return hex.EncodeToString(b[:])
+	return hex.EncodeToString(b[:]), nil
 }
 
 func collectOutboundTags(active model.Node, all []model.Node) []string {

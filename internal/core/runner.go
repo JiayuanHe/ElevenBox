@@ -31,7 +31,7 @@ type StartOptions struct {
 	ClashAPIPort   int
 	ClashAPISecret string
 	IsTun          bool
-	UseHelper      bool
+	HelperRequest  *helper.StartRequest
 	LoadedNodeTags []string
 }
 
@@ -161,10 +161,14 @@ func (r *Runner) StartWithOptions(opts StartOptions) error {
 	_ = r.Stop()
 
 	r.mu.Lock()
-	corePath, ok := r.ResolveCorePath(opts.CorePath)
-	if !ok {
-		r.mu.Unlock()
-		return fmt.Errorf("未找到 sing-box 内核文件，请下载并放置到 %s", corePath)
+	var corePath string
+	if opts.HelperRequest == nil {
+		var ok bool
+		corePath, ok = r.ResolveCorePath(opts.CorePath)
+		if !ok {
+			r.mu.Unlock()
+			return fmt.Errorf("未找到 sing-box 内核文件，请下载并放置到 %s", corePath)
+		}
 	}
 	baseDir := r.baseDir
 	helperClient := r.helperClient
@@ -178,15 +182,17 @@ func (r *Runner) StartWithOptions(opts StartOptions) error {
 	}
 
 	cfgPath := filepath.Join(baseDir, "runtime-sing-box.json")
-	if err := os.WriteFile(cfgPath, opts.ConfigJSON, 0o600); err != nil {
-		return fmt.Errorf("写入运行时配置失败: %w", err)
+	if opts.HelperRequest == nil {
+		if err := os.WriteFile(cfgPath, opts.ConfigJSON, 0o600); err != nil {
+			return fmt.Errorf("写入运行时配置失败: %w", err)
+		}
 	}
 
-	if opts.UseHelper {
+	if opts.HelperRequest != nil {
 		if helperClient == nil {
 			return errors.New("TUN 后台护航服务客户端未初始化")
 		}
-		pid, err := helperClient.Start(corePath, cfgPath, opts.IsTun)
+		pid, err := helperClient.Start(*opts.HelperRequest)
 		if err != nil {
 			return err
 		}
@@ -214,7 +220,7 @@ func (r *Runner) StartWithOptions(opts StartOptions) error {
 		if logsResp, logErr := helperClient.Logs(0); logErr == nil {
 			sinceSeq = logsResp.LastSeq
 		}
-		go r.watchHelper(helperClient, stopCh, sinceSeq)
+		go r.watchHelper(helperClient, stopCh, sinceSeq, pid)
 		return nil
 	}
 
@@ -313,7 +319,8 @@ func (r *Runner) StartWithOptions(opts StartOptions) error {
 	}
 }
 
-func (r *Runner) watchHelper(client *helper.Client, stopCh chan struct{}, lastSeq int64) {
+func (r *Runner) watchHelper(client *helper.Client, stopCh chan struct{}, lastSeq int64, pid int) {
+	failures := 0
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -337,9 +344,15 @@ func (r *Runner) watchHelper(client *helper.Client, stopCh chan struct{}, lastSe
 
 			st, err := client.Status()
 			if err != nil {
-				continue
+				failures++
+				if failures < 3 {
+					continue
+				}
+				st.LastError = "TUN 服务连接中断，请检查后台服务"
+			} else {
+				failures = 0
 			}
-			if !st.Running {
+			if err != nil || !st.Running || st.PID != pid {
 				r.mu.Lock()
 				wasRunning := r.running && r.viaHelper && r.helperStopCh == stopCh
 				if wasRunning {
@@ -378,7 +391,7 @@ func (r *Runner) CleanupOrphans(customCorePath string) {
 		hc := r.helperClient
 		r.mu.RUnlock()
 		if hc != nil && hc.IsAvailable() {
-			_ = hc.Cleanup(corePath)
+			_ = hc.Stop()
 		}
 	}
 }
@@ -569,6 +582,13 @@ func (r *Runner) SwitchProxy(groupTag, outboundTag string) error {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("Clash API 切换节点失败 (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
+	var current struct{ Now string }
+	if err := r.readClash("/proxies/"+url.PathEscape(groupTag), &current); err != nil {
+		return err
+	}
+	if current.Now != outboundTag {
+		return errors.New("内核未切换到目标节点")
+	}
 	return nil
 }
 
@@ -587,7 +607,26 @@ func (r *Runner) SwitchMode(mode string) error {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("Clash API 切换分流模式失败 (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
+	var current struct{ Mode string }
+	if err := r.readClash("/configs", &current); err != nil {
+		return err
+	}
+	if !strings.EqualFold(current.Mode, mode) {
+		return errors.New("内核未切换到目标分流模式")
+	}
 	return nil
+}
+
+func (r *Runner) readClash(path string, v any) error {
+	resp, err := r.doClashAPIRequest(http.MethodGet, path, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("Clash API 状态读取失败 (%d)", resp.StatusCode)
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(v)
 }
 
 func (r *Runner) doClashAPIRequest(method, path string, body io.Reader) (*http.Response, error) {
@@ -611,7 +650,7 @@ func (r *Runner) doClashAPIRequest(method, path string, body io.Reader) (*http.R
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	client := &http.Client{Timeout: 1200 * time.Millisecond}
+	client := &http.Client{Timeout: 1200 * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return client.Do(req)
 }
 
@@ -619,11 +658,15 @@ func (r *Runner) doClashAPIRequest(method, path string, body io.Reader) (*http.R
 func (r *Runner) PollTelemetryWithDelta() (upSpeed, downSpeed, upTotal, downTotal, deltaUp, deltaDown int64, conns []model.ConnectionInfo) {
 	resp, err := r.doClashAPIRequest(http.MethodGet, "/connections", nil)
 	if err != nil {
-		return r.cachedTraffic(), r.cachedDownSpeed(), r.lastUpTotal, r.lastDownTotal, 0, 0, []model.ConnectionInfo{}
+		r.mu.RLock()
+		defer r.mu.RUnlock()
+		return r.upSpeed, r.downSpeed, r.lastUpTotal, r.lastDownTotal, 0, 0, []model.ConnectionInfo{}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return r.cachedTraffic(), r.cachedDownSpeed(), r.lastUpTotal, r.lastDownTotal, 0, 0, []model.ConnectionInfo{}
+		r.mu.RLock()
+		defer r.mu.RUnlock()
+		return r.upSpeed, r.downSpeed, r.lastUpTotal, r.lastDownTotal, 0, 0, []model.ConnectionInfo{}
 	}
 
 	var payload clashConnectionsResp
@@ -683,16 +726,4 @@ func (r *Runner) PollTelemetryWithDelta() (upSpeed, downSpeed, upTotal, downTota
 		})
 	}
 	return upSpeed, downSpeed, upTotal, downTotal, deltaUp, deltaDown, conns
-}
-
-func (r *Runner) cachedTraffic() int64 {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.upSpeed
-}
-
-func (r *Runner) cachedDownSpeed() int64 {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.downSpeed
 }

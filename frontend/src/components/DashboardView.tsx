@@ -386,7 +386,7 @@ export function DashboardView({
                 {!status.canUseTun && (
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] text-amber-600 dark:text-amber-300/90">
-                      点击直接授权一次后台服务，永久免重启
+                      授权安装或更新后台服务后，切换 TUN 无需重启客户端
                     </span>
                     <div className="flex items-center gap-1.5">
                       <button

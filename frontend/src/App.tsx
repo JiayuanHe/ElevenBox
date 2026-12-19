@@ -197,7 +197,7 @@ export default function App() {
     try {
       await bridge.installTunHelper()
       await Promise.all([refreshState(), pollTelemetry()])
-      notify('ok', 'TUN 后台护航服务已安装并启动，后续开启 TUN 无需管理员重启')
+      notify('ok', 'TUN 后台服务已就绪，使用内置内核时无需重启客户端')
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err))
     } finally {

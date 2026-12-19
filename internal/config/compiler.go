@@ -286,13 +286,9 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 			"clash_mode": "direct",
 			"server":     "dns-direct",
 		},
-		map[string]any{
-			"clash_mode": "global",
-			"server":     "dns-remote",
-		},
 	)
 
-	// User custom domain rules take priority under rule mode
+	// User custom domain rules take priority in rule and global modes
 	for _, r := range state.Routing.CustomRules {
 		if !r.Enabled {
 			continue
@@ -320,7 +316,10 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 		}
 	}
 
-	isRuleDefaultDirect := state.Routing.Mode == model.RoutingModeRule && state.Routing.RuleFinalAction == "direct"
+	dnsRules = append(dnsRules, map[string]any{"clash_mode": "global", "server": "dns-remote"})
+
+	// The fallback for rule mode must be independent of the initial mode.
+	isRuleDefaultDirect := state.Routing.RuleFinalAction == "direct"
 
 	if state.Routing.BypassCN && !isRuleDefaultDirect {
 		if hasGeositeCN {
@@ -379,7 +378,7 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 	// In TUN mode, always let auxiliary sing-box speedtest processes and direct DoH IP bypass TUN
 	// so speedtests measure the real direct link instead of double-hopping through the active node.
 	if state.Settings.TunEnabled {
-		procNames := []string{"sing-box.exe", "sing-box"}
+		procNames := []string{"sing-box.exe", "sing-box", "sing-box-1.11.4.exe", "elevenbox-tun.exe", "elevenbox-tun"}
 		if customCore := strings.TrimSpace(state.Settings.CorePath); customCore != "" {
 			base := filepath.Base(customCore)
 			if base != "" && base != "." && base != "sing-box.exe" && base != "sing-box" {
@@ -421,13 +420,9 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 			"clash_mode": "direct",
 			"outbound":   "direct",
 		},
-		map[string]any{
-			"clash_mode": "global",
-			"outbound":   "proxy",
-		},
 	)
 
-	// User custom rules (Whitelist = direct, Blacklist = proxy, Block = reject) take priority in rule mode.
+	// User custom rules (Whitelist = direct, Blacklist = proxy, Block = reject) take priority in rule and global modes.
 	for _, r := range state.Routing.CustomRules {
 		if !r.Enabled {
 			continue
@@ -464,6 +459,8 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 		}
 		routeRules = append(routeRules, entry)
 	}
+
+	routeRules = append(routeRules, map[string]any{"clash_mode": "global", "outbound": "proxy"})
 
 	// Register embedded official binary rule-sets whenever CN bypass is enabled so hot-switching to rule works seamlessly
 	var ruleSetConfigs []map[string]any
@@ -525,11 +522,14 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 		finalOutbound = "direct"
 	}
 
+	// sing-box only accepts modes referenced by a rule or the initial default.
+	routeRules = append(routeRules, map[string]any{"clash_mode": "rule", "outbound": finalOutbound})
+
 	selectorOutbound := map[string]any{
-		"type":                      "selector",
-		"tag":                       "proxy",
-		"outbounds":                 selectorTags,
-		"default":                   activeTag,
+		"type":                        "selector",
+		"tag":                         "proxy",
+		"outbounds":                   selectorTags,
+		"default":                     activeTag,
 		"interrupt_exist_connections": false,
 	}
 

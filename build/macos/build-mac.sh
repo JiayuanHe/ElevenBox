@@ -10,11 +10,11 @@ if [[ "${ARCH}" != "arm64" && "${ARCH}" != "amd64" ]]; then
   exit 1
 fi
 
-APP_VERSION="${2:-v0.5.0}"
+APP_VERSION="${2:-v0.4.6}"
 BUNDLE_VERSION="${APP_VERSION#v}"
 BUNDLE_VERSION="${BUNDLE_VERSION%%-*}"
 if [[ -z "${BUNDLE_VERSION}" ]]; then
-  BUNDLE_VERSION="0.5.0"
+  BUNDLE_VERSION="0.4.6"
 fi
 
 SINGBOX_VERSION="1.11.4"
@@ -70,6 +70,9 @@ if [[ "${ARCH}" == "amd64" ]]; then
   CLANG_ARCH="x86_64"
 fi
 
+codesign --force --sign - "${CORE_BIN}"
+CORE_SHA256="$(shasum -a 256 "${CORE_BIN}" | cut -d ' ' -f 1)"
+
 CGO_ENABLED=1 \
 GOOS=darwin \
 GOARCH="${ARCH}" \
@@ -77,7 +80,7 @@ CGO_CFLAGS="-mmacosx-version-min=11.0 -arch ${CLANG_ARCH}" \
 CGO_LDFLAGS="-mmacosx-version-min=11.0 -arch ${CLANG_ARCH} -framework UniformTypeIdentifiers" \
 go build \
   -tags desktop,production \
-  -ldflags "-w -s -X elevenbox/internal/updater.CurrentVersion=${APP_VERSION}" \
+  -ldflags "-w -s -X elevenbox/internal/updater.CurrentVersion=${APP_VERSION} -X elevenbox/internal/helper.CoreSHA256=${CORE_SHA256}" \
   -o "${APP_DIR}/Contents/MacOS/ElevenBox" \
   .
 
@@ -88,7 +91,9 @@ cp "${WORK_DIR}/iconfile.icns" "${APP_DIR}/Contents/Resources/iconfile.icns"
 sed "s/__VERSION__/${BUNDLE_VERSION}/g" "${ROOT_DIR}/build/darwin/Info.plist" > "${APP_DIR}/Contents/Info.plist"
 
 echo "==> Ad-hoc signing ElevenBox.app..."
-codesign --force --deep --sign - "${APP_DIR}"
+codesign --force --sign - "${APP_DIR}"
+codesign --verify --deep --strict "${APP_DIR}"
+test "$(shasum -a 256 "${APP_DIR}/Contents/Resources/core/sing-box" | cut -d ' ' -f 1)" = "${CORE_SHA256}"
 
 ZIP_NAME="ElevenBox-macOS-${ARCH}.zip"
 DMG_NAME="ElevenBox-macOS-${ARCH}.dmg"

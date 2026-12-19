@@ -1,45 +1,33 @@
 package helper
 
 import (
+	"elevenbox/internal/config"
+	"elevenbox/internal/model"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"runtime"
+	"strings"
 	"testing"
 )
 
-func TestValidateCoreAndConfig(t *testing.T) {
-	dir := t.TempDir()
-	coreName := "sing-box"
-	if runtime.GOOS == "windows" {
-		coreName = "sing-box.exe"
-	}
-	corePath := filepath.Join(dir, coreName)
-	cfgPath := filepath.Join(dir, "runtime.json")
-	badCorePath := filepath.Join(dir, "cmd.exe")
-
-	if err := os.WriteFile(corePath, []byte("stub"), 0o755); err != nil {
+func TestOnlyManagedTUNConfig(t *testing.T) {
+	req := StartRequest{Selected: "a", Nodes: []model.Node{{ID: "a", Protocol: "trojan", Server: "example.org", Port: 443, Password: "example"}}, Settings: model.AppSettings{TunEnabled: true, MixedPort: 7890, ClashAPIPort: 9090}, Secret: strings.Repeat("a", 48)}
+	if _, err := req.compile(config.RuleSetPaths{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(cfgPath, []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
+	req.Settings.CorePath = "custom"
+	if _, err := req.compile(config.RuleSetPaths{}); err == nil {
+		t.Fatal("accepted custom path")
 	}
-	if err := os.WriteFile(badCorePath, []byte("stub"), 0o755); err != nil {
-		t.Fatal(err)
+	req.Settings.CorePath = ""
+	req.Secret = ""
+	if _, err := req.compile(config.RuleSetPaths{}); err == nil {
+		t.Fatal("accepted blank secret")
 	}
-
-	if err := ValidateCoreAndConfig(corePath, cfgPath); err != nil {
-		t.Fatalf("expected valid paths to pass, got %v", err)
-	}
-	if err := ValidateCoreAndConfig(badCorePath, cfgPath); err == nil {
-		t.Fatalf("expected non-sing-box binary to be rejected")
-	}
-	if err := ValidateCoreAndConfig("relative/"+coreName, cfgPath); err == nil {
-		t.Fatalf("expected relative path to be rejected")
-	}
-	if err := ValidateCoreAndConfig(corePath, filepath.Join(dir, "bad.txt")); err == nil {
-		t.Fatalf("expected non-json config path to be rejected")
+	ts := httptest.NewServer(NewServer("test").Handler())
+	defer ts.Close()
+	c := NewClientWithEndpoint(ts.URL, "test")
+	if err := c.doJSON("POST", "/v1/start", map[string]string{"corePath": "ignored"}, nil, 0); err == nil {
+		t.Fatal("legacy paths accepted")
 	}
 }
 
