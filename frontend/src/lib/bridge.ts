@@ -895,7 +895,7 @@ export const bridge = {
   async getAppVersion(): Promise<string> {
     const app = getWailsApp()
     if (app) return app.GetAppVersion()
-    return 'v0.4.6'
+    return 'v0.4.7'
   },
 
   async getUpdateProgress(): Promise<UpdateProgress> {

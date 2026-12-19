@@ -72,7 +72,9 @@
 
 ## 🎯 为什么选择 ElevenBox？
 
-**[下载 v0.4.6 预发布版](https://github.com/JiayuanHe/ElevenBox/releases/tag/release-latest)** · [下载最新正式版](https://github.com/JiayuanHe/ElevenBox/releases/latest)
+**[下载最新正式版](https://github.com/JiayuanHe/ElevenBox/releases/latest)** · [下载预发布版](https://github.com/JiayuanHe/ElevenBox/releases/tag/release-latest)
+
+**v0.4.7** 修复「系统代理」和「TUN 全局接管」按钮的选中图标越界问题。窗口较窄时，状态标签会自动换行。
 
 预发布包包含 Windows x64 单文件和便携压缩包，以及 Apple Silicon 和 Intel Mac 的 DMG、ZIP。下载后可与同一发布页的 `SHA256SUMS.txt` 核对。预发布通道会随 `release` 分支更新。
 

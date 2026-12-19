@@ -297,7 +297,7 @@ export function DashboardView({
               </span>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12.5rem),1fr))] gap-3">
               {/* System Proxy Option */}
               <button
                 onClick={() => onChangeTakeoverMode('system')}
@@ -307,32 +307,30 @@ export function DashboardView({
                     : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700'
                 }`}
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-3">
-                    <div
-                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
-                        takeoverMode === 'system'
-                          ? 'bg-emerald-500/15 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300'
-                          : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
-                      }`}
-                    >
-                      <Wifi className="h-5 w-5" />
+                <div className="@container flex w-full min-w-0 items-center gap-3">
+                  <div
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                      takeoverMode === 'system'
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300'
+                        : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                    }`}
+                  >
+                    <Wifi className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="relative flex flex-col items-start gap-x-1.5 gap-y-1 pr-5 text-sm font-semibold text-slate-900 @min-[15rem]:flex-row @min-[15rem]:flex-wrap @min-[15rem]:items-center dark:text-slate-100">
+                      <span>系统代理</span>
+                      <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                        日常推荐
+                      </span>
+                      {takeoverMode === 'system' && (
+                        <CheckCircle2 className="absolute right-0 top-0.5 h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                      )}
                     </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 whitespace-nowrap text-sm font-semibold text-slate-900 dark:text-slate-100">
-                        <span>系统代理</span>
-                        <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
-                          日常推荐
-                        </span>
-                      </div>
-                      <div className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                        接管浏览器与常规软件，免管理员权限
-                      </div>
+                    <div className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                      接管浏览器与常规软件，免管理员权限
                     </div>
                   </div>
-                  {takeoverMode === 'system' && (
-                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                  )}
                 </div>
               </button>
 
@@ -349,38 +347,36 @@ export function DashboardView({
                     : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700'
                 }`}
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-3">
-                    <div
-                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
-                        takeoverMode === 'tun'
-                          ? 'bg-sky-500/15 text-sky-600 dark:bg-sky-500/20 dark:text-sky-300'
-                          : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
-                      }`}
-                    >
-                      <Zap className="h-5 w-5" />
+                <div className="@container flex w-full min-w-0 items-center gap-3">
+                  <div
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                      takeoverMode === 'tun'
+                        ? 'bg-sky-500/15 text-sky-600 dark:bg-sky-500/20 dark:text-sky-300'
+                        : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                    }`}
+                  >
+                    <Zap className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="relative flex flex-col items-start gap-x-1.5 gap-y-1 pr-5 text-sm font-semibold text-slate-900 @min-[15rem]:flex-row @min-[15rem]:flex-wrap @min-[15rem]:items-center dark:text-slate-100">
+                      <span>TUN 全局接管</span>
+                      {status.helperRunning ? (
+                        <span className="shrink-0 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:bg-sky-500/20 dark:text-sky-300">
+                          免提权就绪
+                        </span>
+                      ) : status.isAdmin ? (
+                        <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                          管理员就绪
+                        </span>
+                      ) : null}
+                      {takeoverMode === 'tun' && (
+                        <CheckCircle2 className="absolute right-0 top-0.5 h-4 w-4 text-sky-600 dark:text-sky-400" />
+                      )}
                     </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 whitespace-nowrap text-sm font-semibold text-slate-900 dark:text-slate-100">
-                        <span>TUN 全局接管</span>
-                        {status.helperRunning ? (
-                          <span className="shrink-0 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:bg-sky-500/20 dark:text-sky-300">
-                            免提权就绪
-                          </span>
-                        ) : status.isAdmin ? (
-                          <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
-                            管理员就绪
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                        接管命令行、游戏与全部应用，防断网护航
-                      </div>
+                    <div className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                      接管命令行、游戏与全部应用，防断网护航
                     </div>
                   </div>
-                  {takeoverMode === 'tun' && (
-                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
-                  )}
                 </div>
 
                 {!status.canUseTun && (
