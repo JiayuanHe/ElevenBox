@@ -186,6 +186,7 @@ export default function App() {
       await Promise.all([refreshState(), pollTelemetry()])
       notify('ok', mode === 'tun' ? '已切换为 TUN 全局接管模式' : '已切换为系统代理模式')
     } catch (err) {
+      await Promise.all([refreshState(), pollTelemetry()])
       notify('err', err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(false)

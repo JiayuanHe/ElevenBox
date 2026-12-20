@@ -224,9 +224,6 @@ func (r *Runner) StartWithOptions(opts StartOptions) error {
 		return nil
 	}
 
-	// Clean up any orphaned ElevenBox sing-box process left behind from a prior crash/force-kill
-	cleanupStaleOwnCore(corePath)
-
 	r.mu.Lock()
 	cmd := exec.Command(corePath, "run", "-c", cfgPath)
 	configureCommandWindow(cmd)
@@ -386,10 +383,11 @@ func (r *Runner) watchHelper(client *helper.Client, stopCh chan struct{}, lastSe
 // CleanupOrphans terminates any orphaned ElevenBox sing-box processes (used by emergency recovery).
 func (r *Runner) CleanupOrphans(customCorePath string) {
 	if corePath, ok := r.ResolveCorePath(customCorePath); ok {
-		cleanupStaleOwnCore(corePath)
 		r.mu.RLock()
 		hc := r.helperClient
+		cfgPath := filepath.Join(r.baseDir, "runtime-sing-box.json")
 		r.mu.RUnlock()
+		cleanupStaleOwnCore(corePath, cfgPath)
 		if hc != nil && hc.IsAvailable() {
 			_ = hc.Stop()
 		}

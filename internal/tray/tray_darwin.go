@@ -149,3 +149,20 @@ func ebTrayOnAction(action C.int) {
 		}
 	}
 }
+
+// SetBackground changes Dock visibility independently of the menu bar item.
+func SetBackground(background bool) {
+	if background {
+		C.ebTraySetBackground(1)
+	} else {
+		C.ebTraySetBackground(0)
+	}
+}
+
+func SetConnected(connected bool) {
+	if connected {
+		C.ebTraySetConnected(1)
+	} else {
+		C.ebTraySetConnected(0)
+	}
+}

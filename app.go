@@ -39,12 +39,15 @@ type App struct {
 	helperClient *helper.Client
 
 	mu              sync.RWMutex
+	sessionMu       sync.Mutex
 	connecting      bool
 	systemProxyOn   bool
 	tunActive       bool
 	activeMixedPort int
 	quitting        bool
 	justUpdated     bool
+	startHidden     bool
+	trayBusy        bool
 	healthStatus    string
 	lastError       string
 
@@ -96,6 +99,7 @@ func NewApp() *App {
 		app.healthStatus = "rolled_back"
 		app.lastError = fmt.Sprintf("内核意外退出，已自动恢复系统网络：%s", reason)
 		app.mu.Unlock()
+		tray.SetConnected(false)
 
 		if wasSysProxy {
 			_, _ = guard.DisableSystemProxySafe()
@@ -110,13 +114,7 @@ func NewApp() *App {
 		OnShow: func() {
 			app.ShowMainWindow()
 		},
-		OnToggleProxy: func() {
-			if app.runner.IsRunning() {
-				_ = app.Disconnect()
-			} else {
-				_ = app.Connect()
-			}
-		},
+		OnToggleProxy: app.toggleFromTray,
 		OnEmergency: func() {
 			_ = app.EmergencyNetworkRecover()
 		},
@@ -126,6 +124,30 @@ func NewApp() *App {
 	})
 
 	return app
+}
+
+func (a *App) toggleFromTray() {
+	a.mu.Lock()
+	if a.trayBusy || a.connecting || a.quitting {
+		a.mu.Unlock()
+		return
+	}
+	a.trayBusy = true
+	a.mu.Unlock()
+	defer func() { a.mu.Lock(); a.trayBusy = false; a.mu.Unlock() }()
+	var err error
+	if a.runner.IsRunning() {
+		err = a.Disconnect()
+	} else {
+		err = a.Connect()
+	}
+	if err != nil && !errors.Is(err, network.ErrTUNCancelled) {
+		a.runner.AddLog("warn", "tray", err.Error())
+		a.ShowMainWindow()
+		if a.ctx != nil {
+			_, _ = wailsRuntime.MessageDialog(a.ctx, wailsRuntime.MessageDialogOptions{Type: wailsRuntime.WarningDialog, Title: "代理切换未完成", Message: err.Error(), Buttons: []string{"确定"}})
+		}
+	}
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -140,9 +162,12 @@ func (a *App) startup(ctx context.Context) {
 		a.runner.AddLog("info", "updater", fmt.Sprintf("已成功完成在线更新，当前版本：%s", updater.CurrentVersion))
 	}
 
-	// Start native Windows system tray icon
+	// Start the native tray or menu bar item.
 	if a.trayMgr != nil {
 		a.trayMgr.Start()
+		if a.startHidden {
+			tray.SetBackground(true)
+		}
 	}
 
 	st := a.store.GetState()
@@ -174,7 +199,7 @@ func (a *App) startup(ctx context.Context) {
 				a.runner.AddLog("warn", "app", "开机自启跳过 TUN 自动连接（需管理员权限或安装 TUN 后台护航服务），可在主界面手动授权")
 			} else {
 				time.Sleep(600 * time.Millisecond)
-				if err := a.Connect(); err != nil {
+				if err := a.connect(false); err != nil {
 					a.runner.AddLog("warn", "app", fmt.Sprintf("启动自动连接未成功: %v", err))
 				}
 			}
@@ -208,8 +233,9 @@ func (a *App) beforeClose(ctx context.Context) (prevent bool) {
 		return false
 	}
 
-	if a.store.GetState().Settings.MinimizeToTray {
+	if runtime.GOOS == "darwin" || a.store.GetState().Settings.MinimizeToTray {
 		wailsRuntime.WindowHide(ctx)
+		tray.SetBackground(true)
 		return true
 	}
 	return false
@@ -220,6 +246,7 @@ func (a *App) ShowMainWindow() {
 	if a.ctx == nil {
 		return
 	}
+	tray.SetBackground(false)
 	wailsRuntime.WindowUnminimise(a.ctx)
 	wailsRuntime.WindowShow(a.ctx)
 	if runtime.GOOS == "darwin" {
@@ -230,6 +257,10 @@ func (a *App) ShowMainWindow() {
 // QuitApp truly terminates ElevenBox (invoked from system tray context menu).
 func (a *App) QuitApp() {
 	a.mu.Lock()
+	if a.quitting {
+		a.mu.Unlock()
+		return
+	}
 	a.quitting = true
 	a.mu.Unlock()
 
@@ -244,6 +275,9 @@ func (a *App) QuitApp() {
 }
 
 func (a *App) shutdown(_ context.Context) {
+	a.mu.Lock()
+	a.quitting = true
+	a.mu.Unlock()
 	if a.trayMgr != nil {
 		a.trayMgr.Stop()
 	}
@@ -335,9 +369,11 @@ func (a *App) GetLogs() []model.LogEntry {
 }
 
 // Connect performs one-click connection with optional auto-best node selection and anti-disconnect self-check.
-func (a *App) Connect() error {
+func (a *App) Connect() error { return a.connect(true) }
+
+func (a *App) connect(interactive bool) error {
 	a.mu.Lock()
-	if a.connecting {
+	if a.connecting || a.quitting {
 		a.mu.Unlock()
 		return errors.New("正在连接中，请稍候")
 	}
@@ -385,6 +421,16 @@ func (a *App) Connect() error {
 		selectedNode, _ = findNodeByID(state.Nodes, state.SelectedNodeID)
 	}
 
+	a.mu.RLock()
+	alreadyTUN := a.tunActive
+	a.mu.RUnlock()
+	if state.Settings.TunEnabled && !alreadyTUN {
+		path, _ := a.runner.ResolveCorePath(state.Settings.CorePath)
+		if err := network.CheckTUNConflicts(a.ctx, path, interactive); err != nil {
+			a.runner.AddLog("warn", "guard", err.Error())
+			return fmt.Errorf("%w: %w", errTUNPreflight, err)
+		}
+	}
 	isAdmin := network.IsAdmin()
 	useHelper := false
 	if state.Settings.TunEnabled && !isAdmin {
@@ -402,14 +448,15 @@ func (a *App) Connect() error {
 		}
 	}
 
-	if state.Settings.TunEnabled {
-		corePath, _ := a.runner.ResolveCorePath(state.Settings.CorePath)
-		if conflict := network.DetectConflictingProxy(corePath); conflict != "" {
-			msg := fmt.Sprintf("检测到其他代理冲突：%s。请先关闭 v2rayN / Clash 等软件的 TUN 模式后再开启 ElevenBox TUN", conflict)
-			a.runner.AddLog("warn", "guard", msg)
-			a.setError(msg)
-			return errors.New(msg)
-		}
+	// Serialize core replacement with final shutdown. Never wait for user
+	// confirmation under this lock, and do not start a new core after Quit.
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	a.mu.RLock()
+	quitting := a.quitting
+	a.mu.RUnlock()
+	if quitting {
+		return errors.New("应用正在退出")
 	}
 
 	// Stop current managed process & clean any orphaned ElevenBox sing-box before checking ports
@@ -418,7 +465,9 @@ func (a *App) Connect() error {
 	}
 	a.mu.Lock()
 	a.systemProxyOn = false
+	a.tunActive = false
 	a.mu.Unlock()
+	tray.SetConnected(false)
 	if err := a.runner.Stop(); err != nil {
 		return err
 	}
@@ -539,12 +588,16 @@ func (a *App) Connect() error {
 	a.healthStatus = healthStatus
 	a.lastError = ""
 	a.mu.Unlock()
+	tray.SetConnected(true)
 
 	return nil
 }
 
 // Disconnect stops sing-box and restores OS system proxy cleanly.
 func (a *App) Disconnect() error {
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	tray.SetConnected(false)
 	a.store.Flush()
 	a.mu.Lock()
 	wasSysProxy := a.systemProxyOn
@@ -1271,10 +1324,13 @@ func (a *App) TestNode(nodeID string) (model.Node, error) {
 	return tested, err
 }
 
+var errTUNPreflight = errors.New("TUN 启动前检查未完成")
+
 // SetProxyTakeoverMode switches cleanly between mutually exclusive proxy modes: "system", "tun", or "local".
 // When switching to "tun" without admin rights or an active Helper service, it automatically installs the
 // background Helper service with a single OS authorization prompt so the GUI never needs to restart as admin.
 func (a *App) SetProxyTakeoverMode(mode string) error {
+	previous := a.store.GetState().Settings
 	switch mode {
 	case "system":
 		err := a.store.Update(func(s *model.AppState) {
@@ -1310,7 +1366,15 @@ func (a *App) SetProxyTakeoverMode(mode string) error {
 	}
 
 	if a.runner.IsRunning() {
-		return a.Connect()
+		err := a.Connect()
+		if errors.Is(err, errTUNPreflight) {
+			rollback := a.store.Update(func(s *model.AppState) {
+				s.Settings.SystemProxy = previous.SystemProxy
+				s.Settings.TunEnabled = previous.TunEnabled
+			})
+			return errors.Join(err, rollback)
+		}
+		return err
 	}
 	return nil
 }
@@ -1508,6 +1572,9 @@ func (a *App) UpdateSettings(settings model.AppSettings) error {
 
 // EmergencyNetworkRecover stops the core, cleans orphaned core processes, resets OS proxy, and flushes DNS cache.
 func (a *App) EmergencyNetworkRecover() model.EmergencyResult {
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	tray.SetConnected(false)
 	_ = a.runner.Stop()
 	a.runner.CleanupOrphans(a.store.GetState().Settings.CorePath)
 	a.mu.Lock()

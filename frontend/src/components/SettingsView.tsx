@@ -592,13 +592,14 @@ export function SettingsView({
               </div>
               <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 {isMac
-                  ? '关闭窗口隐藏到顶部菜单栏，通过菜单栏图标退出'
+                  ? '关闭窗口或从 Dock 退出后保留菜单栏。单击菜单栏图标开关代理，右键或按住 Control 单击可显示窗口或彻底退出。'
                   : '点右上角 × 缩小到右下角托盘，右键托盘才退出'}
               </div>
             </div>
             <input
               type="checkbox"
-              checked={settings.minimizeToTray}
+              disabled={isMac}
+              checked={isMac || settings.minimizeToTray}
               onChange={(e) => patch({ minimizeToTray: e.target.checked })}
               className="h-4 w-4 shrink-0 accent-emerald-500"
             />

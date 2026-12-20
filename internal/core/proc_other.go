@@ -6,4 +6,4 @@ import "os/exec"
 
 func configureCommandWindow(_ *exec.Cmd) {}
 
-func cleanupStaleOwnCore(_ string) {}
+func cleanupStaleOwnCore(_, _ string) {}

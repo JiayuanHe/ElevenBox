@@ -71,6 +71,7 @@ func main() {
 
 	app := NewApp()
 	app.justUpdated = justUpdated
+	app.startHidden = startHidden
 
 	distFS, err := fs.Sub(assets, "frontend/dist")
 	if err != nil {

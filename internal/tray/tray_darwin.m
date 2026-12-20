@@ -5,11 +5,14 @@
 
 @interface EBTrayDelegate : NSObject <NSMenuDelegate>
 @property (nonatomic, retain) NSMenuItem *toggleItem;
+@property (nonatomic, retain) NSMenu *actions;
 @end
 
 @implementation EBTrayDelegate
 
 - (void)dealloc {
+    [_actions setDelegate:nil];
+    [_actions release];
     [_toggleItem release];
     [super dealloc];
 }
@@ -20,6 +23,17 @@
         int connected = ebTrayIsConnected();
         [self.toggleItem setTitle:(connected ? @"断开当前代理" : @"一键开启代理")];
     }
+}
+
+- (void)onStatusClick:(NSStatusBarButton *)button {
+    NSEvent *event = [NSApp currentEvent];
+    if (event.type == NSEventTypeRightMouseUp || (event.modifierFlags & NSEventModifierFlagControl)) {
+        [self.actions popUpMenuPositioningItem:nil
+                                   atLocation:NSMakePoint(0, NSMaxY(button.bounds))
+                                       inView:button];
+        return;
+    }
+    ebTrayOnAction(EB_TRAY_TOGGLE);
 }
 
 - (void)onShow:(id)sender {
@@ -76,7 +90,7 @@ void ebTrayStart(const void *iconBytes, int iconLen) {
             gStatusItem = item;
 
             if (item.button != nil) {
-                [item.button setToolTip:@"ElevenBox — 后台运行中"];
+                [item.button setToolTip:@"ElevenBox · 单击开启代理，右键显示菜单"];
                 NSImage *img = ebCreateTrayImage(iconData);
                 if (img != nil) {
                     [item.button setImage:img];
@@ -116,17 +130,43 @@ void ebTrayStart(const void *iconBytes, int iconLen) {
 
             [menu addItem:[NSMenuItem separatorItem]];
 
-            NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"退出 ElevenBox"
+            NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"彻底退出 ElevenBox"
                                                              action:@selector(onQuit:)
-                                                      keyEquivalent:@"q"];
+                                                      keyEquivalent:@""];
             [quitItem setTarget:delegate];
             [menu addItem:quitItem];
             [quitItem release];
 
-            [item setMenu:menu];
+            // A directly attached menu consumes the primary click.
+            delegate.actions = menu;
+            [item.button setTarget:delegate];
+            [item.button setAction:@selector(onStatusClick:)];
+            [item.button sendActionOn:(NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp)];
             [menu release];
         });
     }
+}
+
+void ebTraySetBackground(int background) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (background) {
+            if (gStatusItem != nil) {
+                [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+            }
+        } else {
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+            [NSApp activateIgnoringOtherApps:YES];
+        }
+    });
+}
+
+void ebTraySetConnected(int connected) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSStatusBarButton *button = gStatusItem.button;
+        [button setToolTip:connected ? @"ElevenBox · 已连接，单击断开，右键显示菜单"
+                                     : @"ElevenBox · 单击开启代理，右键显示菜单"];
+        [button setAppearsDisabled:!connected];
+    });
 }
 
 void ebTrayStop(void) {

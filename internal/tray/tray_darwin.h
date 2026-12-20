@@ -10,6 +10,8 @@
 
 void ebTrayStart(const void *iconBytes, int iconLen);
 void ebTrayStop(void);
+void ebTraySetBackground(int background);
+void ebTraySetConnected(int connected);
 void ebTrayUpdateIcon(const void *iconBytes, int iconLen);
 
 extern int ebTrayIsConnected(void);
