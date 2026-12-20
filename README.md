@@ -74,6 +74,8 @@
 
 **[下载最新正式版](https://github.com/JiayuanHe/ElevenBox/releases/latest)** · [下载预发布版](https://github.com/JiayuanHe/ElevenBox/releases/tag/release-latest)
 
+**v0.4.9（本地构建）** 改进订阅及配置预览的凭据保护、数据目录切换、设置保存和批量刷新结果提示。
+
 **v0.4.8** 允许在检测到其他代理时自行选择如何开启 TUN。macOS 支持从 Dock 退出到后台，直接从菜单栏开关代理。
 
 预发布包包含 Windows x64 单文件和便携压缩包，以及 Apple Silicon 和 Intel Mac 的 DMG、ZIP。下载后可与同一发布页的 `SHA256SUMS.txt` 核对。预发布通道会随 `release` 分支更新。

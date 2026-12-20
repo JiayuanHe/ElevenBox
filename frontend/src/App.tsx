@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { displayError, serialQueue } from './lib/safety'
 import { Activity, ArrowUpCircle, Gauge, Globe, Moon, Settings, Split, Sun } from 'lucide-react'
 import type {
   AppSettings,
@@ -60,8 +61,18 @@ export default function App() {
   const [logs, setLogs] = useState<LogEntry[]>([])
   const [trafficHistory, setTrafficHistory] = useState<DailyTrafficRecord[]>([])
   const [dataDirInfo, setDataDirInfo] = useState<DataDirInfo | null>(null)
-  const [appVersion, setAppVersion] = useState<string>('v0.1.0')
-  const [lanIp, setLanIp] = useState<string>('127.0.0.1')
+  const [appVersion, setAppVersion] = useState('未知')
+  const [lanIp, setLanIp] = useState('')
+  const [loadError, setLoadError] = useState('')
+  const [statusError, setStatusError] = useState('正在读取运行状态')
+  const [monitorError, setMonitorError] = useState('')
+  const [directoryNotice, setDirectoryNotice] = useState('')
+  const [refreshFailures, setRefreshFailures] = useState<string[]>([])
+  const [write] = useState(serialQueue)
+  const [sample] = useState(serialQueue)
+  const stateRevision = useRef(0)
+  const version = useRef(0)
+  const serviceBusy = useRef(false)
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress>({
     status: 'idle',
     downloadedBytes: 0,
@@ -94,6 +105,7 @@ export default function App() {
   }, [isLightTheme])
 
   const notify = useCallback((type: 'ok' | 'err', text: string) => {
+    if (type === 'err') text = displayError(text)
     setToast({ type, text })
     setTimeout(() => {
       setToast((prev) => (prev?.text === text ? null : prev))
@@ -101,62 +113,89 @@ export default function App() {
   }, [])
 
   const refreshState = useCallback(async () => {
-    const [s, dir, ver, upd, ip] = await Promise.all([
-      bridge.getState(),
-      bridge.getDataDirInfo(),
-      bridge.getAppVersion(),
-      bridge.getUpdateProgress(),
-      bridge.getLocalLanIp(),
+    const revision = ++stateRevision.current
+    try {
+      const next = await bridge.getState()
+      if (revision !== stateRevision.current) return
+      setState(next)
+      setLoadError('')
+    } catch (err) {
+      if (revision === stateRevision.current) setLoadError(displayError(err) || '读取配置失败')
+    }
+  }, [])
+
+  const refreshMetadata = useCallback(async () => {
+    const revision = ++version.current
+    const [dir, ver, ip] = await Promise.all([
+      bridge.getDataDirInfo().catch(() => null),
+      bridge.getAppVersion().catch(() => '未知'),
+      bridge.getLocalLanIp().catch(() => ''),
     ])
-    setState(s)
-    setTrafficHistory(s.trafficHistory ?? [])
+    if (revision !== version.current) return
     setDataDirInfo(dir)
     setAppVersion(ver)
-    setUpdateProgress(upd)
     setLanIp(ip)
   }, [])
 
-  const pollTelemetry = useCallback(async () => {
-    const [st, upd] = await Promise.all([
-      bridge.getRuntimeStatus(),
-      bridge.getUpdateProgress(),
-    ])
-    setStatus(st)
-    setUpdateProgress(upd)
-    setDownHistory((prev) => [...prev.slice(1), st.downloadSpeed])
-    setUpHistory((prev) => [...prev.slice(1), st.uploadSpeed])
-    if (tab === 'dashboard') {
-      const hist = await bridge.getTrafficHistory()
-      setTrafficHistory(hist)
+  const pollTelemetry = useCallback(() => sample(async () => {
+    // A user action must get a new sample, even when a timer request is in flight.
+    let current: RuntimeStatus | undefined
+    try {
+      current = await bridge.getRuntimeStatus()
+      setStatus(current)
+      setStatusError('')
+      const { downloadSpeed, uploadSpeed } = current
+      setDownHistory(prev => [...prev.slice(1), downloadSpeed])
+      setUpHistory(prev => [...prev.slice(1), uploadSpeed])
+    } catch (err) {
+      setStatusError('运行状态未知，' + displayError(err))
     }
-    if (tab === 'monitor') {
-      const [c, l] = await Promise.all([bridge.getConnections(), bridge.getLogs()])
-      setConnections(c)
-      setLogs(l)
+    try {
+      setUpdateProgress(await bridge.getUpdateProgress())
+    } catch {
+      setUpdateProgress(prev => ({ ...prev, status: 'error', error: '无法读取更新进度' }))
     }
-  }, [tab])
+    try {
+      if (tab === 'dashboard') setTrafficHistory(await bridge.getTrafficHistory())
+      if (tab === 'monitor') {
+        const [connections, logs] = await Promise.all([bridge.getConnections(), bridge.getLogs()])
+        setConnections(connections)
+        setLogs(logs)
+        setMonitorError(current?.telemetryError || '')
+      }
+    } catch (err) {
+      if (tab === 'monitor') setMonitorError(displayError(err))
+      else notify('err', '无法刷新流量统计')
+    }
+    return current
+  }), [tab, sample, notify])
 
   useEffect(() => {
-    void refreshState()
-    void pollTelemetry()
-  }, [refreshState, pollTelemetry])
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      void pollTelemetry()
-    }, 1000)
-    return () => clearInterval(timer)
-  }, [pollTelemetry])
+    void refreshMetadata()
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout>
+    let round = 0
+    const tick = async () => {
+      // Periodic snapshots also pick up automatic failover and subscription refreshes.
+      await Promise.all([pollTelemetry(), round++ % 2 === 0 && refreshState()])
+      if (!stopped) timer = setTimeout(tick, 1000)
+    }
+    void tick()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+  }, [refreshMetadata, refreshState, pollTelemetry])
 
   const handleToggleConnect = async () => {
     setBusy(true)
     try {
       if (status.connected) {
         await bridge.disconnect()
-        notify('ok', '已断开代理并恢复直连网络')
+        notify('ok', '已停止代理内核，请确认系统网络状态')
       } else {
         await bridge.connect()
-        notify('ok', '已开启代理，防断网自检通过')
+        notify('ok', '连接操作已完成，请查看当前接管与自检状态')
       }
       await Promise.all([refreshState(), pollTelemetry()])
     } catch (err) {
@@ -166,7 +205,7 @@ export default function App() {
     }
   }
 
-  const handleChangeMode = async (mode: RoutingMode) => {
+  const handleChangeMode = (mode: RoutingMode) => write(async () => {
     try {
       await bridge.setRoutingMode(mode)
       await refreshState()
@@ -177,7 +216,7 @@ export default function App() {
     } catch (err) {
       notify('err', String(err))
     }
-  }
+  })
 
   const handleChangeTakeoverMode = async (mode: ProxyTakeoverMode) => {
     setBusy(true)
@@ -193,60 +232,45 @@ export default function App() {
     }
   }
 
-  const handleInstallTunHelper = async () => {
+  const runServiceAction = async (action: () => Promise<void>, success: string) => {
+    if (busy || serviceBusy.current) return
+    if (status.connected && !window.confirm('操作可能先断开当前连接，取消系统授权也可能需要手动重连。确定继续？')) return
+    serviceBusy.current = true
     setBusy(true)
     try {
-      await bridge.installTunHelper()
-      await Promise.all([refreshState(), pollTelemetry()])
-      notify('ok', 'TUN 后台服务已就绪，使用内置内核时无需重启客户端')
+      await action()
+      notify('ok', success)
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : String(err))
+      notify('err', displayError(err))
     } finally {
+      await Promise.all([refreshState(), pollTelemetry()])
+      serviceBusy.current = false
       setBusy(false)
     }
   }
 
-  const handleUninstallTunHelper = async () => {
-    setBusy(true)
+  const handleInstallTunHelper = () => runServiceAction(bridge.installTunHelper, 'TUN 后台服务已就绪')
+  const handleUninstallTunHelper = () => runServiceAction(bridge.uninstallTunHelper, '已卸载 TUN 后台服务')
+  const handleRelaunchAsAdmin = () => runServiceAction(bridge.relaunchAsAdmin, '正在以管理员权限重启 ElevenBox…')
+
+  const handleUpdateSettings = (patch: Partial<AppSettings>) => write(async () => {
     try {
-      await bridge.uninstallTunHelper()
-      await Promise.all([refreshState(), pollTelemetry()])
-      notify('ok', '已卸载 TUN 后台护航服务')
+      const latest = await bridge.getState()
+      await bridge.updateSettings({ ...latest.settings, ...patch })
+      notify('ok', '设置已更新')
+      return true
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : String(err))
+      notify('err', displayError(err))
+      return false
     } finally {
-      setBusy(false)
-    }
-  }
-
-  const handleRelaunchAsAdmin = async () => {
-    try {
-      await bridge.relaunchAsAdmin()
-      notify('ok', '正在以管理员权限重启 ElevenBox...')
-    } catch (err) {
-      notify('err', err instanceof Error ? err.message : String(err))
-    }
-  }
-
-  const handleUpdateSettings = async (next: AppSettings) => {
-    try {
-      const prevTheme = state?.settings.theme
-      await bridge.updateSettings(next)
       await refreshState()
-      if (prevTheme && prevTheme !== next.theme) {
-        notify('ok', next.theme === 'light' ? '已切换为白天（白色）主题' : '已切换为夜晚（暗色）主题')
-      } else {
-        notify('ok', '设置已更新')
-      }
-    } catch (err) {
-      notify('err', String(err))
     }
-  }
+  })
 
   const handleQuickToggleTheme = () => {
     if (!state) return
     const nextTheme = state.settings.theme === 'light' ? 'dark' : 'light'
-    void handleUpdateSettings({ ...state.settings, theme: nextTheme })
+    void handleUpdateSettings({ theme: nextTheme })
   }
 
   const handleImport = async (name: string, content: string) => {
@@ -254,8 +278,10 @@ export default function App() {
       const count = await bridge.importContent(name, content)
       await refreshState()
       notify('ok', `成功导入 ${count} 个节点`)
+      return true
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : String(err))
+      notify('err', displayError(err))
+      return false
     }
   }
 
@@ -270,10 +296,23 @@ export default function App() {
   }
 
   const handleRefreshAllSubs = async () => {
+    setRefreshFailures([])
     try {
-      const count = await bridge.refreshAllSubscriptions()
+      const snapshot = await bridge.getState()
+      if (!snapshot.subscriptions.some(sub => sub.url?.trim())) {
+        await refreshState()
+        notify('ok', '当前没有可刷新的远程订阅链接')
+        return
+      }
+      const { count, failures } = await bridge.refreshAllSubscriptions()
+      // This desktop version also uses the empty-list message for a zero-node result.
+      const diagnostics = failures?.filter(message => message.trim() !== '当前没有可刷新的远程订阅链接')
+      setRefreshFailures(diagnostics?.map(displayError) ?? [])
       await refreshState()
-      notify('ok', `全部远程订阅已刷新，共更新 ${count} 个节点`)
+      if (diagnostics?.length) notify('err', `更新了 ${count} 个节点，请查看刷新诊断`)
+      else if (!failures) notify('ok', `更新了 ${count} 个节点，各组结果请查看诊断日志`)
+      else if (count === 0) notify('ok', '本次未更新节点，各组结果请查看诊断日志')
+      else notify('ok', `更新了 ${count} 个节点`)
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err))
     }
@@ -282,13 +321,17 @@ export default function App() {
   const handleUpdateSub = async (subId: string, newName: string, newUrl: string) => {
     const prevUrl = state?.subscriptions.find((s) => s.id === subId)?.url?.trim() ?? ''
     try {
+      if (newUrl && state?.subscriptions.some(s => s.id !== subId &&
+          s.url?.trim().toLowerCase() === newUrl.toLowerCase())) {
+        throw new Error('该订阅链接已用于其他分组')
+      }
       await bridge.updateSubscription(subId, newName, newUrl)
       await Promise.all([refreshState(), pollTelemetry()])
       const urlChanged = newUrl.trim() !== prevUrl
       notify(
         'ok',
         urlChanged
-          ? `分组「${newName}」已保存，点击「刷新订阅」即可按新链接拉取节点`
+          ? newUrl ? `分组「${newName}」已保存，刷新订阅可拉取新节点` : '已改为本地分组'
           : `分组已更新为「${newName}」，节点与流量统计已同步`,
       )
     } catch (err) {
@@ -298,12 +341,16 @@ export default function App() {
   }
 
   const handleDeleteSub = async (subId: string) => {
+    if (!window.confirm('确定删除整组节点？此操作无法撤销。')) return false
     try {
+      await checkActiveNode(node => node.subscriptionId === subId)
       await bridge.deleteSubscription(subId)
       await refreshState()
       notify('ok', '已删除该分组及其节点')
+      return true
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : String(err))
+      notify('err', displayError(err))
+      return false
     }
   }
 
@@ -326,12 +373,29 @@ export default function App() {
     }
   }
 
-  const handleDeleteNode = async (id: string) => {
-    await bridge.deleteNode(id)
-    await refreshState()
+  const checkActiveNode = async (matches: (node: AppState['nodes'][number]) => boolean) => {
+    const [snapshot, runtime] = await Promise.all([bridge.getState(), bridge.getRuntimeStatus()])
+    if (runtime.connecting || (runtime.connected &&
+        snapshot.nodes.some(node => node.id === runtime.activeNodeId && matches(node)))) {
+      throw new Error('请先断开代理或切换到其他节点，再删除正在使用的节点')
+    }
   }
 
+  const handleDeleteNode = async (id: string) => {
+    if (!window.confirm('确定删除此节点？此操作无法撤销。')) return
+    try {
+      await checkActiveNode(node => node.id === id)
+      await bridge.deleteNode(id)
+      await refreshState()
+    } catch (err) {
+      notify('err', displayError(err))
+    }
+  }
+
+  const testing = testingMode !== 'idle' || testingNodeId !== null
+
   const handleTestLatencyGroup = async (subId: string) => {
+    if (testing) return
     setTestingMode('latency')
     try {
       await bridge.testLatencyGroup(subId)
@@ -345,6 +409,7 @@ export default function App() {
   }
 
   const handleTestSpeedGroup = async (subId: string) => {
+    if (testing) return
     setTestingMode('speed')
     try {
       await bridge.testSpeedGroup(subId)
@@ -358,6 +423,7 @@ export default function App() {
   }
 
   const handleTestSingle = async (id: string) => {
+    if (testing) return
     setTestingNodeId(id)
     try {
       await bridge.testNode(id)
@@ -371,11 +437,13 @@ export default function App() {
   }
 
   const handleSelectFastest = async () => {
-    setTestingMode('speed')
+    if (testing || !state?.nodes.length) return
+    const latencyOnly = state.nodes.length > 6
+    setTestingMode(latencyOnly ? 'latency' : 'speed')
     try {
       await bridge.selectFastestNode()
       await refreshState()
-      notify('ok', '已根据延迟与真实网速自动优选最快节点')
+      notify('ok', latencyOnly ? '已按全局延迟测试结果优选节点' : '已完成全局节点优选')
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err))
     } finally {
@@ -383,36 +451,45 @@ export default function App() {
     }
   }
 
-  const handleUpdateRouting = async (cfg: RoutingConfig) => {
+  const handleUpdateRouting = (mutate: (cfg: RoutingConfig) => RoutingConfig) => write(async () => {
     try {
-      await bridge.updateRouting(cfg)
-      await refreshState()
-      notify('ok', '分流规则已保存并生效')
+      const latest = await bridge.getState()
+      await bridge.updateRouting(mutate(latest.routing))
+      notify('ok', '分流配置已保存，仅直连模式下自定义规则暂停')
+      return true
     } catch (err) {
-      notify('err', String(err))
+      notify('err', displayError(err))
+      return false
+    } finally {
+      await refreshState()
     }
-  }
+  })
 
   const handleQuickAddRule = async (host: string, action: 'direct' | 'proxy' | 'block') => {
     try {
-      await bridge.quickAddRule(host, action)
+      await write(() => bridge.quickAddRule(host, action))
       await refreshState()
       const label = action === 'direct' ? '白名单（直连）' : action === 'proxy' ? '黑名单（代理）' : '屏蔽拦截'
-      notify('ok', `已将 ${host} 加入${label}并生效`)
+      notify('ok', `已将 ${host} 加入${label}` + (status.routingMode === 'direct' ? '，请切回智能分流后使用' : ''))
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err))
     }
   }
 
   const handleEmergencyRecover = async () => {
-    const res = await bridge.emergencyNetworkRecover()
-    await pollTelemetry()
-    notify(res.success ? 'ok' : 'err', res.message)
+    try {
+      const res = await bridge.emergencyNetworkRecover()
+      notify(res.success ? 'ok' : 'err', res.message)
+    } catch (err) {
+      notify('err', displayError(err))
+    } finally {
+      await pollTelemetry()
+    }
   }
 
   const handleRefreshTrafficHistory = async () => {
     try {
-      const [hist] = await Promise.all([bridge.getTrafficHistory(), pollTelemetry()])
+      const hist = await bridge.getTrafficHistory()
       setTrafficHistory(hist)
       notify('ok', '流量统计数据已刷新')
     } catch (err) {
@@ -421,9 +498,15 @@ export default function App() {
   }
 
   const handleResetTrafficHistory = async () => {
-    await bridge.resetTrafficHistory()
-    setTrafficHistory([])
-    notify('ok', '历史流量统计已清空')
+    try {
+      await bridge.resetTrafficHistory()
+      setTrafficHistory([])
+      notify('ok', '历史流量统计已清空')
+      return true
+    } catch (err) {
+      notify('err', displayError(err))
+      return false
+    }
   }
 
   const handleResetGroupTrafficHistory = async (groupId: string, groupName: string) => {
@@ -432,8 +515,10 @@ export default function App() {
       const hist = await bridge.getTrafficHistory()
       setTrafficHistory(hist)
       notify('ok', `已清空分组「${groupName}」的流量统计`)
+      return true
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : String(err))
+      notify('err', displayError(err))
+      return false
     }
   }
 
@@ -445,25 +530,23 @@ export default function App() {
     }
   }
 
-  const handleSwitchDataDir = async (newDir: string, migrateData: boolean) => {
+  const changeDirectory = (path: string | null, migrate: boolean) => write(async () => {
+    setDirectoryNotice('')
     try {
-      const res = await bridge.switchDataDir(newDir, migrateData)
-      await Promise.all([refreshState(), pollTelemetry()])
-      notify('ok', res.message)
+      const result = path === null
+        ? await bridge.resetDefaultDataDir(migrate)
+        : await bridge.switchDataDir(path, migrate)
+      if (!result.success) throw new Error(result.message || '未能切换数据目录')
+      // A committed directory switch can carry a reconnect warning. Keep it visible.
+      setDirectoryNotice(result.message || '目录已切换，请查看连接状态')
+      return true
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : String(err))
+      notify('err', displayError(err))
+      return false
+    } finally {
+      await Promise.all([refreshState(), refreshMetadata(), pollTelemetry()])
     }
-  }
-
-  const handleResetDefaultDataDir = async (migrateData: boolean) => {
-    try {
-      const res = await bridge.resetDefaultDataDir(migrateData)
-      await Promise.all([refreshState(), pollTelemetry()])
-      notify('ok', res.message)
-    } catch (err) {
-      notify('err', err instanceof Error ? err.message : String(err))
-    }
-  }
+  })
 
   const handleCheckForUpdate = async () => {
     setCheckingUpdate(true)
@@ -472,13 +555,11 @@ export default function App() {
       const prog = await bridge.getUpdateProgress()
       setUpdateProgress(prog)
       if (info.hasUpdate) {
-        notify('ok', `发现新版本 ${info.latestVersion}，可一键下载更新`)
+        notify('ok', `发现新版本 ${info.latestVersion}，请查看可用更新方式`)
       } else {
         notify('ok', `当前已是最新版本 (${info.currentVersion})`)
       }
     } catch (err) {
-      const prog = await bridge.getUpdateProgress()
-      setUpdateProgress(prog)
       notify('err', err instanceof Error ? err.message : String(err))
     } finally {
       setCheckingUpdate(false)
@@ -490,10 +571,8 @@ export default function App() {
       await bridge.downloadAndInstallUpdate()
       const prog = await bridge.getUpdateProgress()
       setUpdateProgress(prog)
-      notify('ok', '开始从 GitHub 下载新版本，完成后将自动替换并重启')
+      notify('ok', '已提交更新请求，请查看下载和安装进度')
     } catch (err) {
-      const prog = await bridge.getUpdateProgress()
-      setUpdateProgress(prog)
       notify('err', err instanceof Error ? err.message : String(err))
     }
   }
@@ -509,7 +588,11 @@ export default function App() {
   if (!state) {
     return (
       <div className="flex h-screen items-center justify-center bg-slate-50 text-sm text-slate-500 dark:bg-slate-950 dark:text-slate-400">
-        正在加载 ElevenBox...
+        {loadError ? (
+          <div role="alert">无法加载配置：{loadError}
+            <button className="ml-3 underline" onClick={() => void refreshState()}>重试</button>
+          </div>
+        ) : '正在加载 ElevenBox...'}
       </div>
     )
   }
@@ -607,12 +690,12 @@ export default function App() {
               <span className="flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-100">
                 <span
                   className={`h-2 w-2 rounded-full ${
-                    status.connected
+                    !statusError && status.connected
                       ? 'bg-emerald-500 shadow-[0_0_8px_#10b981] dark:bg-emerald-400'
                       : 'bg-slate-300 dark:bg-slate-600'
                   }`}
                 />
-                {status.connected ? '已连接' : '未连接'}
+                  {statusError ? '未知' : status.connecting ? '连接中' : status.connected ? '已连接' : '未连接'}
               </span>
             </div>
             <div className="mt-1.5 truncate text-[11px] text-slate-500">
@@ -625,6 +708,11 @@ export default function App() {
       {/* Main Content */}
       <main className="relative flex-1 overflow-y-auto px-7 py-6">
         <div className="mx-auto max-w-5xl">
+          {(loadError || statusError || status.lastError) && (
+            <div role="alert" className="mb-3 break-all rounded-lg bg-amber-100 p-3 text-xs text-amber-900">
+              {[loadError, statusError, status.lastError].filter(Boolean).map(displayError).join(' · ')}
+            </div>
+          )}
           {tab === 'dashboard' && (
             <DashboardView
               state={state}
@@ -633,6 +721,8 @@ export default function App() {
               downHistory={downHistory}
               upHistory={upHistory}
               busy={busy}
+              statusUnknown={!!statusError}
+              testing={testing}
               onToggleConnect={handleToggleConnect}
               onChangeMode={handleChangeMode}
               onChangeTakeoverMode={handleChangeTakeoverMode}
@@ -648,6 +738,7 @@ export default function App() {
           )}
           {tab === 'nodes' && (
             <NodesView
+              refreshFailures={refreshFailures}
               nodes={state.nodes}
               subscriptions={state.subscriptions}
               selectedNodeId={state.selectedNodeId}
@@ -681,6 +772,7 @@ export default function App() {
           )}
           {tab === 'monitor' && (
             <MonitorView
+              error={statusError || monitorError}
               connections={connections}
               logs={logs}
               onQuickAddRule={handleQuickAddRule}
@@ -688,6 +780,8 @@ export default function App() {
           )}
           {tab === 'settings' && (
             <SettingsView
+              busy={busy || !!statusError}
+              directoryNotice={directoryNotice}
               settings={state.settings}
               status={status}
               dataDirInfo={dataDirInfo}
@@ -702,8 +796,8 @@ export default function App() {
               onEmergencyRecover={handleEmergencyRecover}
               onOpenDataDir={handleOpenDataDir}
               onBrowseDataDir={() => bridge.browseDataDir()}
-              onSwitchDataDir={handleSwitchDataDir}
-              onResetDefaultDataDir={handleResetDefaultDataDir}
+              onSwitchDataDir={changeDirectory}
+              onResetDefaultDataDir={migrate => changeDirectory(null, migrate)}
               onCheckForUpdate={handleCheckForUpdate}
               onDownloadAndInstallUpdate={handleDownloadAndInstallUpdate}
               onOpenReleasePage={handleOpenReleasePage}
@@ -714,7 +808,8 @@ export default function App() {
         {/* Floating Toast */}
         {toast && (
           <div
-            className={`fixed bottom-5 right-5 z-50 rounded-xl border px-4 py-2.5 text-sm font-medium shadow-xl backdrop-blur-md ${
+            role="status"
+            className={`fixed bottom-5 right-5 z-[100] max-w-lg break-all rounded-xl border px-4 py-2.5 text-sm font-medium shadow-xl backdrop-blur-md ${
               toast.type === 'ok'
                 ? 'border-emerald-200 bg-white/95 text-emerald-700 dark:border-emerald-500/40 dark:bg-slate-900/95 dark:text-emerald-300'
                 : 'border-rose-200 bg-white/95 text-rose-600 dark:border-rose-500/40 dark:bg-slate-900/95 dark:text-rose-300'

@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { copyText, validCIDR } from '../lib/safety'
 import {
   AlertCircle,
   AppWindow,
@@ -26,7 +27,7 @@ import type {
 interface Props {
   routing: RoutingConfig
   tunEnabled: boolean
-  onUpdateRouting: (cfg: RoutingConfig) => void
+  onUpdateRouting: (mutate: (current: RoutingConfig) => RoutingConfig) => Promise<boolean>
   onChangeMode: (mode: RoutingMode) => void
   onTestDomain: (input: string) => Promise<RouteTestResult>
   onPreviewConfig: () => Promise<string>
@@ -86,6 +87,8 @@ export function RoutingView({
   const [action, setAction] = useState<RuleAction>('direct')
   const [note, setNote] = useState('')
   const [previewJson, setPreviewJson] = useState<string | null>(null)
+  const [previewError, setPreviewError] = useState(false)
+  const [previewCopyNotice, setPreviewCopyNotice] = useState('')
   const [builtinGroups, setBuiltinGroups] = useState<BuiltinDomainGroup[] | null>(null)
   const [builtinSearch, setBuiltinSearch] = useState('')
   const [processList, setProcessList] = useState<string[] | null>(null)
@@ -95,12 +98,20 @@ export function RoutingView({
   const [testInput, setTestInput] = useState('')
   const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent)
   const [testResult, setTestResult] = useState<RouteTestResult | null>(null)
+  const [ruleError, setRuleError] = useState('')
+  const [adding, setAdding] = useState(false)
+  const testRevision = useRef(0)
+  const routingKey = JSON.stringify(routing)
+  useEffect(() => {
+    testRevision.current++
+    setTestResult(null)
+  }, [routingKey, testInput])
 
   const ruleFinalAction = routing.ruleFinalAction === 'direct' ? 'direct' : 'proxy'
   const isDefaultDirect = routing.mode === 'rule' && ruleFinalAction === 'direct'
 
   const setDefaultPolicy = (next: 'proxy' | 'direct') => {
-    onUpdateRouting({ ...routing, ruleFinalAction: next })
+    void onUpdateRouting(current => ({ ...current, ruleFinalAction: next }))
     if (next === 'direct') {
       setAction('proxy')
     }
@@ -120,13 +131,18 @@ export function RoutingView({
   }
 
   const toggleFlag = (key: 'bypassLan' | 'bypassCn' | 'blockAds') => {
-    onUpdateRouting({ ...routing, [key]: !routing[key] })
+    void onUpdateRouting(current => ({ ...current, [key]: !current[key] }))
   }
 
-  const addRule = (e: React.FormEvent) => {
+  const addRule = async (e: React.FormEvent) => {
     e.preventDefault()
     const cleaned = cleanInputPreview(matchType, value)
-    if (!cleaned) return
+    if (adding) return
+    if (!cleaned || (matchType === 'ip_cidr' && !validCIDR(cleaned))) {
+      setRuleError(matchType === 'ip_cidr' ? '请输入有效的 IPv4 或 IPv6 网段和前缀长度' : '请输入有效的规则值')
+      return
+    }
+    setRuleError('')
     const newRule: RoutingRule = {
       id: `rule-${Date.now()}`,
       enabled: true,
@@ -135,43 +151,70 @@ export function RoutingView({
       action,
       note: note.trim() || undefined,
     }
-    onUpdateRouting({
-      ...routing,
-      customRules: [newRule, ...routing.customRules],
-    })
-    setValue('')
-    setNote('')
+    setAdding(true)
+    try {
+      const saved = await onUpdateRouting(current => ({
+        ...current,
+        customRules: [newRule, ...current.customRules],
+      }))
+      if (saved) {
+        setValue('')
+        setNote('')
+      }
+    } finally {
+      setAdding(false)
+    }
   }
 
   const toggleRule = (id: string) => {
-    onUpdateRouting({
-      ...routing,
-      customRules: routing.customRules.map((r) =>
-        r.id === id ? { ...r, enabled: !r.enabled } : r,
-      ),
-    })
+    void onUpdateRouting(current => ({
+      ...current,
+      customRules: current.customRules.map(r => r.id === id ? { ...r, enabled: !r.enabled } : r),
+    }))
   }
 
   const deleteRule = (id: string) => {
-    onUpdateRouting({
-      ...routing,
-      customRules: routing.customRules.filter((r) => r.id !== id),
-    })
+    if (!window.confirm('确认删除此分流规则？')) return
+    void onUpdateRouting(current => ({
+      ...current,
+      customRules: current.customRules.filter(r => r.id !== id),
+    }))
   }
 
   const handleTest = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!testInput.trim()) return
-    const res = await onTestDomain(testInput)
-    setTestResult(res)
+    const revision = ++testRevision.current
+    setTestResult(null)
+    try {
+      const res = await onTestDomain(testInput)
+      if (revision === testRevision.current) setTestResult(res)
+    } catch {
+      if (revision === testRevision.current) {
+        setTestResult({ action: 'unknown', domain: '', reason: '检测失败，请重试' })
+      }
+    }
   }
 
   const openPreview = async () => {
+    setPreviewError(false)
+    setPreviewCopyNotice('')
     try {
       const txt = await onPreviewConfig()
       setPreviewJson(txt)
-    } catch (err) {
-      setPreviewJson(`无法生成预览：${String(err)}`)
+    } catch {
+      setPreviewError(true)
+      setPreviewJson('无法生成安全预览，请检查节点与配置')
+    }
+  }
+
+  const copyPreview = async () => {
+    if (previewJson === null || previewError) return
+    try {
+      await copyText(previewJson)
+      setPreviewCopyNotice('已复制')
+    } catch {
+      setPreviewCopyNotice('复制失败，请选中预览中的文本手动复制。')
     }
   }
 
@@ -244,7 +287,7 @@ export function RoutingView({
             <span>
               {routing.mode === 'global'
                 ? '当前处于「全局代理」模式：内置国内直连规则已暂停（仅自定义白名单直连）。若希望百度/国内大厂不走代理，请切回智能分流。'
-                : '当前处于「仅直连」模式：所有流量均不经过代理节点。'}
+                : '当前处于「仅直连」模式：分流规则已暂停，所有流量均不经过代理节点。'}
             </span>
           </div>
           <button
@@ -353,7 +396,8 @@ export function RoutingView({
             tabIndex={0}
             onClick={() => toggleFlag(item.key)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
+                if (e.target !== e.currentTarget) return
+                if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault()
                 toggleFlag(item.key)
               }
@@ -419,8 +463,9 @@ export function RoutingView({
           type="submit"
           className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:border-emerald-500/50 hover:text-emerald-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:text-emerald-300"
         >
-          检测分流结果
+            估算域名走向
         </button>
+        <p className="w-full text-slate-500">仅供参考，未完整模拟广告、外部规则集、IP 和进程规则。实际出站请查看实时诊断。</p>
         {testResult && (
           <div className="flex w-full items-center gap-2 border-t border-slate-100 pt-2.5 text-xs dark:border-slate-800/80">
             <span
@@ -436,7 +481,7 @@ export function RoutingView({
                 ? '直连（不走代理）'
                 : testResult.action === 'proxy'
                   ? '走代理节点'
-                  : '拦截屏蔽'}
+                    : testResult.action === 'block' ? '拦截屏蔽' : '无法判断'}
             </span>
             <span className="font-mono text-slate-800 dark:text-slate-200">{testResult.domain}</span>
             <span className="text-slate-500 dark:text-slate-400">— {testResult.reason}</span>
@@ -449,6 +494,7 @@ export function RoutingView({
         onSubmit={addRule}
         className="space-y-3 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900/60 dark:shadow-none"
       >
+        <fieldset disabled={adding} className="min-w-0 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
             <Split className="h-3.5 w-3.5 text-emerald-500 dark:text-emerald-400" />
@@ -524,7 +570,7 @@ export function RoutingView({
           />
           <button
             type="submit"
-            disabled={!value.trim()}
+            disabled={adding || !value.trim()}
             className="inline-flex items-center justify-center gap-1 rounded-xl bg-emerald-500 px-3 py-2 text-sm font-semibold text-white transition hover:bg-emerald-600 disabled:opacity-50 dark:text-slate-950 dark:hover:bg-emerald-400 md:col-span-2"
           >
             <Plus className="h-4 w-4" />
@@ -539,6 +585,8 @@ export function RoutingView({
             </span>
           </div>
         )}
+        {ruleError && <p role="alert" className="text-xs text-rose-600">{ruleError}</p>}
+        </fieldset>
       </form>
 
       {/* Filter Pills + Search Input + Rules List */}
@@ -838,7 +886,7 @@ export function RoutingView({
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
                 <ShieldBan className="h-4 w-4 text-emerald-500 dark:text-emerald-400" />
-                自动编译的 sing-box 运行配置（只读预览）
+              sing-box 配置预览（已隐藏敏感字段）
               </div>
               <button
                 onClick={() => setPreviewJson(null)}
@@ -850,6 +898,12 @@ export function RoutingView({
             <pre className="overflow-auto bg-slate-50 p-5 font-mono text-xs leading-relaxed text-slate-800 dark:bg-transparent dark:text-emerald-200/90">
               {previewJson}
             </pre>
+            {!previewError && (
+              <div className="flex items-center gap-3 px-5 py-3 text-xs">
+                <button type="button" className="rounded border px-3 py-1.5" onClick={() => void copyPreview()}>复制预览</button>
+                <span role="status">{previewCopyNotice}</span>
+              </div>
+            )}
           </div>
         </div>
       )}

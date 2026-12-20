@@ -1,15 +1,18 @@
 import { useMemo, useState } from 'react'
+import { copyText, displayError } from '../lib/safety'
 import { Activity, Check, Copy, Search, Terminal, X } from 'lucide-react'
 import type { ConnectionInfo, LogEntry } from '../types'
 import { formatBytes } from '../lib/format'
 
 interface Props {
+  error: string
   connections: ConnectionInfo[]
   logs: LogEntry[]
   onQuickAddRule: (host: string, action: 'direct' | 'proxy' | 'block') => Promise<void>
 }
 
-export function MonitorView({ connections, logs, onQuickAddRule }: Props) {
+export function MonitorView({ error, connections, logs, onQuickAddRule }: Props) {
+  const [copyFailed, setCopyFailed] = useState(false)
   const [connSearch, setConnSearch] = useState('')
   const [addingKey, setAddingKey] = useState<string | null>(null)
   const [logLevelFilter, setLogLevelFilter] = useState<'all' | 'info' | 'warn' | 'error'>('all')
@@ -47,13 +50,15 @@ export function MonitorView({ connections, logs, onQuickAddRule }: Props) {
   }
 
   const handleCopyLogs = async () => {
-    const text = filteredLogs.map((l) => `${l.time} [${l.level.toUpperCase()}] [${l.source}] ${l.message}`).join('\n')
+    setCopyFailed(false)
+    setCopiedLogs(false)
+    const text = filteredLogs.map((l) => `${l.time} [${l.level.toUpperCase()}] [${l.source}] ${displayError(l.message)}`).join('\n')
     try {
-      await navigator.clipboard.writeText(text)
+      await copyText(text)
       setCopiedLogs(true)
       setTimeout(() => setCopiedLogs(false), 1800)
     } catch {
-      // ignore clipboard errors
+      setCopyFailed(true)
     }
   }
 
@@ -93,9 +98,11 @@ export function MonitorView({ connections, logs, onQuickAddRule }: Props) {
           </div>
         </div>
 
-        {connections.length === 0 ? (
+        {error ? (
+          <div role="alert" className="py-4 text-xs text-amber-600">连接数据不可用：{displayError(error)}</div>
+        ) : connections.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-500">
-            当前暂无活跃连接（开启代理后将自动显示实时流量明细）
+            暂无连接数据，请确认代理与监控接口运行正常
           </div>
         ) : filteredConnections.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-500">
@@ -111,7 +118,7 @@ export function MonitorView({ connections, logs, onQuickAddRule }: Props) {
                   <th className="px-4 py-2.5 font-medium">命中规则</th>
                   <th className="px-4 py-2.5 font-medium">出站策略</th>
                   <th className="px-4 py-2.5 text-right font-medium">流量 (下 / 上)</th>
-                  <th className="px-4 py-2.5 text-right font-medium">快捷分流</th>
+                  <th className="py-2">快捷分流（拦截请到可视化分流）</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
@@ -230,7 +237,8 @@ export function MonitorView({ connections, logs, onQuickAddRule }: Props) {
             )}
           </div>
         </div>
-        <div className="max-h-72 space-y-1.5 overflow-y-auto bg-slate-50 p-4 font-mono text-xs dark:bg-slate-950/70">
+        {copyFailed && <p role="alert" className="text-xs text-rose-600">复制失败，请手动选择日志内容。</p>}
+        <div className="max-h-72 select-text space-y-1.5 overflow-y-auto bg-slate-50 p-4 font-mono text-xs dark:bg-slate-950/70">
           {filteredLogs.length === 0 ? (
             <div className="text-slate-500">暂无匹配日志</div>
           ) : (
@@ -248,7 +256,7 @@ export function MonitorView({ connections, logs, onQuickAddRule }: Props) {
                 >
                   [{log.source}]
                 </span>
-                <span className="break-all text-slate-800 dark:text-slate-200">{log.message}</span>
+                <span className="break-all text-slate-800 dark:text-slate-200">{displayError(log.message)}</span>
               </div>
             ))
           )}

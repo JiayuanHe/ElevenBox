@@ -23,8 +23,8 @@ interface Props {
   history: DailyTrafficRecord[]
   subscriptions: SubscriptionItem[]
   onRefreshHistory: () => Promise<void>
-  onResetHistory: () => Promise<void>
-  onResetGroupHistory: (groupId: string, groupName: string) => Promise<void>
+  onResetHistory: () => Promise<boolean>
+  onResetGroupHistory: (groupId: string, groupName: string) => Promise<boolean>
 }
 
 type ClearTarget = { kind: 'all' } | { kind: 'group'; id: string; name: string } | null
@@ -317,10 +317,10 @@ export function DailyTrafficCard({
     setClearing(true)
     try {
       if (clearTarget.kind === 'all') {
-        await onResetHistory()
+        if (!await onResetHistory()) return
         setDimension('all')
       } else {
-        await onResetGroupHistory(clearTarget.id, clearTarget.name)
+        if (!await onResetGroupHistory(clearTarget.id, clearTarget.name)) return
         if (dimension === clearTarget.id && !subNameMap.has(clearTarget.id)) {
           setDimension('all')
         }
@@ -643,6 +643,7 @@ export function DailyTrafficCard({
               </div>
               <button
                 type="button"
+                disabled={clearing}
                 onClick={() => setClearTarget(null)}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
               >

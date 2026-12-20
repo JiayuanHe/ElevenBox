@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { copyText, displayError, lanAddress, networkPatch } from '../lib/safety'
 import {
   AlertTriangle,
   ArrowUpCircle,
@@ -33,21 +34,25 @@ interface Props {
   lanIp: string
   updateProgress: UpdateProgress
   checkingUpdate: boolean
-  onUpdateSettings: (next: AppSettings) => void
+  busy: boolean
+  directoryNotice: string
+  onUpdateSettings: (patch: Partial<AppSettings>) => Promise<boolean>
   onInstallTunHelper: () => Promise<void>
   onUninstallTunHelper: () => Promise<void>
   onRelaunchAsAdmin: () => Promise<void>
   onEmergencyRecover: () => void
   onOpenDataDir: () => void
   onBrowseDataDir: () => Promise<string>
-  onSwitchDataDir: (newDir: string, migrateData: boolean) => Promise<void>
-  onResetDefaultDataDir: (migrateData: boolean) => Promise<void>
+  onSwitchDataDir: (newDir: string, migrateData: boolean) => Promise<boolean>
+  onResetDefaultDataDir: (migrateData: boolean) => Promise<boolean>
   onCheckForUpdate: () => Promise<void>
   onDownloadAndInstallUpdate: () => Promise<void>
   onOpenReleasePage: (url?: string) => Promise<void>
 }
 
 export function SettingsView({
+  busy,
+  directoryNotice,
   settings,
   status,
   dataDirInfo,
@@ -72,43 +77,79 @@ export function SettingsView({
     targetDir: string
     isResetDefault: boolean
   } | null>(null)
-  const [migrateData, setMigrateData] = useState(true)
+  const [migrateData, setMigrateData] = useState(false)
+  const [confirmedMigration, setConfirmedMigration] = useState(false)
+  const [dirError, setDirError] = useState('')
+  const [draft, setDraft] = useState<{ mixed?: string; api?: string; path?: string }>({})
+  const [saving, setSaving] = useState(false)
+  const [formError, setFormError] = useState('')
+  const [copyFailed, setCopyFailed] = useState(false)
+  const mixed = draft.mixed ?? String(settings.mixedPort)
+  const api = draft.api ?? String(settings.clashApiPort)
+  const path = draft.path ?? settings.corePath ?? ''
+  const dirty = Object.keys(draft).length > 0
+  const address = busy ? '' : lanAddress(lanIp, settings, status)
+  const saveNetwork = async () => {
+    setSaving(true)
+    setFormError('')
+    try {
+      const patch = networkPatch(mixed, api, path)
+      if (await onUpdateSettings(patch)) setDraft({})
+    } catch (error) {
+      setFormError(displayError(error))
+    } finally {
+      setSaving(false)
+    }
+  }
   const [switchingDir, setSwitchingDir] = useState(false)
   const [copiedLan, setCopiedLan] = useState(false)
   const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent)
+  const nativeSupported = isMac || /win/i.test(navigator.platform) || /Windows/i.test(navigator.userAgent)
 
   const handleCopyLan = async () => {
-    const addr = `${lanIp}:${settings.mixedPort}`
+    if (!address) return
+    setCopiedLan(false)
+    setCopyFailed(false)
     try {
-      await navigator.clipboard.writeText(addr)
+      await copyText(address)
       setCopiedLan(true)
       setTimeout(() => setCopiedLan(false), 1800)
     } catch {
-      // ignore clipboard errors
+      setCopyFailed(true)
     }
   }
 
-  const patch = (partial: Partial<AppSettings>) => {
-    onUpdateSettings({ ...settings, ...partial })
+  const patch = (partial: Partial<AppSettings>) => void onUpdateSettings(partial)
+
+  const prepareDirectory = (targetDir: string, isResetDefault: boolean) => {
+    setMigrateData(false)
+    setConfirmedMigration(false)
+    setDirError('')
+    setPendingDir({ targetDir, isResetDefault })
   }
 
   const handlePickNewDir = async () => {
-    const selected = await onBrowseDataDir()
-    if (!selected || !selected.trim()) return
-    setMigrateData(true)
-    setPendingDir({ targetDir: selected.trim(), isResetDefault: false })
+    setDirError('')
+    try {
+      const selected = await onBrowseDataDir()
+      if (selected?.trim()) prepareDirectory(selected.trim(), false)
+    } catch (err) {
+      setDirError(displayError(err))
+    }
   }
 
   const handleConfirmSwitch = async () => {
-    if (!pendingDir) return
+    if (!pendingDir || switchingDir || (migrateData && !confirmedMigration)) return
     setSwitchingDir(true)
     try {
-      if (pendingDir.isResetDefault) {
-        await onResetDefaultDataDir(migrateData)
-      } else {
-        await onSwitchDataDir(pendingDir.targetDir, migrateData)
+      const committed = pendingDir.isResetDefault
+        ? await onResetDefaultDataDir(migrateData)
+        : await onSwitchDataDir(pendingDir.targetDir, migrateData)
+      if (committed) {
+        setPendingDir(null)
+        setDraft({})
+        setFormError('')
       }
-      setPendingDir(null)
     } finally {
       setSwitchingDir(false)
     }
@@ -147,7 +188,7 @@ export function SettingsView({
                 )}
               </div>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                直接从 GitHub Releases 检查、校验并自动替换主程序，无需手动重新下载安装包
+                更新可能会中断代理并重启应用，请先保存工作。
               </p>
             </div>
           </div>
@@ -195,7 +236,11 @@ export function SettingsView({
         {isUpdatingNow && (
           <div className="space-y-2 rounded-xl border border-emerald-500/35 bg-emerald-50/60 p-3.5 dark:border-emerald-500/30 dark:bg-emerald-500/10">
             <div className="flex items-center justify-between text-xs font-medium text-emerald-800 dark:text-emerald-200">
-              <span>{updateProgress.message || '正在更新...'}</span>
+              <span>{!updateInfo?.sha256 && updateProgress.status === 'verifying'
+                ? '正在检查更新包，未提供 SHA-256 摘要'
+                : !updateInfo?.sha256 && updateProgress.status === 'installing'
+                  ? '正在安装，未核对 SHA-256 摘要'
+                  : updateProgress.message || '正在更新…'}</span>
               <span className="font-mono">
                 {updateProgress.totalBytes > 0
                   ? `${formatBytes(updateProgress.downloadedBytes)} / ${formatBytes(updateProgress.totalBytes)} (${Math.round(updateProgress.percent)}%)`
@@ -214,7 +259,7 @@ export function SettingsView({
         {/* Update Error Banner */}
         {updateProgress.status === 'error' && updateProgress.error && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700 dark:border-rose-500/35 dark:bg-rose-500/10 dark:text-rose-200">
-            <span className="min-w-0 flex-1 break-all">{updateProgress.error}</span>
+            <span>{displayError(updateProgress.error)}。请确认代理是否仍在运行。</span>
             <button
               type="button"
               onClick={() => void onOpenReleasePage(updateInfo?.releaseUrl)}
@@ -253,23 +298,26 @@ export function SettingsView({
                       <span>{updateInfo.publishedAt.slice(0, 10)}</span>
                     </>
                   )}
-                  {updateInfo.sha256 && (
-                    <>
-                      <span>·</span>
-                      <span className="text-emerald-600 dark:text-emerald-400">支持 SHA-256 校验</span>
-                    </>
+                  {updateInfo.sha256 ? (
+                    <span className="text-emerald-600">提供 SHA-256 摘要</span>
+                  ) : (
+                    <span className="text-amber-600">未提供 SHA-256 摘要，建议前往发布页核实</span>
                   )}
                 </div>
               </div>
 
               <button
                 type="button"
-                disabled={isUpdatingNow || !updateInfo.downloadUrl}
-                onClick={() => void onDownloadAndInstallUpdate()}
+                disabled={checkingUpdate || isUpdatingNow || !updateInfo.downloadUrl}
+                onClick={() => {
+                  if (updateInfo.sha256 || window.confirm('未提供 SHA-256 摘要，无法核对下载文件的摘要。仍要继续更新吗？')) {
+                    void onDownloadAndInstallUpdate()
+                  }
+                }}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-600 disabled:opacity-50 dark:text-slate-950 dark:hover:bg-emerald-400"
               >
                 <Download className="h-3.5 w-3.5" />
-                {isUpdatingNow ? '正在更新中...' : '立即下载并自动更新'}
+                {isUpdatingNow ? '正在更新中...' : updateInfo.downloadUrl ? '立即下载并自动更新' : '无自动安装包，请访问发布页'}
               </button>
             </div>
 
@@ -409,7 +457,7 @@ export function SettingsView({
                 防断网护航 & TUN 安全保护
               </h2>
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                彻底解决传统客户端开启 TUN 或异常崩溃后导致电脑断网的问题
+              配置连接自检与失败回滚。网络异常时可尝试手动急救。
               </p>
             </div>
           </div>
@@ -447,7 +495,7 @@ export function SettingsView({
                 自检失败自动回滚网络
               </div>
               <div className="text-xs text-slate-500 dark:text-slate-400">
-                检测到断网或内核崩溃时立即恢复系统直连
+                连接自检失败时停止内核并尝试恢复网络配置
               </div>
             </div>
             <input
@@ -539,6 +587,7 @@ export function SettingsView({
                 <>
                   <button
                     type="button"
+                    disabled={busy || !nativeSupported}
                     onClick={() => void onInstallTunHelper()}
                     className="rounded-lg border border-sky-500/40 bg-sky-50 px-3 py-1.5 text-xs font-medium text-sky-700 transition hover:bg-sky-100 dark:bg-sky-500/15 dark:text-sky-200 dark:hover:bg-sky-500/25"
                   >
@@ -546,6 +595,7 @@ export function SettingsView({
                   </button>
                   <button
                     type="button"
+                    disabled={busy || !nativeSupported}
                     onClick={() => void onUninstallTunHelper()}
                     className="rounded-lg border border-rose-500/35 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 transition hover:bg-rose-100 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:bg-rose-500/20"
                   >
@@ -556,6 +606,7 @@ export function SettingsView({
                 <>
                   <button
                     type="button"
+                    disabled={busy || !nativeSupported}
                     onClick={() => void onInstallTunHelper()}
                     className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-600 dark:text-slate-950 dark:hover:bg-sky-400"
                   >
@@ -564,6 +615,7 @@ export function SettingsView({
                   {!status.isAdmin && (
                     <button
                       type="button"
+                      disabled={busy || !nativeSupported}
                       onClick={() => void onRelaunchAsAdmin()}
                       className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
                     >
@@ -581,7 +633,7 @@ export function SettingsView({
       <div className="space-y-4 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900/60 dark:shadow-none">
         <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
           <MonitorCog className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-          启动、后台托盘与自动同步
+            启动、后台托盘与自动同步{!nativeSupported && '（当前平台不支持托盘、自启与 TUN 服务）'}
         </div>
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -598,7 +650,7 @@ export function SettingsView({
             </div>
             <input
               type="checkbox"
-              disabled={isMac}
+              disabled={isMac || !nativeSupported}
               checked={isMac || settings.minimizeToTray}
               onChange={(e) => patch({ minimizeToTray: e.target.checked })}
               className="h-4 w-4 shrink-0 accent-emerald-500"
@@ -619,6 +671,7 @@ export function SettingsView({
             <input
               type="checkbox"
               checked={settings.autoStart}
+              disabled={!nativeSupported}
               onChange={(e) => patch({ autoStart: e.target.checked })}
               className="h-4 w-4 shrink-0 accent-emerald-500"
             />
@@ -644,7 +697,7 @@ export function SettingsView({
           <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
             <div>
               <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                远程订阅每日自动刷新
+                启动时刷新过期远程订阅
               </div>
               <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 启动时自动更新超过 24 小时未刷新的订阅节点与套餐余量
@@ -673,18 +726,20 @@ export function SettingsView({
                   : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
               }`}
             >
-              {dataDirInfo?.isCustom ? '自定义目录' : '默认目录'}
+              {!dataDirInfo ? '未知' : dataDirInfo.isCustom ? '自定义目录' : '默认目录'}
             </span>
           </div>
           <span className="text-xs text-slate-500 dark:text-slate-400">
             保存节点、订阅、分流规则、流量统计与内核文件
           </span>
         </div>
-
+        {directoryNotice && <p role="status" className="break-all rounded-lg bg-amber-100 p-3 text-xs text-amber-900">{directoryNotice}</p>}
+        {dirError && <p role="alert" className="text-xs text-rose-600">{dirError}</p>}
+        {dirty && <p className="text-xs text-amber-600">切换目录前请先应用或放弃端口与内核路径更改。</p>}
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950">
           <div className="min-w-0 flex-1">
             <div className="truncate font-mono text-xs text-slate-800 dark:text-slate-200">
-              {dataDirInfo?.currentDir || '正在读取...'}
+                {dataDirInfo?.currentDir || '目录信息暂不可用'}
             </div>
             {dataDirInfo?.stateFilePath && (
               <div className="mt-0.5 truncate font-mono text-[11px] text-slate-400 dark:text-slate-500">
@@ -704,6 +759,7 @@ export function SettingsView({
             </button>
             <button
               type="button"
+              disabled={switchingDir || dirty || saving}
               onClick={() => void handlePickNewDir()}
               className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-700 transition hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25"
             >
@@ -713,10 +769,8 @@ export function SettingsView({
             {dataDirInfo?.isCustom && (
               <button
                 type="button"
-                onClick={() => {
-                  setMigrateData(true)
-                  setPendingDir({ targetDir: dataDirInfo.defaultDir, isResetDefault: true })
-                }}
+                disabled={switchingDir || dirty || saving}
+                onClick={() => prepareDirectory(dataDirInfo.defaultDir, true)}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-amber-400/60 hover:text-amber-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-amber-300"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
@@ -741,8 +795,10 @@ export function SettingsView({
             </label>
             <input
               type="number"
-              value={settings.mixedPort}
-              onChange={(e) => patch({ mixedPort: Number(e.target.value) || 7890 })}
+              disabled={saving}
+              min={1} max={65535}
+              value={mixed}
+              onChange={(e) => setDraft({ ...draft, mixed: e.target.value })}
               className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 font-mono text-sm text-slate-900 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-950"
             />
           </div>
@@ -753,8 +809,10 @@ export function SettingsView({
             </label>
             <input
               type="number"
-              value={settings.clashApiPort}
-              onChange={(e) => patch({ clashApiPort: Number(e.target.value) || 9090 })}
+              disabled={saving}
+              min={1} max={65535}
+              value={api}
+              onChange={(e) => setDraft({ ...draft, api: e.target.value })}
               className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 font-mono text-sm text-slate-900 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-950"
             />
           </div>
@@ -785,11 +843,12 @@ export function SettingsView({
                 <div className="text-emerald-800 dark:text-emerald-200">
                   局域网 HTTP / SOCKS5 代理地址：
                   <span className="ml-1.5 rounded bg-white/90 px-2 py-0.5 font-mono font-semibold text-slate-900 dark:bg-slate-950/80 dark:text-emerald-300">
-                    {lanIp}:{settings.mixedPort}
+                    {address || (!status.connected ? '未连接' : '实际地址未知，请查看诊断日志')}
                   </span>
                 </div>
                 <button
                   type="button"
+                  disabled={!address}
                   onClick={() => void handleCopyLan()}
                   className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-slate-900 dark:text-emerald-300"
                 >
@@ -805,6 +864,7 @@ export function SettingsView({
                     </>
                   )}
                 </button>
+                {copyFailed && <span role="alert">复制失败，请手动选择地址</span>}
               </div>
             )}
           </div>
@@ -819,21 +879,33 @@ export function SettingsView({
                     : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
                 }`}
               >
-                {status.coreInstalled ? '已内置 sing-box 内核 · 开箱即用' : '未检测到内核'}
+                {status.coreInstalled ? '检测到可用内核' : '未检测到内核'}
               </span>
             </label>
             <input
               type="text"
-              value={settings.corePath}
-              onChange={(e) => patch({ corePath: e.target.value })}
-              placeholder="默认留空即可（已内置 sing-box 1.11.4，无需手动下载）"
+              disabled={saving}
+              value={path}
+              onChange={(e) => setDraft({ ...draft, path: e.target.value })}
+              placeholder="内核文件完整路径，留空使用默认内核"
               className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-950"
             />
-            {status.coreInstalled && status.corePath && (
-              <p className="mt-1.5 truncate font-mono text-[11px] text-slate-500">
-                当前使用：{status.corePath}
-              </p>
-            )}
+            <p className="mt-1.5 break-all font-mono text-[11px] text-slate-500">
+              {status.connected
+                ? status.viaHelper || (status.viaHelper == null && status.tunActive && !status.isAdmin)
+                  ? '服务接管使用随应用提供的内核，自定义路径不适用。实际路径：' + (status.activeCorePath || '未知')
+                  : '运行内核：' + (status.activeCorePath || '未知')
+                : '检测路径：' + (status.corePath || '未知')}
+            </p>
+            {formError && <p role="alert" className="text-xs text-rose-600">{formError}</p>}
+            <div className="mt-3 flex items-center gap-3 text-xs">
+              <button disabled={!dirty || saving || busy} onClick={() => void saveNetwork()}
+                className="rounded-lg bg-emerald-600 px-3 py-2 text-white disabled:opacity-50">
+                {saving ? '正在保存…' : '应用端口与内核路径'}
+              </button>
+              {dirty && <button disabled={saving} onClick={() => { setDraft({}); setFormError('') }}>放弃更改</button>}
+              <span>应用时可能重连，切换页面会放弃未应用的更改。</span>
+            </div>
           </div>
         </div>
       </div>
@@ -852,11 +924,12 @@ export function SettingsView({
                     {pendingDir.isResetDefault ? '确认恢复默认数据目录？' : '确认切换数据存储目录？'}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    切换后立即生效，若代理正在运行会自动短暂重连
+                    切换将中断当前连接，切换后请核对连接状态。
                   </p>
                 </div>
               </div>
               <button
+                disabled={switchingDir}
                 onClick={() => setPendingDir(null)}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
               >
@@ -883,19 +956,26 @@ export function SettingsView({
               <input
                 type="checkbox"
                 checked={migrateData}
-                onChange={(e) => setMigrateData(e.target.checked)}
+                disabled={switchingDir}
+                onChange={(e) => { setMigrateData(e.target.checked); setConfirmedMigration(false) }}
                 className="mt-0.5 h-4 w-4 accent-emerald-500"
               />
               <div>
                 <div className="font-medium text-slate-800 dark:text-slate-200">
-                  自动迁移当前所有节点、分组、分流规则与每日流量统计（推荐）
+                  迁移当前节点、分组、规则与流量统计（仅用于空目录）
                 </div>
                 <div className="mt-0.5 text-slate-500 dark:text-slate-400">
-                  原目录里的旧配置文件会完整保留作为安全备份，不会删除；若取消勾选，将直接读取目标目录已有配置或新建空白配置。
+                  默认读取目标目录的已有配置，或新建空白配置。迁移前请备份目标目录，旧版程序可能覆盖已有的 state.json。
                 </div>
               </div>
             </label>
-
+            {migrateData && (
+              <label className="mt-3 flex items-center gap-2 text-xs text-amber-700 dark:text-amber-300">
+                <input type="checkbox" checked={confirmedMigration} disabled={switchingDir}
+                  onChange={e => setConfirmedMigration(e.target.checked)} />
+                我已确认目标目录没有需要保留的配置
+              </label>
+            )}
             <div className="mt-5 flex items-center justify-end gap-2.5">
               <button
                 type="button"
@@ -907,7 +987,7 @@ export function SettingsView({
               </button>
               <button
                 type="button"
-                disabled={switchingDir}
+                disabled={switchingDir || (migrateData && !confirmedMigration)}
                 onClick={() => void handleConfirmSwitch()}
                 className="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-600 disabled:opacity-50 dark:text-slate-950 dark:hover:bg-emerald-400"
               >

@@ -1,3 +1,4 @@
+import { safePreview } from './safety'
 import type {
   AppSettings,
   AppState,
@@ -28,6 +29,7 @@ interface WailsAppBinding {
   ImportContent: (name: string, content: string) => Promise<number>
   RefreshSubscription: (subId: string) => Promise<number>
   RefreshAllSubscriptions: () => Promise<number>
+  RefreshAllSubscriptionsDetailed?: () => Promise<{ count: number; failures: string[] | null }>
   RenameSubscription: (subId: string, newName: string) => Promise<void>
   UpdateSubscription: (subId: string, newName: string, newUrl: string) => Promise<void>
   DeleteSubscription: (subId: string) => Promise<void>
@@ -87,7 +89,10 @@ function getWailsApp(): WailsAppBinding | null {
   return window.go?.main?.App ?? null
 }
 
-// High-fidelity local mock engine so `npm run dev` can preview all flows before Go/Wails is installed.
+let mockHelper = true
+const mockDefaultDir = 'C:\\Users\\Demo\\.elevenbox'
+let mockDirectory = mockDefaultDir
+
 const mockState: AppState = {
   selectedNodeId: 'demo-hk-01',
   nodes: [
@@ -365,9 +370,11 @@ export const bridge = {
       systemProxyOn: mockConnected && mockState.settings.systemProxy && !mockState.settings.tunEnabled,
       tunActive: mockConnected && mockState.settings.tunEnabled,
       isAdmin: false,
-      helperInstalled: true,
-      helperRunning: true,
-      canUseTun: true,
+      helperInstalled: mockHelper,
+      helperRunning: mockHelper,
+      canUseTun: mockHelper,
+      activeMixedPort: mockConnected ? mockState.settings.mixedPort : undefined,
+      viaHelper: mockConnected && mockState.settings.tunEnabled && mockHelper,
       healthStatus: mockConnected ? 'healthy' : 'idle',
       uptimeSeconds: mockConnected ? Math.floor((Date.now() - mockStartedAt) / 1000) : 0,
       uploadSpeed: upSpeed,
@@ -434,6 +441,7 @@ export const bridge = {
   async connect(): Promise<void> {
     const app = getWailsApp()
     if (app) return app.Connect()
+    if (!mockState.nodes.length) throw new Error('请先导入节点')
     await new Promise((r) => setTimeout(r, 450))
     mockConnected = true
     mockStartedAt = Date.now()
@@ -458,7 +466,10 @@ export const bridge = {
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean)
-    if (lines.length === 0) throw new Error('请输入有效的订阅链接或分享链接')
+    if (!lines.length || !(/^(https?|vless|vmess|trojan|ss|hy2|hysteria2):\/\/\S+/i.test(lines[0]) ||
+        /"outbounds"\s*:|(?:proxies|proxy-providers):/.test(content))) {
+      throw new Error('预览仅模拟分享链接、远程订阅、Clash YAML 或 sing-box JSON')
+    }
     const id = `imported-${Date.now()}`
     const subId = `sub-${Date.now()}`
     const groupName = name.trim() || `分组 ${mockState.subscriptions.length + 1}`
@@ -490,7 +501,8 @@ export const bridge = {
       latencyMs: 0,
       speedBps: 0,
     })
-    pushMockLog('info', 'sub', `已导入 1 个节点到分组「${groupName}」`)
+    if (!mockState.selectedNodeId) mockState.selectedNodeId = id
+    pushMockLog('info', 'sub', '预览模式：已模拟导入一个节点')
     return 1
   },
 
@@ -504,11 +516,14 @@ export const bridge = {
     return sub.nodeCount
   },
 
-  async refreshAllSubscriptions(): Promise<number> {
+  async refreshAllSubscriptions(): Promise<{ count: number; failures?: string[] }> {
     const app = getWailsApp()
-    if (app) return app.RefreshAllSubscriptions()
-    await new Promise((r) => setTimeout(r, 400))
-    return mockState.nodes.length
+    if (app?.RefreshAllSubscriptionsDetailed) {
+      const { count, failures } = await app.RefreshAllSubscriptionsDetailed()
+      return { count, failures: failures ?? [] }
+    }
+    if (app) return { count: await app.RefreshAllSubscriptions() }
+    return { count: mockState.nodes.length, failures: [] }
   },
 
   async renameSubscription(subId: string, newName: string): Promise<void> {
@@ -645,6 +660,7 @@ export const bridge = {
   async setProxyTakeoverMode(mode: ProxyTakeoverMode): Promise<void> {
     const app = getWailsApp()
     if (app) return app.SetProxyTakeoverMode(mode)
+    if (mode === 'tun') mockHelper = true
     mockState.settings.systemProxy = mode === 'system'
     mockState.settings.tunEnabled = mode === 'tun'
     pushMockLog('info', 'app', `接管模式已切换为：${mode === 'tun' ? 'TUN 全局接管' : mode === 'system' ? '系统代理' : '仅本地端口'}`)
@@ -653,12 +669,19 @@ export const bridge = {
   async installTunHelper(): Promise<void> {
     const app = getWailsApp()
     if (app) return app.InstallTunHelper()
+    mockHelper = true
     pushMockLog('info', 'helper', '预览模式：TUN 后台护航服务已就绪')
   },
 
   async uninstallTunHelper(): Promise<void> {
     const app = getWailsApp()
     if (app) return app.UninstallTunHelper()
+    mockHelper = false
+    if (mockState.settings.tunEnabled) {
+      mockConnected = false
+      mockState.settings.tunEnabled = false
+      mockState.settings.systemProxy = true
+    }
     pushMockLog('info', 'helper', '预览模式：已卸载 TUN 后台护航服务')
   },
 
@@ -718,25 +741,17 @@ export const bridge = {
     if (app) return app.TestDomainRoute(input)
     const domain = input.trim().replace(/^https?:\/\//i, '').split('/')[0].toLowerCase()
     if (!domain) return { domain: '', action: 'unknown', reason: '请输入有效域名' }
-    if (mockState.routing.mode === 'rule' && mockState.routing.ruleFinalAction === 'direct') {
-      const hitBlacklist = mockState.routing.customRules.some(
-        (r) => r.enabled && r.action === 'proxy' && domain.includes(r.value.toLowerCase()),
-      )
-      if (hitBlacklist) {
-        return { domain, action: 'proxy', reason: '命中自定义黑名单，走代理节点' }
-      }
-      return { domain, action: 'direct', reason: '智能分流当前为「默认直连」，未命中黑名单，自动直连' }
-    }
-    if (
-      domain.endsWith('.cn') ||
-      domain.includes('baidu.com') ||
-      domain.includes('qq.com') ||
-      domain.includes('qqmail.com') ||
-      domain.includes('tencent.com')
-    ) {
-      return { domain, action: 'direct', reason: '命中内置国内大厂/CN 规则集，自动直连不走代理' }
-    }
-    return { domain, action: 'proxy', reason: '未命中白名单或国内直连规则，默认走代理节点' }
+    const { mode, customRules, bypassCn, ruleFinalAction } = mockState.routing
+    if (mode === 'direct') return { domain, action: 'direct', reason: '仅直连模式' }
+    const match = customRules.find(r => r.enabled && (
+      (r.matchType === 'domain_suffix' && (domain === r.value || domain.endsWith('.' + r.value))) ||
+      (r.matchType === 'domain' && domain === r.value) ||
+      (r.matchType === 'domain_keyword' && domain.includes(r.value))
+    ))
+    if (match) return { domain, action: match.action, reason: '命中自定义规则' }
+    if (mode === 'global') return { domain, action: 'proxy', reason: '全局代理模式' }
+    const direct = ruleFinalAction === 'direct' || (bypassCn && /(^|\.)(cn|baidu\.com|qq\.com|qqmail\.com|tencent\.com)$/.test(domain))
+    return { domain, action: direct ? 'direct' : 'proxy', reason: '预览模式估算' }
   },
 
   async listRunningProcesses(): Promise<string[]> {
@@ -785,7 +800,7 @@ export const bridge = {
 
   async exportSingBoxPreview(): Promise<string> {
     const app = getWailsApp()
-    if (app) return app.ExportSingBoxPreview()
+    if (app) return safePreview(await app.ExportSingBoxPreview())
     const active = mockState.nodes.find((n) => n.id === mockState.selectedNodeId) ?? mockState.nodes[0]
     return JSON.stringify(
       {
@@ -850,10 +865,10 @@ export const bridge = {
     const app = getWailsApp()
     if (app) return app.GetDataDirInfo()
     return {
-      currentDir: 'C:\\Users\\Demo\\.elevenbox',
-      defaultDir: 'C:\\Users\\Demo\\.elevenbox',
-      stateFilePath: 'C:\\Users\\Demo\\.elevenbox\\state.json',
-      isCustom: false,
+      currentDir: mockDirectory,
+      defaultDir: mockDefaultDir,
+      stateFilePath: mockDirectory + '\\state.json',
+      isCustom: mockDirectory !== mockDefaultDir,
     }
   },
 
@@ -871,10 +886,12 @@ export const bridge = {
   async switchDataDir(newDir: string, migrateData: boolean): Promise<SwitchDataDirResult> {
     const app = getWailsApp()
     if (app) return app.SwitchDataDir(newDir, migrateData)
+    const previousDir = mockDirectory
+    mockDirectory = newDir
     return {
       success: true,
       newDir,
-      previousDir: 'C:\\Users\\Demo\\.elevenbox',
+      previousDir,
       migrated: migrateData,
       message: `预览模式：数据目录已切换至 ${newDir}`,
     }
@@ -883,13 +900,7 @@ export const bridge = {
   async resetDefaultDataDir(migrateData: boolean): Promise<SwitchDataDirResult> {
     const app = getWailsApp()
     if (app) return app.ResetDefaultDataDir(migrateData)
-    return {
-      success: true,
-      newDir: 'C:\\Users\\Demo\\.elevenbox',
-      previousDir: 'D:\\ElevenBoxData',
-      migrated: migrateData,
-      message: '已恢复默认数据目录',
-    }
+    return this.switchDataDir(mockDefaultDir, migrateData)
   },
 
   async getAppVersion(): Promise<string> {

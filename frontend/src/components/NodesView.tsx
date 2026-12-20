@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { copyText } from '../lib/safety'
 import {
   ArrowDownToLine,
   ArrowUpDown,
@@ -30,11 +31,12 @@ interface Props {
   selectedNodeId: string
   testingMode: 'idle' | 'latency' | 'speed'
   testingNodeId: string | null
-  onImport: (name: string, content: string) => Promise<void>
+  refreshFailures: string[]
+  onImport: (name: string, content: string) => Promise<boolean>
   onRefreshSub: (subId: string) => Promise<void>
   onRefreshAllSubs: () => Promise<void>
   onUpdateSub: (subId: string, newName: string, newUrl: string) => Promise<void>
-  onDeleteSub: (subId: string) => Promise<void>
+  onDeleteSub: (subId: string) => Promise<boolean>
   onSelect: (id: string) => void
   onTogglePin: (id: string) => Promise<void>
   onDelete: (id: string) => void
@@ -117,6 +119,7 @@ function speedBadge(bps: number) {
 
 export function NodesView({
   nodes,
+  refreshFailures,
   subscriptions,
   selectedNodeId,
   testingMode,
@@ -134,7 +137,8 @@ export function NodesView({
   onTestSingle,
   onSelectFastest,
 }: Props) {
-  const testing = testingMode !== 'idle'
+  const testing = testingMode !== 'idle' || testingNodeId !== null
+  const [copyFailed, setCopyFailed] = useState(false)
   const [name, setName] = useState('')
   const [content, setContent] = useState('')
   const [importing, setImporting] = useState(false)
@@ -155,7 +159,7 @@ export function NodesView({
     if (!content.trim()) return
     setImporting(true)
     try {
-      await onImport(name, content)
+      if (!await onImport(name, content)) return
       setName('')
       setContent('')
     } finally {
@@ -262,24 +266,19 @@ export function NodesView({
   const copySubscriptionUrl = async (urlText: string) => {
     const text = urlText.trim()
     if (!text) return
+    setCopiedUrl(false)
+    setCopyFailed(false)
     try {
-      await navigator.clipboard.writeText(text)
+      await copyText(text)
+      setCopiedUrl(true)
+      setTimeout(() => setCopiedUrl(false), 1800)
     } catch {
-      const ta = document.createElement('textarea')
-      ta.value = text
-      ta.style.position = 'fixed'
-      ta.style.opacity = '0'
-      document.body.appendChild(ta)
-      ta.select()
-      document.execCommand('copy')
-      document.body.removeChild(ta)
+      setCopyFailed(true)
     }
-    setCopiedUrl(true)
-    setTimeout(() => setCopiedUrl(false), 1800)
   }
 
   const handleDeleteGroup = async (subId: string) => {
-    await onDeleteSub(subId)
+    if (!await onDeleteSub(subId)) return
     if (activeGroupId === subId) {
       setActiveGroupId('all')
     }
@@ -287,7 +286,12 @@ export function NodesView({
 
   return (
     <div className="space-y-5">
-      {/* One-Click Import Box */}
+      {refreshFailures.length > 0 && (
+        <div role="alert" className="break-all rounded-lg bg-amber-100 p-3 text-xs text-amber-900">
+          批量刷新诊断，可选择分组单独重试：{refreshFailures.join('、')}
+        </div>
+      )}
+      {copyFailed && <p role="alert" className="text-xs text-rose-600">复制失败，请在编辑时选中订阅链接手动复制。</p>}
       <form
         onSubmit={handleSubmit}
         className="space-y-3 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900/60 dark:shadow-none"
@@ -304,13 +308,16 @@ export function NodesView({
         <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
           <input
             type="text"
+            disabled={importing}
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="分组备注（如：高速专线）"
             className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-950 md:col-span-3"
           />
-          <input
-            type="text"
+          <textarea
+            rows={2}
+            spellCheck={false}
+            disabled={importing}
             value={content}
             onChange={(e) => setContent(e.target.value)}
             placeholder="粘贴 https://... 订阅地址或节点分享链接"
@@ -326,6 +333,10 @@ export function NodesView({
           </button>
         </div>
       </form>
+
+      {remoteSubCount === 0 && (
+        <p className="text-xs text-slate-500">当前没有可刷新的远程订阅链接</p>
+      )}
 
       {/* Group Tabs & Subscription Management Bar */}
       {subscriptions.length > 0 && (
@@ -352,18 +363,20 @@ export function NodesView({
               return (
                 <div
                   key={sub.id}
-                  onClick={() => setActiveGroupId(sub.id)}
                   className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
                     active
                       ? 'border-emerald-500/50 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
                       : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300 dark:hover:border-slate-700 dark:hover:text-slate-100'
                   }`}
                 >
-                  <Folder className="h-3.5 w-3.5 opacity-80" />
+                  <button type="button" className="flex items-center gap-1.5" aria-pressed={active}
+                    onClick={() => setActiveGroupId(sub.id)}>
+                    <Folder className="h-3.5 w-3.5" />
                   <span>{sub.name}</span>
                   <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-950/60 dark:text-slate-300">
                     {count}
                   </span>
+                  </button>
                   <button
                     type="button"
                     onClick={(e) => {
@@ -378,7 +391,7 @@ export function NodesView({
                   {sub.url && (
                     <button
                       type="button"
-                      disabled={isRefreshing}
+                      disabled={isRefreshing || refreshingAll}
                       onClick={(e) => {
                         e.stopPropagation()
                         void handleRefresh(sub.id)
@@ -398,7 +411,7 @@ export function NodesView({
             {remoteSubCount >= 2 && (
               <button
                 type="button"
-                disabled={refreshingAll}
+              disabled={refreshingAll || !!refreshingSubId}
                 onClick={() => void handleRefreshAll()}
                 title="一键刷新所有远程订阅分组"
                 className="ml-auto inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-emerald-500/50 hover:text-emerald-700 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-emerald-300"
@@ -472,7 +485,9 @@ export function NodesView({
                         </label>
                         <div className="flex items-center gap-1.5">
                           <input
-                            type="text"
+                            type="password"
+                            autoComplete="off"
+                            spellCheck={false}
                             value={editUrl}
                             onChange={(e) => setEditUrl(e.target.value)}
                             onKeyDown={(e) => {
@@ -531,7 +546,7 @@ export function NodesView({
                       <div className="flex items-center gap-2">
                         {currentSub.url && (
                           <button
-                            disabled={refreshingSubId === currentSub.id}
+                            disabled={refreshingAll || refreshingSubId === currentSub.id}
                             onClick={() => void handleRefresh(currentSub.id)}
                             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-medium text-slate-700 transition hover:border-emerald-500/50 hover:text-emerald-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:text-emerald-300"
                           >
@@ -555,10 +570,9 @@ export function NodesView({
                       <div className="flex items-center gap-2 rounded-lg border border-slate-200/80 bg-slate-50/80 px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-950/60">
                         <Link2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                         <span
-                          title={currentSub.url}
                           className="min-w-0 flex-1 select-all truncate font-mono text-[11px] text-slate-600 dark:text-slate-300"
                         >
-                          {currentSub.url}
+                          订阅链接已隐藏
                         </span>
                         <button
                           type="button"
@@ -645,7 +659,7 @@ export function NodesView({
                 ? `${filteredNodes.length} / ${groupScopedNodes.length}`
                 : filteredNodes.length}
             </span>
-            {testing && (
+              {testingMode !== 'idle' && (
               <span className="ml-2 text-xs text-sky-600 dark:text-sky-300">
                 {testingMode === 'latency'
                   ? '正在并发探测真实代理延迟（约 1~2 秒）...'
@@ -684,7 +698,7 @@ export function NodesView({
               className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-medium text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/20"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              自动选最快
+              {nodes.length > 6 ? '全局优选（测延迟）' : '全局优选（测网速）'}
             </button>
           </div>
         </div>
@@ -795,9 +809,10 @@ export function NodesView({
                           <Check className="h-3 w-3 stroke-[3]" />
                         </span>
                       )}
-                      <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      <button type="button" aria-pressed={active}
+                        className="truncate text-left text-sm font-semibold text-slate-900 dark:text-slate-100">
                         {node.name}
-                      </span>
+                      </button>
                     </div>
                     <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                       <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] uppercase text-slate-700 dark:bg-slate-800 dark:text-slate-300">
@@ -850,7 +865,7 @@ export function NodesView({
                         onDelete(node.id)
                       }}
                       title="删除节点"
-                      className="rounded-lg p-1.5 text-slate-400 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100 dark:text-slate-500 dark:hover:bg-rose-500/15 dark:hover:text-rose-300"
+                      className="rounded-lg p-1.5 text-slate-400 opacity-0 focus:opacity-100 transition hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100 dark:text-slate-500 dark:hover:bg-rose-500/15 dark:hover:text-rose-300"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>

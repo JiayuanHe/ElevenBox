@@ -30,6 +30,8 @@ interface Props {
   downHistory: number[]
   upHistory: number[]
   busy: boolean
+  testing: boolean
+  statusUnknown: boolean
   onToggleConnect: () => void
   onChangeMode: (mode: RoutingMode) => void
   onChangeTakeoverMode: (mode: ProxyTakeoverMode) => void
@@ -38,8 +40,8 @@ interface Props {
   onSelectFastest: () => void
   onEmergencyRecover: () => void
   onRefreshHistory: () => Promise<void>
-  onResetTrafficHistory: () => Promise<void>
-  onResetGroupTrafficHistory: (groupId: string, groupName: string) => Promise<void>
+  onResetTrafficHistory: () => Promise<boolean>
+  onResetGroupTrafficHistory: (groupId: string, groupName: string) => Promise<boolean>
   onGoNodes: () => void
 }
 
@@ -56,6 +58,8 @@ export function DashboardView({
   downHistory,
   upHistory,
   busy,
+  testing,
+  statusUnknown,
   onToggleConnect,
   onChangeMode,
   onChangeTakeoverMode,
@@ -68,7 +72,7 @@ export function DashboardView({
   onResetGroupTrafficHistory,
   onGoNodes,
 }: Props) {
-  const activeNode = state.nodes.find((n) => n.id === state.selectedNodeId)
+  const activeNode = state.nodes.find(n => n.id === (status.connected ? status.activeNodeId : state.selectedNodeId))
   const activeGroupName = activeNode
     ? (activeNode.subscriptionId
         ? state.subscriptions.find((s) => s.id === activeNode.subscriptionId)?.name
@@ -107,7 +111,7 @@ export function DashboardView({
 
         <div className="flex items-center gap-2.5">
           {(() => {
-            const isHealthy = status.healthStatus === 'healthy'
+            const isHealthy = !statusUnknown && state.settings.autoHealthCheck && status.healthStatus === 'healthy'
             const isProblem =
               status.healthStatus === 'degraded' || status.healthStatus === 'rolled_back'
             return (
@@ -116,8 +120,8 @@ export function DashboardView({
                   isHealthy
                     ? '防断网护航运行正常，当前网络健康'
                     : isProblem
-                      ? '检测到网络异常，防断网护航已介入保护'
-                      : '防断网护航已就绪，开启代理后自动检测'
+                    ? '网络异常，请检查诊断日志'
+                    : '当前没有可确认的自检结果'
                 }
                 className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
                   isHealthy
@@ -138,14 +142,14 @@ export function DashboardView({
                     ? '网络异常（已回滚）'
                     : status.healthStatus === 'degraded'
                       ? '网络异常'
-                      : '待检测'}
+                      : statusUnknown ? '状态未知' : !state.settings.autoHealthCheck ? '自检已关闭' : '待检测'}
               </span>
             )
           })()}
 
           <button
             onClick={onEmergencyRecover}
-            title="强制清除系统代理并刷新 DNS，解决任何异常断网"
+              title="停止内核并尝试恢复系统网络配置"
             className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-100 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:bg-rose-500/20"
           >
             <LifeBuoy className="h-3.5 w-3.5" />
@@ -173,7 +177,8 @@ export function DashboardView({
           />
 
           <button
-            disabled={busy || status.connecting}
+            disabled={busy || status.connecting || statusUnknown}
+            aria-label={status.connected ? '断开代理' : '开启代理'}
             onClick={onToggleConnect}
             className={`group relative flex h-36 w-36 items-center justify-center rounded-full border-2 transition-all duration-300 active:scale-95 disabled:opacity-60 ${
               status.connected
@@ -190,18 +195,16 @@ export function DashboardView({
 
           <div className="mt-5 text-center">
             <div className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-              {busy || status.connecting
-                ? '正在建立安全连接...'
-                : status.connected
-                  ? '已开启智能保护'
-                  : '点击一键开启代理'}
+              {statusUnknown ? '运行状态未知' : busy || status.connecting
+                ? '正在处理…'
+                : status.connected ? '代理内核运行中' : '点击一键开启代理'}
             </div>
             <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              {status.connected
-                ? `已稳定运行 ${formatDuration(status.uptimeSeconds)} · ${
-                    takeoverMode === 'tun' ? 'TUN 全局接管中' : '系统代理接管中'
+              {!statusUnknown && status.connected
+                ? `已运行 ${formatDuration(status.uptimeSeconds)} · ${
+                    status.tunActive ? 'TUN 接管中' : status.systemProxyOn ? '系统代理接管中' : '未接管系统代理'
                   }`
-                : '零配置开箱即用 · 自动规避断网风险'}
+                : '请核对接管方式和网络状态'}
             </div>
           </div>
 
@@ -238,8 +241,9 @@ export function DashboardView({
               </div>
             </button>
             <button
+              disabled={busy || testing || !state.nodes.length}
               onClick={onSelectFastest}
-              title="同时测试延迟与真实网速并自动切换最快节点"
+              title={state.nodes.length > 6 ? '全局优选，超过 6 个节点时测延迟' : '全局优选，测试延迟与下载速度'}
               className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-emerald-500/50 hover:text-emerald-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:text-emerald-300"
             >
               <Sparkles className="h-3.5 w-3.5" />
@@ -300,6 +304,7 @@ export function DashboardView({
             <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12.5rem),1fr))] gap-3">
               {/* System Proxy Option */}
               <button
+                disabled={busy || statusUnknown}
                 onClick={() => onChangeTakeoverMode('system')}
                 className={`relative flex flex-col justify-center rounded-2xl border p-4 text-left transition ${
                   takeoverMode === 'system'
@@ -336,18 +341,15 @@ export function DashboardView({
 
               {/* TUN Global Mode Option */}
               <div
-                onClick={() => {
-                  if (!busy) {
-                    onChangeTakeoverMode('tun')
-                  }
-                }}
                 className={`relative flex cursor-pointer flex-col justify-center rounded-2xl border p-4 text-left transition ${
                   takeoverMode === 'tun'
                     ? 'border-sky-500/60 bg-sky-50/80 shadow-xs dark:bg-sky-500/10'
                     : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700'
                 }`}
               >
-                <div className="@container flex w-full min-w-0 items-center gap-3">
+                <button type="button" aria-pressed={takeoverMode === 'tun'} disabled={busy || statusUnknown}
+                  onClick={() => onChangeTakeoverMode('tun')}
+                  className="@container flex w-full min-w-0 items-center gap-3 text-left">
                   <div
                     className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
                       takeoverMode === 'tun'
@@ -377,7 +379,7 @@ export function DashboardView({
                       接管命令行、游戏与全部应用，防断网护航
                     </div>
                   </div>
-                </div>
+                </button>
 
                 {!status.canUseTun && (
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2">

@@ -117,6 +117,10 @@ export interface AppState {
 }
 
 export interface RuntimeStatus {
+  activeMixedPort?: number
+  activeCorePath?: string
+  viaHelper?: boolean
+  telemetryError?: string
   connected: boolean
   connecting: boolean
   coreInstalled: boolean
