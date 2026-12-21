@@ -1,0 +1,341 @@
+# ElevenBox v0.5.0 前后端接口与事件契约（`docs/api.md`）
+
+- **版本**：`v0.5.0`（r3 契约修订 · Milestone 1 已验收）
+- **状态**：已与老码对齐定稿，作为编码与验收唯一契约（后续任何变更须留痕并双方确认）
+- **兼容性原则**：所有新增字段均为可选或带安全默认值；不删除、不破坏 v0.4.9 已有 Wails 方法签名；旧版 `state.json` 必须无损迁移读取；**新增 UI/前端设置字段严禁透传至严格解码的 Helper 请求**（`internal/helper/server.go:152`）。
+
+### 变更记录（r3 · 2026-12-21）
+- 确认 Milestone 1 契约解释：统一以 §3.2 正文 `GetPendingDeepLink()` 非破坏性读取摘要、仅在 `ConfirmPendingDeepLink` / `DismissPendingDeepLink` 时一次性消费（修正 r2 摘要行笔误）；正式补充 `SpeedTestState` 六字段定义（`taskId`, `kind`, `completed`, `total`, `running`, `cancelled`）。
+
+### 变更记录（r2 · 2026-12-21）
+- 确立共享单次遥测采样快照机制，旧 `GetConnections()` 仅读缓存，避免多方消费同一增量；失败连接与 DNS 标注来源与覆盖受限。
+- `ExitInfo` 增加 `viaProxy`、`provider` 标识，明确强制仅经当前激活代理端口探测、禁止静默直连回退，设置新增 `autoProbeExitInfo`（默认 `true`）。
+- 流式测速事件改为最小脱敏字段，严禁推送完整 `NodeItem`；新增测速快照回读方法 `GetSpeedTestState()`。
+- 协议导入改为后端一次性 `pendingId` 队列 + 脱敏摘要接口 `GetPendingDeepLink()` / `ConfirmPendingDeepLink(pendingId, name)` / `DismissPendingDeepLink(pendingId)`，原链接不直接暴露给事件总线。
+- `TrafficBreakdown` 新增 `unattributedUpload`、`unattributedDownload`、`isApproximate: true` 与 `otherBytes`。
+- 明确本地备份恢复走独立事务，导出与恢复分开验收。
+
+---
+
+## 1. 运行状态与出口探测（对应 M2）
+
+### 1.1 `RuntimeStatus`（扩展现有 `GetRuntimeStatus()` 返回结构）
+
+在 v0.4.9 现有字段基础上，**正式约定由后端填充以下字段**：
+
+```ts
+export interface ConfigWarning {
+  code: string        // 如 'TUN_AUTH_FAILED' | 'SYSPROXY_FAILED' | 'CORE_MISSING' | 'PORT_CONFLICT'
+  level: 'warn' | 'error'
+  title: string       // 面向用户的简短中文标题
+  detail: string      // 具体原因（已脱敏，不含敏感凭据）
+  action?: 'retry_takeover' | 'relaunch_admin' | 'emergency_recover' | 'open_logs' | 'switch_system_proxy'
+}
+
+export interface RuntimeStatus {
+  // ...保留 v0.4.9 全部已有字段...
+  activeMixedPort?: number      // 当前实际生效的混合代理端口（从启动成功会话读取，停止清空，未知省略）
+  activeCorePath?: string       // 当前实际运行的内核路径（从启动成功会话读取，Helper 路径无法确认时省略，勿用本地配置代填）
+  viaHelper?: boolean           // TUN 是否通过 Helper 服务运行
+  telemetryError?: string       // 遥测读取异常时的脱敏错误原因（正常为空；采样失败保留上次成功时间）
+  telemetryLastOkAt?: string    // 最近一次遥测采样成功的 RFC3339 时间
+  systemProxyError?: string     // 最近一次设置/恢复系统代理失败原因（恢复成功时清除）
+  tunError?: string             // 最近一次启动或授权 TUN 失败原因（恢复成功时清除）
+  configWarnings?: ConfigWarning[] // 按来源记录的当前告警列表（恢复时按来源清除）
+}
+```
+
+### 1.2 `GetExitInfo(forceRefresh: boolean): Promise<ExitInfo>`（新增）
+
+探测当前激活代理出口的公网 IP 与地理归属。
+
+- **行为约束**：
+  - 未连接或设置关闭自动探测（非手动触发）时返回 `{ status: 'idle' }`，不发起外网请求。
+  - **强制仅经当前激活本地代理端口（`activeMixedPort`）探测，严禁静默直连回退**（超时 ≤ 5s）；采用免 Key HTTPS 公开地理接口（主备 2 源，不附带任何用户标识）。
+  - 后端对同一活跃节点缓存结果（建议 5 分钟），切换节点或断开时立即丢弃旧结果；仅 `forceRefresh = true` 或缓存失效时重测。
+  - 探测失败时返回 `status: 'error'` 与脱敏 `error` 文案，**不抛出未捕获异常阻塞首页**。
+
+```ts
+export interface ExitInfo {
+  status: 'idle' | 'ok' | 'error'
+  viaProxy: boolean      // 实际是否经当前激活代理端口探测（ok 时必须为 true）
+  provider?: string      // 本次命中的探测源标识（仅用于诊断）
+  ip?: string
+  countryCode?: string   // ISO 3166-1 alpha-2，如 'HK' | 'JP' | 'SG' | 'US'
+  countryName?: string   // 如 '中国香港' | '日本'
+  region?: string        // 城市/地区（可选）
+  isp?: string           // 运营商/ASN（可选）
+  latencyMs?: number     // 探测耗时
+  checkedAt?: string     // RFC3339 时间
+  nodeId?: string        // 探测时对应的活跃节点 ID
+  error?: string         // status === 'error' 时的可读原因
+}
+```
+
+---
+
+## 2. 实时诊断增强（对应 M1）
+
+### 2.1 共享采样快照与 `ConnectionInfo`
+
+- 后端改为**单次统一采样快照**（修复多方调用消费同一流量增量问题），旧接口 `GetConnections()` 仅读取最近缓存快照；采样不可用时由遥测状态暴露 `telemetryError` 并保留上次成功时间 `telemetryLastOkAt`，不与真实空列表混淆。
+- 失败连接与 DNS 查询**仅从内核脱敏日志解析**，不将快照中消失的连接判为失败；结果附带来源与采集受限标记。
+
+```ts
+export interface ConnectionInfo {
+  // ...保留 v0.4.9 已有字段: id, host, destination, network, rule, chain, upload, download, start...
+  status?: 'active' | 'failed'   // 默认 'active'
+  source?: 'snapshot' | 'log'    // 区分活跃快照与日志解析
+  failReason?: string            // status === 'failed' 时的脱敏可读原因
+  processName?: string           // 发起进程名，缺失时前端展示“未知”
+  processPath?: string           // 可选进程路径（展示前脱敏裁剪）
+  appIcon?: string               // 可选 data:image/png;base64,...（Windows 纯 Go 进程路径 LRU 缓存≤64；失败或他端省略回退默认图标）
+  rulePayload?: string           // 命中的具体规则内容
+}
+```
+
+### 2.2 新增诊断辅助方法
+
+| 方法签名 | 说明 | 错误处理 |
+| --- | --- | --- |
+| `GetFailedConnections(): Promise<DiagnosticListResult<ConnectionInfo>>` | 返回日志解析的近期失败连接（最多 200 条，倒序），含 `limitedCoverage: true` 与采集可用态 | 采集异常显式返回错误，不伪装为空 |
+| `ClearFailedConnections(): Promise<void>` | 清空内存中的失败连接缓冲 | 失败返回 error |
+| `GetDnsRecords(): Promise<DiagnosticListResult<DnsRecord>>` | 返回日志解析的近期 DNS 查询记录（最多 200 条，倒序），含 `limitedCoverage: true` 与采集可用态 | 采集异常显式返回错误，不伪装为空 |
+| `ClearDnsRecords(): Promise<void>` | 清空内存中的 DNS 查询记录 | 失败返回 error |
+
+```ts
+export interface DiagnosticListResult<T> {
+  items: T[]
+  available: boolean         // 采集来源是否可用（与 items.length === 0 明确区分）
+  limitedCoverage: boolean   // true：基于日志/快照，可能不含未记录的瞬时事件
+  source: 'log' | 'snapshot'
+  lastUpdatedAt?: string
+  error?: string
+}
+
+export interface DnsRecord {
+  id: string
+  time: string          // RFC3339
+  domain: string
+  qtype: string         // 'A' | 'AAAA' | 'HTTPS' | 'SRV' 等
+  answers: string[]     // 解析结果列表
+  status: 'ok' | 'error'
+  source: 'log'
+  error?: string
+  latencyMs?: number
+  server?: string       // 使用的 DNS 上游标识（已脱敏）
+}
+```
+
+---
+
+## 3. 流式测速与协议一键导入（对应 M3）
+
+### 3.1 流式测速事件与取消接口
+
+原有 `TestLatencyAll`、`TestLatencyGroup`、`TestAllNodes`、`TestSpeedGroup` 签名保持不变（最终仍返回 `NodeItem[]`），执行期间通过 Wails `EventsEmit` 推送进度：
+
+- **事件名**：`speedtest:progress`（**严禁推送完整 `NodeItem`，仅传最小指标与脱敏错误**）
+  ```ts
+  export interface SpeedTestProgressEvent {
+    taskId: string
+    kind: 'latency' | 'speed'
+    nodeId: string
+    latencyMs?: number
+    speedBps?: number
+    error?: string         // 已脱敏简短错误
+    completed: number
+    total: number
+  }
+  ```
+- **事件名**：`speedtest:done`（每个 `taskId` 终态仅发一次，取消传播到实际请求且任务彻底退出后再释放互斥）
+  ```ts
+  export interface SpeedTestDoneEvent {
+    taskId: string
+    kind: 'latency' | 'speed'
+    completed: number
+    total: number
+    cancelled: boolean
+  }
+  ```
+- **新增方法**：
+  - `CancelSpeedTest(): Promise<void>`：取消当前进行中的批量测速任务；取消信号传播至底层请求，任务退出后才解除并发互斥。
+  - `GetSpeedTestState(): Promise<SpeedTestState>`：供前端切换/重开节点页时回读当前运行中的测速任务进度。
+  - 若已有批量测速任务正在运行，再次调用批量测速方法返回明确错误提示（`ERR_SPEEDTEST_BUSY`）。
+
+```ts
+export interface SpeedTestState {
+  taskId: string
+  kind: 'latency' | 'speed' | ''
+  completed: number
+  total: number
+  running: boolean
+  cancelled: boolean
+}
+```
+
+### 3.2 URL Scheme 一键导入（一次性待确认队列）
+
+- **支持协议**：
+  - P0 默认支持：`elevenbox://install-config?url=<encoded>[&name=<encoded>]`（Windows 当前用户注册，macOS 包声明 + 原生 URL 回调）。
+  - 第三方协议（`clash://`、`clashmeta://`）：不主动抢占，在设置页提供用户主动开关或系统默认应用引导。
+- **安全机制**：冷启动与热唤起统一入后端内存待确认队列并分配一次性 `pendingId`；**原始订阅链接仅后端短暂留存（过期自动清理），事件与摘要仅传脱敏信息**。
+- **Wails 事件**：`deeplink:pending`（Payload 仅含 `{ pendingId }`，前端收到后拉取脱敏摘要）。
+- **新增方法**：
+  - `GetPendingDeepLink(): Promise<PendingDeepLinkSummary | null>`：拉取队首待确认导入摘要（冷启动挂载完成后调用一次，或响应 `deeplink:pending` 事件）。
+  - `ConfirmPendingDeepLink(pendingId: string, groupName: string): Promise<number>`：后端取出原链接执行导入校验（含重复链接检查），完成后销毁一次性条目。
+  - `DismissPendingDeepLink(pendingId: string): Promise<void>`：用户取消时立即销毁待确认条目。
+  - `GetSchemeAssociationStatus(): Promise<{ elevenboxRegistered: boolean; clashRegistered: boolean; supported: boolean; needsSystemSettings?: boolean; detail?: string }>`
+  - `SetClashSchemeAssociation(enabled: boolean): Promise<void>`
+
+```ts
+export interface PendingDeepLinkSummary {
+  pendingId: string
+  scheme: 'elevenbox' | 'clash' | 'clashmeta'
+  maskedUrl: string      // 已脱敏的订阅链接展示（隐藏 token/key/password 查询参数）
+  host: string           // 订阅域名，便于用户识别来源
+  suggestedName?: string
+  receivedAt: string
+}
+```
+
+---
+
+## 4. 流量去向排行（对应 M4）
+
+### 4.1 `GetTrafficBreakdown(rangeKey: TrafficRangeKey, groupId?: string): Promise<TrafficBreakdown>`（新增）
+
+- `rangeKey`: `'7d' | 'this_month' | 'last_month' | 'this_quarter' | 'last_quarter' | 'this_year'`
+- `groupId`: 可选订阅分组 ID；省略或 `'all'` 表示全部。
+
+```ts
+export interface TrafficRankItem {
+  key: string            // 应用名 / 域名 / 节点 ID
+  label: string          // 展示名称
+  upload: number         // 字节
+  download: number       // 字节
+  total: number          // upload + download
+  appIcon?: string       // 仅按应用排行可选
+}
+
+export interface TrafficBreakdown {
+  rangeKey: string
+  groupId: string
+  hasBreakdown: boolean          // 所选周期是否存在细粒度记录（旧历史数据为 false）
+  isApproximate: boolean         // true：基于活跃采样与每日 Top 50 截断汇总的近似排行
+  proxyUpload: number
+  proxyDownload: number
+  directUpload: number
+  directDownload: number
+  unattributedUpload: number     // 未归属流量（有值时前端展示）
+  unattributedDownload: number
+  topApps: TrafficRankItem[]     // 最多 10 条（含 __other__ 其他项）
+  topDomains: TrafficRankItem[]  // 最多 10 条（含 __other__ 其他项）
+  topNodes: TrafficRankItem[]    // 最多 10 条（含 __other__ 其他项）
+}
+```
+
+- **存储上限契约**：后端按日持久化细粒度桶时，单日每个维度（应用/域名/节点）最多保留 Top 50，剩余流量归入保留键 `__other__`，防止本地状态文件膨胀。
+
+---
+
+## 5. 桌面常驻细节、快捷键、备份恢复与外观设置（对应 M5 & M7）
+
+### 5.1 `AppSettings`（向后兼容新增可选字段）
+
+```ts
+export type AccentColor = 'emerald' | 'sky' | 'indigo' | 'amber' | 'rose'
+export type ReducedMotionMode = 'system' | 'on' | 'off'
+
+export interface HotkeySettings {
+  toggleConnect?: string      // 规范格式如 'Ctrl+Alt+E' 或 'Cmd+Shift+E'，空串表示未启用
+  cycleRoutingMode?: string
+}
+
+export interface AppSettings {
+  // ...保留 v0.4.9 全部已有字段...
+  autoProbeExitInfo?: boolean         // 默认 true：仅已连接时自动经当前代理探测出口 IP
+  accentColor?: AccentColor           // 默认 'emerald'
+  reducedMotion?: ReducedMotionMode   // 默认 'system'
+  associateClashScheme?: boolean      // 默认 false
+  hotkeys?: HotkeySettings
+}
+// 契约红线：上述 UI/桌面偏好字段严禁透传进 Helper 严格解码请求（internal/helper/server.go:152）。
+```
+
+### 5.2 窗口可见性与系统电源事件
+
+- **Wails 事件**：`system:power`
+  - Payload：`{ state: 'locked' | 'unlocked' | 'suspended' | 'resumed' }`
+  - 前端结合 `document.visibilityState` 与 `system:power` 统一开关高频轮询。
+- **新增方法**：`SetWindowForegroundState(visible: boolean): Promise<void>`（可选，供后端同步降低后台非必要轮询/事件推送）。
+
+### 5.3 全局快捷键接口
+
+| 方法签名 | 说明 |
+| --- | --- |
+| `GetHotkeyStatus(): Promise<HotkeyStatusResult>` | 返回各动作当前已注册状态与冲突错误 |
+| `UpdateHotkeys(hotkeys: HotkeySettings): Promise<HotkeyStatusResult>` | 尝试注册新快捷键；某项被占用时该项返回 `error` 并保持未生效，不影响其他项 |
+
+```ts
+export interface HotkeyActionStatus {
+  accelerator: string
+  registered: boolean
+  error?: string
+}
+
+export interface HotkeyStatusResult {
+  supported: boolean
+  toggleConnect: HotkeyActionStatus
+  cycleRoutingMode: HotkeyActionStatus
+}
+```
+
+- **快捷键触发事件**（供前端同步 UI 状态与 Toast）：`hotkey:triggered`，Payload：`{ action: 'toggleConnect' | 'cycleRoutingMode', result?: string, error?: string }`。
+
+### 5.4 本地备份与恢复接口
+
+| 方法签名 | 说明 |
+| --- | --- |
+| `ExportBackup(options: BackupExportOptions): Promise<BackupOperationResult>` | 弹出系统保存对话框并写入 `.elevenbox-backup.json`；用户取消时 `cancelled: true` |
+| `PickAndPreviewBackup(): Promise<BackupPreviewResult>` | 弹出系统文件选择框，校验 JSON 结构与版本兼容性，返回摘要供二次确认弹窗展示 |
+| `RestoreBackup(filePath: string, mode: 'full' | 'rules_only'): Promise<BackupOperationResult>` | 执行恢复前自动写入 `state.json.pre-restore.bak`，原子覆盖并重载配置；失败时回滚原文件 |
+
+```ts
+export interface BackupExportOptions {
+  mode: 'full' | 'sanitized_template'
+  includeTrafficHistory: boolean
+}
+
+export interface BackupPreviewResult {
+  cancelled?: boolean
+  valid: boolean
+  filePath?: string
+  schemaVersion?: number
+  appVersion?: string
+  exportedAt?: string
+  mode?: 'full' | 'sanitized_template'
+  subscriptionCount: number
+  nodeCount: number
+  customRuleCount: number
+  trafficDayCount: number
+  error?: string
+}
+
+export interface BackupOperationResult {
+  cancelled?: boolean
+  success: boolean
+  filePath?: string
+  rollbackBackupPath?: string
+  requiresReconnect?: boolean
+  message: string
+}
+```
+
+---
+
+## 6. 通用错误码与安全红线
+
+1. **脱敏红线**：`RuntimeStatus` 告警、`ConnectionInfo`、`DnsRecord`、`BackupOperationResult` 与 `sanitized_template` 导出结果中，**严禁泄露**订阅 URL 参数令牌、节点 `password`/`uuid`/`private_key` 或自定义敏感请求头。
+2. **错误透传**：所有可能失败的异步方法必须返回明确的中文可读错误信息，前端不得把接口异常静默当作“空数据”或“操作成功”。
+3. **版本落盘**：定稿后由老码在 v0.5.0 分支同步维护仓库内的 `docs/prd.md` 与 `docs/api.md`，任何契约变更须先回传阿策确认并记录变更原因。

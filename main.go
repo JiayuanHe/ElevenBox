@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"io/fs"
 	"os"
@@ -28,6 +29,12 @@ var assets embed.FS
 var macAppIcon []byte
 
 func main() {
+	// A protocol invocation may not also select a privileged maintenance mode.
+	for _, arg := range os.Args[1:] {
+		if strings.Contains(arg, "://") && len(os.Args) != 2 {
+			return
+		}
+	}
 	for _, arg := range os.Args[1:] {
 		switch arg {
 		case "--helper-service":
@@ -72,6 +79,7 @@ func main() {
 	app := NewApp()
 	app.justUpdated = justUpdated
 	app.startHidden = startHidden
+	app.enqueueLinks(os.Args[1:])
 
 	distFS, err := fs.Sub(assets, "frontend/dist")
 	if err != nil {
@@ -100,12 +108,18 @@ func main() {
 		BackgroundColour:   &options.RGBA{R: 248, G: 250, B: 252, A: 255},
 		LogLevel:           logger.INFO,
 		LogLevelProduction: logger.ERROR,
-		OnStartup:          app.startup,
-		OnBeforeClose:      app.beforeClose,
-		OnShutdown:         app.shutdown,
+		OnStartup: func(ctx context.Context) {
+			app.startup(ctx)
+			if err := setScheme("elevenbox", true); err != nil {
+				app.runner.AddLog("warn", "app", "一键导入协议未注册，请检查默认应用")
+			}
+		},
+		OnBeforeClose: app.beforeClose,
+		OnShutdown:    app.shutdown,
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "elevenbox-desktop-single-instance",
-			OnSecondInstanceLaunch: func(_ options.SecondInstanceData) {
+			OnSecondInstanceLaunch: func(data options.SecondInstanceData) {
+				app.enqueueLinks(data.Args)
 				app.ShowMainWindow()
 			},
 		},
@@ -115,6 +129,7 @@ func main() {
 			Theme:                windows.Light,
 		},
 		Mac: &mac.Options{
+			OnUrlOpen:            func(raw string) { app.enqueueLinks([]string{raw}); app.ShowMainWindow() },
 			TitleBar:             mac.TitleBarDefault(),
 			Appearance:           mac.DefaultAppearance,
 			WebviewIsTransparent: false,

@@ -63,11 +63,22 @@ async function mount(t, overrides = {}, ready = '一键总览') {
     ...overrides,
   }
   window.go = { main: { App: app } }
+  const listeners = new Map()
+  window.runtime = { EventsOn: (name, fn) => {
+    const set = listeners.get(name) || new Set()
+    listeners.set(name, set)
+    set.add(fn)
+    return () => set.delete(fn)
+  } }
+  window.fire = (name, payload) => listeners.get(name)?.forEach(fn => fn(payload))
   window.confirm = () => true
   window.structuredClone = structuredClone
   // No periodic refresh can mask missing explicit refreshes after mutations.
   const schedule = window.setTimeout.bind(window)
-  window.setTimeout = (fn, ms, ...args) => ms >= 1000 ? 0 : schedule(fn, ms, ...args)
+  window.setTimeout = (fn, ms, ...args) => {
+    if (ms === 1000) window.tick = fn
+    return ms >= 1000 ? 0 : schedule(fn, ms, ...args)
+  }
   window.eval(source)
   await until(() => text().includes(ready), '未加载 ' + ready)
   return { app, state, runtime, find, text, button, click, enter, doc, window }
@@ -479,4 +490,296 @@ test('08 展示正常连接，清空流量失败时保留统计与确认框', as
   assert.ok(ui.button('确认清空全部'))
   assert.deepEqual(ui.text().match(/\d+(?:\.\d+)? MB/g), before)
   assert.doesNotMatch(ui.text(), /历史流量统计已清空/)
+})
+
+test('M1 日志覆盖受限，悬停与手动暂停固定行，失败纠偏和 DNS 清除', async t => {
+  const row = host => ({ id: host, host, destination: host, network:'TCP', rule:'rule', chain:'direct', upload:1,download:2,start:'now' })
+  let dns = [{id:'dns', domain:'dns.test', time:'now', qtype:'AAAA',answers:['::1'],status:'ok'}]
+  let rows = [row('old.test')]
+  let failed = [{...row('failed.test'),status:'failed',failReason:'DNS 超时'}]
+  let quick
+  const ui = await mount(t, {
+    GetConnections: async () => rows,
+    GetFailedConnections: async () => ({items:failed,available:true}),
+    GetDnsRecords: async () => ({items:dns,available:true}),
+    QuickAddRule: async (...args) => { quick=args },
+    ClearDnsRecords: async () => { dns=[] },
+    ClearFailedConnections: async () => { failed=[] },
+  })
+  await ui.click('实时诊断')
+  await until(() => ui.text().includes('DNS 超时'), '没有日志失败原因')
+  const list = ui.find('table').parentElement
+  list.dispatchEvent(new ui.window.MouseEvent('mouseover', {bubbles:true}))
+  await until(() => ui.text().includes('移开恢复'), '未暂停')
+  rows=[row('new.test')]
+  await ui.window.tick()
+  await delay(20)
+  assert.match(ui.text(),/old\.test/)
+  assert.doesNotMatch(ui.text(),/new\.test/)
+  list.dispatchEvent(new ui.window.MouseEvent('mouseout', {bubbles:true}))
+  await until(() => ui.text().includes('new.test'), '没有合并快照')
+  await ui.click('暂停')
+  rows=[row('last.test')]
+  await ui.window.tick()
+  await delay(20)
+  assert.match(ui.text(),/new\.test/)
+  await ui.click('继续')
+  assert.match(ui.text(),/last\.test/)
+  await ui.click('失败 1')
+  await ui.click('+黑名单')
+  assert.deepEqual(quick,['failed.test','proxy'])
+  await ui.click('清空失败记录')
+  assert.equal(failed.length,0)
+  await ui.click('DNS 记录')
+  assert.match(ui.text(),/dns.test.*AAAA.*::1/)
+  await ui.click('清空 DNS 记录')
+  assert.match(ui.text(),/暂无 DNS 记录/)
+})
+
+test('M2 出口默认遮盖，换节点时晚到的响应无效，关闭自动时仅手动探测', async t => {
+  let finish
+  const calls=[]
+  let id='a'
+  const ui=await mount(t,{
+    GetRuntimeStatus: async () => ({connected:true,activeMixedPort:9999,activeNodeId:id}),
+    GetExitInfo: async force => {
+      calls.push(force)
+      if (id==='a') return new Promise(resolve=>{finish=resolve})
+      return {status:'ok',nodeId:id,viaProxy:true,countryName:'测试地区',ip:'192.0.2.7'}
+    },
+  })
+  await until(()=>finish,'未自动探测')
+  id='b'
+  ui.state.selectedNodeId=id
+  await ui.click('实时诊断')
+  await ui.click('一键总览')
+  finish({status:'ok',nodeId:'a',viaProxy:true,countryName:'旧出口',ip:'192.0.2.8'})
+  await until(()=>ui.text().includes('测试地区'),'未展示新地区')
+  assert.doesNotMatch(ui.text(),/旧出口|192\.0\.2\./)
+  await ui.click('显示 IP')
+  assert.match(ui.text(),/192\.0\.2\.7/)
+  ui.state.settings.autoProbeExitInfo=false
+  await ui.click('安全与设置')
+  await ui.click('一键总览')
+  await delay(550)
+  assert.deepEqual(calls,[false,false])
+  await ui.click('刷新出口')
+  assert.deepEqual(calls,[false,false,true])
+})
+
+test('M3 首次挂载及热唤起只用脱敏摘要，队列确认与取消仅传 ID 和备注',async t=>{
+  const calls=[]
+  const pending=id=>({pendingId:id,maskedUrl:'https://sub.test/••••',scheme:'elevenbox',suggestedName:'group'})
+  let head=pending('cold')
+  const ui=await mount(t,{
+    GetPendingDeepLink:async()=>head,
+    ConfirmPendingDeepLink:async(...args)=>{calls.push(args);head=null;return 1},
+    DismissPendingDeepLink:async id=>{calls.push(id);head=null},
+  })
+  await until(()=>ui.text().includes('确认导入订阅'),'冷启动未拉取')
+  assert.doesNotMatch(ui.text(),/PRIVATE|token=/)
+  await ui.click('取消')
+  head=pending('hot')
+  ui.window.fire('deeplink:pending',{pendingId:'hot'})
+  await until(()=>ui.find('[aria-label="分组备注"]'),'未收到热唤起')
+  ui.enter(ui.find('[aria-label="分组备注"]'),'new group')
+  await ui.click('确认导入')
+  assert.deepEqual(calls,['cold',['hot','new group']])
+})
+
+test('M3 测速快照恢复，乱序进度与终态后迟到事件不回退，取消等待退出',async t=>{
+  let cancels=0
+  const initial={taskId:'7',kind:'latency',running:true,completed:0,total:3}
+  const ui=await mount(t,{GetSpeedTestState:async()=>initial,CancelSpeedTest:async()=>{cancels++}})
+  await ui.click('节点与订阅')
+  ui.window.fire('speedtest:progress',{...initial,completed:2,nodeId:'a',latencyMs:123})
+  ui.window.fire('speedtest:progress',{...initial,completed:1,nodeId:'a',latencyMs:456})
+  await until(()=>ui.text().includes('测速中 2 / 3'),'进度倒退')
+  assert.match(ui.text(),/123\s*ms/)
+  await ui.click('取消')
+  assert.equal(cancels,1)
+  assert.match(ui.text(),/取消中/)
+  ui.window.fire('speedtest:done',{...initial,completed:2,cancelled:true})
+  ui.window.fire('speedtest:progress',{...initial,completed:3,nodeId:'a',latencyMs:999})
+  await delay(30)
+  assert.doesNotMatch(ui.text(),/测速中 \d|999\s*ms/)
+})
+
+test('M1/M2 无效失败目标不能纠偏，直连模式说明探测路径', async t => {
+  const ui = await mount(t, {
+    GetRuntimeStatus: async () => ({connected:true, activeMixedPort:8080, activeNodeId:'a', routingMode:'direct'}),
+    GetExitInfo: async () => ({status:'idle'}),
+    GetFailedConnections: async () => ({available:true, items:[{id:'unknown', host:'-', status:'failed',failReason:'失败原因未知'}]}),
+  })
+  await until(() => ui.text().includes('出口反映直连线路'), '未标直连')
+  assert.match(ui.text(), /经当前代理端口 8080 探测/)
+  await ui.click('实时诊断')
+  await ui.click('-')
+  assert.equal(ui.button('+白名单'),undefined)
+  assert.equal(ui.button('+黑名单'),undefined)
+})
+
+test('M4 历史降级、占比、其他、排行切换与刷新错误', async t => {
+  const item = label => ({key:label,label,upload:1,download:1,total:2})
+  const now = new Date()
+  let missing = 0
+  const ui = await mount(t, {
+    GetTrafficHistory: async () => [{date: [now.getFullYear(), String(now.getMonth()+1).padStart(2,'0'), '01'].join('-'), upload:10,download:0,byGroup:{}}],
+    GetTrafficBreakdown: async (period,group) => ({
+      hasBreakdown:period==='7d',groupId:group,isApproximate:true,
+      proxyUpload:3,proxyDownload:0,directUpload:0,directDownload:1,
+      unattributedUpload:missing,unattributedDownload:0,
+      topApps:[item('app.exe'),item('其他')],topDomains:[item('sample.test')],topNodes:[item('Node-S')],
+    }),
+  })
+  await until(() => ui.text().includes('仅保存了总流量'), '缺少旧历史提示')
+  await ui.click('近 7 天')
+  assert.match(ui.text(),/75\.0%.*25\.0%.*近似统计.*app.exe.*其他/)
+  assert.doesNotMatch(ui.text(),/未归属/)
+  await ui.click('按域名')
+  assert.match(ui.text(),/sample\.test/)
+  await ui.click('按节点')
+  assert.match(ui.text(),/Node-S/)
+  missing = 1
+  await ui.window.tick()
+  await until(() => ui.text().includes('未归属'), '缺少未归属')
+  ui.app.GetTrafficBreakdown = async () => { throw Error('failed') }
+  await ui.window.tick()
+  await until(() => ui.text().includes('无法读取流量去向'), '错误未显式显示')
+})
+
+test('M5 隐藏、锁屏、休眠分别暂停，全部解除后立即刷新',async t=>{
+  let count=0
+  const ui=await mount(t,{GetRuntimeStatus:async()=>{count++;return {connected:false}}})
+  const stale=ui.window.tick
+  const power=state=>ui.window.fire('system:power',{state})
+  power('locked')
+  power('suspended')
+  ui.window.fire('system:visibility',false)
+  await delay(25)
+  const paused=count
+  await stale()
+  power('unlocked')
+  power('resumed')
+  await delay(25)
+  assert.equal(count,paused)
+  ui.window.fire('system:visibility',true)
+  await until(()=>count===paused+1,'恢复未刷新')
+  Object.defineProperty(ui.doc,'visibilityState',{value:'hidden',configurable:true})
+  ui.doc.dispatchEvent(new ui.window.Event('visibilitychange'))
+  await delay(25)
+  await ui.window.tick()
+  assert.equal(count,paused+1)
+  Object.defineProperty(ui.doc,'visibilityState',{value:'visible',configurable:true})
+  ui.doc.dispatchEvent(new ui.window.Event('visibilitychange'))
+  await until(()=>count===paused+2,'可见未刷新')
+})
+
+test('M5 快捷键录制、冲突回显和清除',async t=>{
+  const status={supported:true,toggleConnect:{accelerator:'Ctrl+Alt+Q',registered:true},cycleRoutingMode:{accelerator:'',registered:false}}
+  const calls=[]
+  const ui=await mount(t,{
+    GetHotkeyStatus:async()=>status,
+    UpdateHotkeys:async keys=>{
+      calls.push(keys.toggleConnect)
+      return {...status,toggleConnect:keys.toggleConnect?{...status.toggleConnect,error:'快捷键已被占用'}:{accelerator:'',registered:false}}
+    },
+  })
+  await ui.click('安全与设置')
+  const key=ui.find('#toggleConnect')
+  key.focus()
+  key.dispatchEvent(new ui.window.KeyboardEvent('keydown',{key:'e',ctrlKey:true,altKey:true,bubbles:true}))
+  await until(()=>ui.text().includes('原快捷键仍然有效'),'未提示冲突')
+  assert.equal(key.value,'Ctrl+Alt+Q')
+  await ui.click('清除')
+  assert.deepEqual(calls,['Ctrl+Alt+E',''])
+  assert.equal(key.value,'未设置')
+})
+
+test('M5 完整导出明确警告、历史可选，模板不带历史',async t=>{
+  const calls=[]
+  const ui=await mount(t,{ExportBackup:async options=>{calls.push({...options});return {success:true,message:'已保存'}}})
+  await ui.click('安全与设置')
+  await ui.click('导出完整备份')
+  assert.match(ui.find('[role=dialog]').textContent,/节点凭据，请勿公开分享/)
+  const history=ui.find('[role=dialog] input')
+  assert.equal(history.checked,true)
+  history.click()
+  await ui.click('确认导出')
+  await ui.click('导出脱敏模板')
+  assert.deepEqual(calls,[{mode:'full',includeTrafficHistory:false},{mode:'sanitized_template',includeTrafficHistory:false}])
+})
+
+test('M5 恢复先校验和预览，确认后才调用，模板仅规则，失败不报成功',async t=>{
+  let preview={valid:false,error:'文件损坏'}
+  const calls=[]
+  const ui=await mount(t,{
+    PickAndPreviewBackup:async()=>preview,
+    RestoreBackup:async(...args)=>{calls.push(args);return args[1]==='full'?{success:true,requiresReconnect:true,message:'恢复完成'}:{success:false,message:'恢复失败，原配置未更改'}},
+  })
+  await ui.click('安全与设置')
+  await ui.click('从备份恢复')
+  assert.match(ui.text(),/文件损坏/)
+  assert.equal(ui.button('确认恢复'),undefined)
+  preview={valid:true,filePath:'fixture',mode:'full',nodeCount:2,subscriptionCount:1,customRuleCount:3,trafficDayCount:7}
+  await ui.click('从备份恢复')
+  assert.match(ui.text(),/订阅 1 · 节点 2 · 自定义规则 3 · 流量 7 天/)
+  await ui.click('取消')
+  assert.equal(calls.length,0)
+  await ui.click('从备份恢复')
+  await ui.click('确认恢复')
+  assert.match(ui.text(),/请手动重连/)
+  preview.mode='sanitized_template'
+  await ui.click('从备份恢复')
+  await ui.click('确认导入规则')
+  assert.match(ui.text(),/恢复失败，原配置未更改/)
+  assert.deepEqual(calls,[['fixture','full'],['fixture','rules_only']])
+})
+
+test('M7 强调色与减少动态效果持久化，Esc 只关顶层弹窗或搜索',async t=>{
+  let pending=null
+  const ui=await mount(t,{
+    GetPendingDeepLink:async()=>pending,
+    DismissPendingDeepLink:async()=>{pending=null},
+    UpdateSettings:async s=>{ui.state.settings=s},
+  })
+  const escape=()=>ui.window.dispatchEvent(new ui.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}))
+  await ui.click('安全与设置')
+  await ui.click('靛紫')
+  await until(()=>ui.state.settings.accentColor==='indigo' && ui.doc.documentElement.dataset.accent==='indigo','强调色未保存或未渲染')
+  await ui.click('开启')
+  await until(()=>ui.state.settings.reducedMotion==='on' && ui.doc.documentElement.dataset.motion==='on','减少动态效果未保存或未渲染')
+  assert.equal(ui.doc.documentElement.dataset.accent,'indigo')
+  assert.equal(ui.doc.documentElement.dataset.motion,'on')
+  await ui.click('导出完整备份')
+  pending={pendingId:'top',scheme:'elevenbox',maskedUrl:'https://test/•••'}
+  ui.window.fire('deeplink:pending',{pendingId:'top'})
+  await until(()=>ui.doc.querySelectorAll('[role=dialog]').length===2,'缺少叠层')
+  escape()
+  await until(()=>ui.doc.querySelectorAll('[role=dialog]').length===1,'Esc 连锁关闭')
+  escape()
+  await until(()=>!ui.find('[role=dialog]'),'第二层未关闭')
+  ui.state.nodes[0].server='fixture.test'
+  await ui.click('节点与订阅')
+  const search=ui.find('input[placeholder^=搜索]')
+  search.focus()
+  ui.enter(search,'example')
+  escape()
+  await until(()=>!search.value,'Esc 未清除搜索')
+})
+
+test('r3 首页断开隐藏技术信息并保留两种 TUN 授权操作', async t => {
+  const ui = await mount(t, { GetRuntimeStatus: async () => ({ connected: false, canUseTun: false }) })
+  assert.equal(ui.find('main h1'), null)
+  assert.ok(ui.button('一键总览'))
+  assert.doesNotMatch(ui.text(), /期望接管方式|实际端口|运行内核/)
+  assert.ok(ui.button('授权安装') && ui.button('提权重启'))
+  assert.equal(ui.find('.eb-dashboard.space-y-6 .gap-5 .gap-4.lg\\:col-span-7').children.length, 2)
+})
+
+test('r3 首页已连接不插入裸状态行，技术信息在设置查看', async t => {
+  const ui = await mount(t, { GetRuntimeStatus: async () => ({ connected: true, canUseTun: true, activeMixedPort: 7999, activeCorePath: 'example.exe' }) })
+  assert.doesNotMatch(ui.text(), /期望接管方式|实际端口|运行内核|全局接管需授权/)
+  await ui.click('安全与设置')
+  assert.match(ui.text(), /example.exe/)
 })

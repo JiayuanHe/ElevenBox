@@ -1,5 +1,7 @@
 import { safePreview } from './safety'
 import type {
+  BackupExportOptions, BackupOperationResult, BackupPreviewResult, HotkeySettings, HotkeyStatusResult, TrafficBreakdown, SpeedTestState,
+  ExitInfo, DiagnosticList, DnsRecord, PendingLink, SchemeStatus,
   AppSettings,
   AppState,
   BuiltinDomainGroup,
@@ -20,6 +22,24 @@ import type {
 } from '../types'
 
 interface WailsAppBinding {
+  GetTrafficBreakdown?: (rangeKey: string, groupId?: string) => Promise<TrafficBreakdown>
+  GetHotkeyStatus?: () => Promise<HotkeyStatusResult>
+  UpdateHotkeys?: (keys: HotkeySettings) => Promise<HotkeyStatusResult>
+  ExportBackup?: (options: BackupExportOptions) => Promise<BackupOperationResult>
+  PickAndPreviewBackup?: () => Promise<BackupPreviewResult>
+  RestoreBackup?: (path: string, mode: 'full' | 'rules_only') => Promise<BackupOperationResult>
+  GetExitInfo?: (force: boolean) => Promise<ExitInfo>
+  GetDnsRecords?: () => Promise<DiagnosticList<DnsRecord>>
+  GetFailedConnections?: () => Promise<DiagnosticList<ConnectionInfo>>
+  ClearDnsRecords?: () => Promise<void>
+  ClearFailedConnections?: () => Promise<void>
+  GetSpeedTestState?: () => Promise<SpeedTestState>
+  CancelSpeedTest?: () => Promise<void>
+  GetPendingDeepLink?: () => Promise<PendingLink | null>
+  ConfirmPendingDeepLink?: (id: string, name: string) => Promise<number>
+  DismissPendingDeepLink?: (id: string) => Promise<void>
+  GetSchemeAssociationStatus?: () => Promise<SchemeStatus>
+  SetClashSchemeAssociation?: (on: boolean) => Promise<void>
   GetState: () => Promise<AppState>
   GetRuntimeStatus: () => Promise<RuntimeStatus>
   GetConnections: () => Promise<ConnectionInfo[]>
@@ -73,6 +93,7 @@ interface WailsAppBinding {
 
 declare global {
   interface Window {
+    runtime?: { EventsOn: <T>(name: string, fn: (event: T) => void) => () => void }
     go?: {
       main?: {
         App?: WailsAppBinding
@@ -85,7 +106,7 @@ export function isWailsRuntime(): boolean {
   return Boolean(window.go?.main?.App)
 }
 
-function getWailsApp(): WailsAppBinding | null {
+export function getWailsApp(): WailsAppBinding | null {
   return window.go?.main?.App ?? null
 }
 
@@ -388,7 +409,8 @@ export const bridge = {
     const app = getWailsApp()
     if (app) {
       const list = await app.GetConnections()
-      return Array.isArray(list) ? list : []
+      if (!Array.isArray(list)) throw new Error('连接数据格式异常')
+      return list
     }
     if (!mockConnected) return []
     const active = mockState.nodes.find((n) => n.id === mockState.selectedNodeId)?.name ?? 'proxy'

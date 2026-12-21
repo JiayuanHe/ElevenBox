@@ -12,3 +12,76 @@
     overflow: hidden;
   }
 }
+
+:root, [data-swatch="emerald"] { --eb-accent: #046047; --eb-direct: #7861c5; }
+[data-accent="sky"], [data-swatch="sky"] { --eb-accent: #075985; --eb-direct: #b45309; }
+[data-accent="indigo"], [data-swatch="indigo"] { --eb-accent: #4338ca; --eb-direct: #0d9488; }
+[data-accent="amber"], [data-swatch="amber"] { --eb-accent: #92400e; --eb-direct: #0284c7; }
+[data-accent="rose"], [data-swatch="rose"] { --eb-accent: #9f1239; --eb-direct: #0d9488; }
+.dark, .dark [data-swatch="emerald"] { --eb-accent: #6ee7b7; --eb-direct: #a78bfa; }
+.dark[data-accent="sky"], .dark [data-swatch="sky"] { --eb-accent: #7dd3fc; --eb-direct: #fbbf24; }
+.dark[data-accent="indigo"], .dark [data-swatch="indigo"] { --eb-accent: #a5b4fc; --eb-direct: #2dd4bf; }
+.dark[data-accent="amber"], .dark [data-swatch="amber"] { --eb-accent: #fcd34d; --eb-direct: #38bdf8; }
+.dark[data-accent="rose"], .dark [data-swatch="rose"] { --eb-accent: #fda4af; --eb-direct: #2dd4bf; }
+
+:root {
+  --eb-accent-fg: #fff;
+  --eb-accent-soft: color-mix(in srgb, var(--eb-accent) 9%, white);
+  --color-emerald-50: var(--eb-accent-soft);
+  --color-emerald-100: var(--eb-accent-soft);
+  --color-emerald-200: color-mix(in srgb, var(--eb-accent) 30%, transparent);
+  --color-emerald-300: var(--eb-accent);
+  --color-emerald-400: var(--eb-accent);
+  --color-emerald-500: var(--eb-accent);
+  --color-emerald-600: var(--eb-accent);
+  --color-emerald-700: var(--eb-accent);
+  --color-emerald-900: var(--eb-accent);
+  --radius-2xl: 1rem;
+  --radius-xl: .75rem;
+  --radius-lg: .5rem;
+  --default-transition-duration: 180ms;
+  accent-color: var(--eb-accent);
+}
+:root.dark {
+  --eb-accent-fg: #020617;
+  --eb-accent-soft: color-mix(in srgb, var(--eb-accent) 12%, #0f172a);
+}
+.eb-title { height: 2.75rem; font-size: 1.125rem; font-weight: 650; }
+main > div > :is(.space-y-6, .space-y-5):not(.eb-dashboard) > :not(:last-child) { margin-bottom: 1.25rem; }
+main :is(button, input:not([type=checkbox]), select, textarea):not(.rounded-full) { border-radius: var(--radius-lg); }
+main :is(input, select, textarea) { line-height: 1.5; }
+.eb-panel {
+  padding: 1.25rem; border-radius: var(--radius-2xl); background: white;
+  border: 1px solid #94a3b840; font-size: .8125rem; line-height: 1.6;
+}
+.dark .eb-panel { background: #0f172a; }
+.eb-panel > * + * { margin-top: .875rem; }
+.eb-panel h2 { font-size: .875rem; font-weight: 600; }
+.eb-row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; min-height: 2.25rem; }
+.eb-primary, .eb-choice {
+  padding: .4rem .75rem; font-weight: 550; border: 1px solid transparent;
+  font-size: .75rem; background: #94a3b81f; transition: background-color 180ms;
+}
+.eb-choice:is(:hover, [aria-pressed=true]) { border-color: var(--eb-accent); }
+.eb-choice[aria-pressed=true] { color: var(--eb-accent); background: var(--eb-accent-soft); }
+.eb-primary, button.bg-emerald-500 { background: var(--eb-accent); color: var(--eb-accent-fg); }
+button:not(:disabled) { cursor: pointer; }
+button:disabled { opacity: .62; }
+:focus-visible { outline: 2px solid var(--eb-accent); outline-offset: 3px; }
+@keyframes eb-in { from { opacity: .45; } to { opacity: 1; } }
+.eb-enter, .eb-title, [role=dialog], [data-live=true] tbody,
+main > div > :is(.space-y-6,.space-y-5) { animation: eb-in 180ms ease-out; }
+:root[data-motion=on] *, :root[data-motion=on] *::before, :root[data-motion=on] *::after {
+  transition: none !important; animation: none !important; scroll-behavior: auto !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion=off]) *, :root:not([data-motion=off]) *::before, :root:not([data-motion=off]) *::after {
+    transition: none !important; animation: none !important; scroll-behavior: auto !important;
+  }
+}
+
+/* Keep the original dashboard fill separate from accent text. */
+:root:not(.dark):is([data-accent="emerald"], :not([data-accent])) .eb-dashboard button.bg-emerald-500 {
+  background: #10b981;
+  color: #020617;
+}

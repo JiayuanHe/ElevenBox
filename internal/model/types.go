@@ -42,7 +42,7 @@ type Node struct {
 	Password       string            `json:"password,omitempty"`
 	Method         string            `json:"method,omitempty"` // shadowsocks cipher or vmess security
 	AlterID        int               `json:"alterId,omitempty"`
-	Flow           string            `json:"flow,omitempty"` // xtls-rprx-vision
+	Flow           string            `json:"flow,omitempty"`    // xtls-rprx-vision
 	Network        string            `json:"network,omitempty"` // tcp, ws, grpc, h2
 	Path           string            `json:"path,omitempty"`
 	Host           string            `json:"host,omitempty"`
@@ -98,13 +98,23 @@ type RoutingConfig struct {
 }
 
 // AppSettings holds runtime and safety settings.
+type HotkeySettings struct {
+	ToggleConnect    string `json:"toggleConnect,omitempty"`
+	CycleRoutingMode string `json:"cycleRoutingMode,omitempty"`
+}
 type AppSettings struct {
-	MixedPort        int    `json:"mixedPort"`
-	ClashAPIPort     int    `json:"clashApiPort"`
-	SystemProxy      bool   `json:"systemProxy"`
-	TunEnabled       bool   `json:"tunEnabled"`
-	TunStack         string `json:"tunStack"` // gvisor, mixed, system
-	TunStrictRoute   bool   `json:"tunStrictRoute"`
+	AccentColor          string          `json:"accentColor,omitempty"`
+	ReducedMotion        string          `json:"reducedMotion,omitempty"`
+	Hotkeys              *HotkeySettings `json:"hotkeys,omitempty"`
+	AutoProbeExitInfo    *bool           `json:"autoProbeExitInfo,omitempty"`
+	AssociateClashScheme bool            `json:"associateClashScheme,omitempty"`
+
+	MixedPort          int    `json:"mixedPort"`
+	ClashAPIPort       int    `json:"clashApiPort"`
+	SystemProxy        bool   `json:"systemProxy"`
+	TunEnabled         bool   `json:"tunEnabled"`
+	TunStack           string `json:"tunStack"` // gvisor, mixed, system
+	TunStrictRoute     bool   `json:"tunStrictRoute"`
 	AutoHealthCheck    bool   `json:"autoHealthCheck"`    // 防断网健康自检
 	AutoRollback       bool   `json:"autoRollback"`       // 自检失败自动回滚网络
 	AutoFailover       bool   `json:"autoFailover"`       // 运行中节点掉线自动故障转移
@@ -115,16 +125,31 @@ type AppSettings struct {
 	AutoCheckUpdate    bool   `json:"autoCheckUpdate"`    // 启动时自动检查 GitHub 更新
 	AutoRefreshSubs    bool   `json:"autoRefreshSubs"`    // 启动/每日自动刷新远程订阅
 	AllowLAN           bool   `json:"allowLan"`
-	CorePath         string `json:"corePath"`
-	Theme            string `json:"theme"` // system, dark, light
-	LogLevel         string `json:"logLevel"`
+	CorePath           string `json:"corePath"`
+	Theme              string `json:"theme"` // system, dark, light
+	LogLevel           string `json:"logLevel"`
 }
 
 // GroupTrafficBucket records traffic usage for a single subscription/group on a given day.
+type TrafficBytes struct {
+	Upload   int64 `json:"upload"`
+	Download int64 `json:"download"`
+}
+type FlowDelta struct {
+	TrafficBytes
+	App, Domain, Node, Route string
+}
+type TrafficDetail struct {
+	Proxy   TrafficBytes               `json:"proxy"`
+	Direct  TrafficBytes               `json:"direct"`
+	Unknown TrafficBytes               `json:"unknown"`
+	Ranks   [3]map[string]TrafficBytes `json:"ranks"`
+}
 type GroupTrafficBucket struct {
-	GroupName string `json:"groupName"`
-	Upload    int64  `json:"upload"`
-	Download  int64  `json:"download"`
+	Detail    *TrafficDetail `json:"detail,omitempty"`
+	GroupName string         `json:"groupName"`
+	Upload    int64          `json:"upload"`
+	Download  int64          `json:"download"`
 }
 
 // DailyTrafficRecord records daily upload/download usage globally and per group.
@@ -145,11 +170,11 @@ type DataDirInfo struct {
 
 // SwitchDataDirResult reports the outcome of switching the data directory.
 type SwitchDataDirResult struct {
-	Success    bool   `json:"success"`
-	NewDir     string `json:"newDir"`
-	Previous   string `json:"previousDir"`
-	Migrated   bool   `json:"migrated"`
-	Message    string `json:"message"`
+	Success  bool   `json:"success"`
+	NewDir   string `json:"newDir"`
+	Previous string `json:"previousDir"`
+	Migrated bool   `json:"migrated"`
+	Message  string `json:"message"`
 }
 
 // AppState is the persisted application configuration state.
@@ -162,8 +187,26 @@ type AppState struct {
 	TrafficHistory []DailyTrafficRecord `json:"trafficHistory"`
 }
 
+// ConfigWarning describes a recoverable runtime issue.
+type ConfigWarning struct {
+	Code   string `json:"code,omitempty"`
+	Level  string `json:"level,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	Action string `json:"action,omitempty"`
+}
+
 // RuntimeStatus reports live connection and guard state to the UI.
 type RuntimeStatus struct {
+	ActiveMixedPort   int             `json:"activeMixedPort,omitempty"`
+	ActiveCorePath    string          `json:"activeCorePath,omitempty"`
+	TelemetryError    string          `json:"telemetryError,omitempty"`
+	TelemetryLastOkAt string          `json:"telemetryLastOkAt,omitempty"`
+	SystemProxyError  string          `json:"systemProxyError,omitempty"`
+	TunError          string          `json:"tunError,omitempty"`
+	ConfigWarnings    []ConfigWarning `json:"configWarnings,omitempty"`
+	ViaHelper         bool            `json:"viaHelper"`
+
 	Connected       bool   `json:"connected"`
 	Connecting      bool   `json:"connecting"`
 	CoreInstalled   bool   `json:"coreInstalled"`
@@ -188,6 +231,14 @@ type RuntimeStatus struct {
 
 // ConnectionInfo represents an active connection from Clash API.
 type ConnectionInfo struct {
+	Status      string `json:"status,omitempty"`
+	Source      string `json:"source,omitempty"`
+	FailReason  string `json:"failReason,omitempty"`
+	ProcessName string `json:"processName,omitempty"`
+	ProcessPath string `json:"processPath,omitempty"`
+	AppIcon     string `json:"appIcon,omitempty"`
+	RulePayload string `json:"rulePayload,omitempty"`
+
 	ID          string `json:"id"`
 	Host        string `json:"host"`
 	Destination string `json:"destination"`
@@ -209,9 +260,9 @@ type LogEntry struct {
 
 // EmergencyResult reports what the one-click network recovery cleaned up.
 type EmergencyResult struct {
-	Success            bool     `json:"success"`
-	Actions            []string `json:"actions"`
-	Message            string   `json:"message"`
+	Success bool     `json:"success"`
+	Actions []string `json:"actions"`
+	Message string   `json:"message"`
 }
 
 // UpdateInfo describes the latest GitHub Release check result.

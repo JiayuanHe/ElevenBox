@@ -28,8 +28,8 @@ export function TrafficSparkline({ downHistory, upHistory }: Props) {
     <svg viewBox={`0 0 ${width} ${height}`} className="h-28 w-full overflow-visible">
       <defs>
         <linearGradient id="downGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#10b981" stopOpacity="0.28" />
-          <stop offset="100%" stopColor="#10b981" stopOpacity="0.0" />
+          <stop offset="0%" stopColor="var(--eb-accent)" stopOpacity="0.28" />
+          <stop offset="100%" stopColor="var(--eb-accent)" stopOpacity="0.0" />
         </linearGradient>
       </defs>
       {[0.25, 0.5, 0.75].map((ratio) => (
@@ -49,7 +49,7 @@ export function TrafficSparkline({ downHistory, upHistory }: Props) {
         <path
           d={downLine}
           fill="none"
-          stroke="#10b981"
+          stroke="var(--eb-accent)"
           strokeWidth="2.2"
           strokeLinecap="round"
           strokeLinejoin="round"
@@ -59,7 +59,7 @@ export function TrafficSparkline({ downHistory, upHistory }: Props) {
         <path
           d={upLine}
           fill="none"
-          stroke="#0ea5e9"
+          stroke="var(--eb-direct)"
           strokeWidth="1.8"
           strokeLinecap="round"
           strokeLinejoin="round"

@@ -57,7 +57,70 @@ export interface RoutingConfig {
   customRules: RoutingRule[]
 }
 
+export type AccentColor = 'emerald' | 'sky' | 'indigo' | 'amber' | 'rose'
+export type ReducedMotionMode = 'system' | 'on' | 'off'
+export interface HotkeySettings { toggleConnect?: string; cycleRoutingMode?: string }
+interface HotkeyActionStatus { accelerator: string; registered: boolean; error?: string }
+export interface HotkeyStatusResult {
+  supported: boolean
+  toggleConnect: HotkeyActionStatus
+  cycleRoutingMode: HotkeyActionStatus
+}
+export interface BackupExportOptions {
+  mode: 'full' | 'sanitized_template'
+  includeTrafficHistory: boolean
+}
+export interface BackupOperationResult {
+  cancelled?: boolean
+  success: boolean
+  filePath?: string
+  rollbackBackupPath?: string
+  requiresReconnect?: boolean
+  message: string
+}
+export interface BackupPreviewResult {
+  cancelled?: boolean
+  valid: boolean
+  filePath?: string
+  schemaVersion?: number
+  appVersion?: string
+  exportedAt?: string
+  mode?: BackupExportOptions['mode']
+  subscriptionCount: number
+  nodeCount: number
+  customRuleCount: number
+  trafficDayCount: number
+  error?: string
+}
+export interface TrafficRankItem {
+  key: string
+  label: string
+  upload: number
+  download: number
+  total: number
+  appIcon?: string
+}
+export interface TrafficBreakdown {
+  rangeKey: string
+  groupId: string
+  hasBreakdown: boolean
+  isApproximate: boolean
+  proxyUpload: number
+  proxyDownload: number
+  directUpload: number
+  directDownload: number
+  unattributedUpload: number
+  unattributedDownload: number
+  topApps: TrafficRankItem[]
+  topDomains: TrafficRankItem[]
+  topNodes: TrafficRankItem[]
+}
 export interface AppSettings {
+  accentColor?: AccentColor
+  reducedMotion?: ReducedMotionMode
+  hotkeys?: HotkeySettings
+  autoProbeExitInfo?: boolean
+  associateClashScheme?: boolean
   mixedPort: number
   clashApiPort: number
   systemProxy: boolean
@@ -116,7 +179,69 @@ export interface AppState {
   trafficHistory: DailyTrafficRecord[]
 }
 
+export interface ExitInfo {
+  status: 'idle' | 'ok' | 'error'
+  viaProxy: boolean
+  provider?: string
+  ip?: string
+  countryCode?: string
+  countryName?: string
+  region?: string
+  latencyMs?: number
+  checkedAt?: string
+  nodeId?: string
+  error?: string
+}
+export interface DiagnosticList<T> {
+  items: T[]
+  limitedCoverage: boolean
+  available: boolean
+  source: 'log' | 'snapshot'
+  error?: string
+  lastUpdatedAt?: string
+}
+export interface DnsRecord {
+  id: string
+  time: string
+  domain: string
+  qtype: string
+  answers: string[]
+  status: 'ok' | 'error'
+  source: 'log'
+  error?: string
+  latencyMs?: number
+  server?: string
+}
+export interface SpeedTestState {
+  taskId: string
+  kind: 'latency' | 'speed' | ''
+  completed: number
+  total: number
+  cancelled: boolean
+  running: boolean
+}
+export type SpeedTask = Omit<SpeedTestState, 'kind' | 'cancelled' | 'running'> & { kind: 'latency' | 'speed'; cancelled?: boolean; running?: boolean }
+export type SpeedProgress = SpeedTask & { nodeId: string; latencyMs?: number; speedBps?: number; error?: string }
+export interface PendingLink {
+  pendingId: string
+  scheme: string
+  maskedUrl: string
+  host: string
+  suggestedName?: string
+  receivedAt: string
+}
+export interface SchemeStatus {
+  elevenboxRegistered: boolean
+  clashRegistered: boolean
+  supported: boolean
+  needsSystemSettings?: boolean
+  detail?: string
+}
 export interface RuntimeStatus {
+  telemetryLastOkAt?: string
+  systemProxyError?: string
+  tunError?: string
+  configWarnings?: { code:string; level:'warn'|'error'; title:string; detail:string; action?:string }[]
   activeMixedPort?: number
   activeCorePath?: string
   viaHelper?: boolean
@@ -144,6 +269,13 @@ export interface RuntimeStatus {
 }
 
 export interface ConnectionInfo {
+  status?: 'active' | 'failed'
+  source?: 'log' | 'snapshot'
+  failReason?: string
+  processName?: string
+  processPath?: string
+  appIcon?: string
+  rulePayload?: string
   id: string
   host: string
   destination: string

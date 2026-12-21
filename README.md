@@ -74,7 +74,9 @@
 
 **[下载最新正式版](https://github.com/JiayuanHe/ElevenBox/releases/latest)** · [下载预发布版](https://github.com/JiayuanHe/ElevenBox/releases/tag/release-latest)
 
-**v0.4.9（本地构建）** 改进订阅及配置预览的凭据保护、数据目录切换、设置保存和批量刷新结果提示。
+**v0.5.0（本地构建）** 新增流量去向排行、出口探测、实时诊断、流式测速、备份恢复与外观设置，Windows 支持全局快捷键。完整备份含凭据，请勿分享。
+
+**v0.4.9** 改进订阅及配置预览的凭据保护、数据目录切换、设置保存和批量刷新结果提示。
 
 **v0.4.8** 允许在检测到其他代理时自行选择如何开启 TUN。macOS 支持从 Dock 退出到后台，直接从菜单栏开关代理。
 

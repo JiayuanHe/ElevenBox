@@ -686,8 +686,8 @@ export function RoutingView({
       {/* Running Process Picker Modal */}
       {processList !== null && (
         <div
-          onClick={() => setProcessList(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-6 backdrop-blur-sm dark:bg-slate-950/80"
+          data-dismiss onClick={() => setProcessList(null)}
+          role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-6 backdrop-blur-sm dark:bg-slate-950/80"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -713,7 +713,7 @@ export function RoutingView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setProcessList(null)}
+                  data-dismiss onClick={() => setProcessList(null)}
                   className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
                 >
                   <X className="h-4 w-4" />
@@ -786,8 +786,8 @@ export function RoutingView({
       {/* Built-in CN Direct Domain List Modal */}
       {builtinGroups !== null && (
         <div
-          onClick={() => setBuiltinGroups(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-6 backdrop-blur-sm dark:bg-slate-950/80"
+          data-dismiss onClick={() => setBuiltinGroups(null)}
+          role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-6 backdrop-blur-sm dark:bg-slate-950/80"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -805,7 +805,7 @@ export function RoutingView({
               </div>
               <button
                 type="button"
-                onClick={() => setBuiltinGroups(null)}
+                data-dismiss onClick={() => setBuiltinGroups(null)}
                 className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
               >
                 <X className="h-4 w-4" />
@@ -881,7 +881,7 @@ export function RoutingView({
 
       {/* Compiled sing-box JSON Preview Modal */}
       {previewJson !== null && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-6 backdrop-blur-sm dark:bg-slate-950/80">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-6 backdrop-blur-sm dark:bg-slate-950/80">
           <div className="flex max-h-[80vh] w-full max-w-3xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -889,7 +889,7 @@ export function RoutingView({
               sing-box 配置预览（已隐藏敏感字段）
               </div>
               <button
-                onClick={() => setPreviewJson(null)}
+                data-dismiss onClick={() => setPreviewJson(null)}
                 className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
               >
                 <X className="h-4 w-4" />

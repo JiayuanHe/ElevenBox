@@ -78,14 +78,16 @@ export function DashboardView({
         ? state.subscriptions.find((s) => s.id === activeNode.subscriptionId)?.name
         : '') || activeNode.groupName
     : ''
-  const takeoverMode: ProxyTakeoverMode = state.settings.tunEnabled
+  const takeoverMode: ProxyTakeoverMode = statusUnknown ? 'local' : status.connected
+    ? status.tunActive ? 'tun' : status.systemProxyOn ? 'system' : 'local'
+    : state.settings.tunEnabled
     ? 'tun'
     : state.settings.systemProxy
       ? 'system'
       : 'local'
 
   return (
-    <div className="space-y-6">
+    <div className="eb-dashboard space-y-6">
       {/* Top Routing Mode Switcher + Guard Status */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-xs dark:border-slate-800 dark:bg-slate-900/80 dark:shadow-none">
@@ -182,7 +184,7 @@ export function DashboardView({
             onClick={onToggleConnect}
             className={`group relative flex h-36 w-36 items-center justify-center rounded-full border-2 transition-all duration-300 active:scale-95 disabled:opacity-60 ${
               status.connected
-                ? 'border-emerald-500 bg-emerald-50 text-emerald-600 shadow-[0_0_40px_-8px_rgba(16,185,129,0.45)] hover:bg-emerald-100/80 dark:border-emerald-400/70 dark:bg-emerald-500/15 dark:text-emerald-300 dark:shadow-[0_0_50px_-10px_rgba(16,185,129,0.55)] dark:hover:bg-emerald-500/25'
+                ? 'border-emerald-500 bg-emerald-50 text-emerald-600 shadow-[0_0_40px_-8px_var(--eb-accent-soft)] hover:bg-emerald-100/80 dark:border-emerald-400/70 dark:bg-emerald-500/15 dark:text-emerald-300 dark:shadow-[0_0_50px_-10px_var(--eb-accent-soft)] dark:hover:bg-emerald-500/25'
                 : 'border-slate-200 bg-white text-slate-600 shadow-sm hover:border-emerald-500/60 hover:text-emerald-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:shadow-none dark:hover:border-emerald-500/50 dark:hover:text-emerald-300'
             }`}
           >
@@ -376,16 +378,13 @@ export function DashboardView({
                       )}
                     </div>
                     <div className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                      接管命令行、游戏与全部应用，防断网护航
+                      {status.canUseTun ? '接管命令行、游戏与全部应用，防断网护航' : <span className="text-amber-800 dark:text-amber-300">全局接管需授权</span>}
                     </div>
                   </div>
                 </button>
 
                 {!status.canUseTun && (
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] text-amber-600 dark:text-amber-300/90">
-                      授权安装或更新后台服务后，切换 TUN 无需重启客户端
-                    </span>
+                  <div className="mt-2 flex items-center justify-end">
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
@@ -394,9 +393,10 @@ export function DashboardView({
                           e.stopPropagation()
                           onInstallTunHelper()
                         }}
+                        title="安装或更新后台服务，之后无需提权重启"
                         className="rounded-lg border border-sky-500/40 bg-sky-50 px-2.5 py-1 text-[11px] font-medium text-sky-700 transition hover:bg-sky-100 disabled:opacity-50 dark:bg-sky-500/15 dark:text-sky-200 dark:hover:bg-sky-500/25"
                       >
-                        一键免提权授权
+                        授权安装
                       </button>
                       <button
                         type="button"

@@ -1,0 +1,99 @@
+package storage
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+
+	"elevenbox/internal/model"
+)
+
+// Snapshot includes buffered traffic and the private daily rankings omitted
+// from the high-frequency UI reads.
+func (s *Store) Snapshot(history bool) ([]byte, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	state := s.state
+	if !history {
+		state.TrafficHistory = []model.DailyTrafficRecord{}
+	}
+	return json.Marshal(state)
+}
+
+// WriteAtomic leaves the existing destination intact on any failure.
+func WriteAtomic(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".elevenbox-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(data); err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
+
+// Restore holds the same lock as metering, settings, flush and directory
+// changes. No fallible operation follows the state file replacement.
+func (s *Store) Restore(next model.AppState, rulesOnly bool, expectedPath string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.filePath != expectedPath {
+		return "", errors.New("数据目录已变更，请重新预览")
+	}
+	if rulesOnly {
+		routing := next.Routing
+		next = s.state
+		next.Routing = routing
+	} else {
+		// A portable backup is not authority to select an executable or register URL schemes.
+		next.Settings.CorePath = s.state.Settings.CorePath
+		next.Settings.AssociateClashScheme = s.state.Settings.AssociateClashScheme
+	}
+	data, err := json.Marshal(next)
+	if err != nil {
+		return "", err
+	}
+	var checked model.AppState
+	if err = json.Unmarshal(data, &checked); err != nil {
+		return "", err
+	}
+	prior, err := os.ReadFile(s.filePath)
+	if os.IsNotExist(err) || s.trafficDirty {
+		prior, err = json.Marshal(s.state)
+	}
+	if err != nil {
+		return "", err
+	}
+	rollback := s.filePath + ".pre-restore.bak"
+	if err = WriteAtomic(rollback, prior); err != nil {
+		return "", err
+	}
+	if err = WriteAtomic(s.filePath, data); err != nil {
+		return "", err
+	}
+	s.state = checked
+	s.trafficDirty = false
+	s.lastTrafficFlush = time.Now()
+	return rollback, nil
+}
+
+func (s *Store) SaveHotkeys(keys model.HotkeySettings) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev := s.state.Settings.Hotkeys
+	s.state.Settings.Hotkeys = &keys
+	if err := s.saveLocked(); err != nil {
+		s.state.Settings.Hotkeys = prev
+		return err
+	}
+	return nil
+}

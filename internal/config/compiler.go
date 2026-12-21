@@ -543,6 +543,7 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 
 	routeObj := map[string]any{
 		"auto_detect_interface": true,
+		"find_process":          true,
 		"rules":                 routeRules,
 		"final":                 finalOutbound,
 	}

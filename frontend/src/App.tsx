@@ -1,3 +1,4 @@
+import { useEscape, useForeground } from './lib/desktop'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { displayError, serialQueue } from './lib/safety'
 import { Activity, ArrowUpCircle, Gauge, Globe, Moon, Settings, Split, Sun } from 'lucide-react'
@@ -14,11 +15,12 @@ import type {
   RuntimeStatus,
   UpdateProgress,
 } from './types'
-import { bridge, isWailsRuntime } from './lib/bridge'
+import { bridge, isWailsRuntime, getWailsApp } from './lib/bridge'
 import { DashboardView } from './components/DashboardView'
 import { NodesView } from './components/NodesView'
 import { RoutingView } from './components/RoutingView'
 import { MonitorView } from './components/MonitorView'
+import { DesktopSettings, ExitCard, PendingImport, useSpeedProgress } from './components/DesktopFeatures'
 import { SettingsView } from './components/SettingsView'
 
 type NavTab = 'dashboard' | 'nodes' | 'routing' | 'monitor' | 'settings'
@@ -124,6 +126,14 @@ export default function App() {
     }
   }, [])
 
+  const foreground = useForeground()
+  useEscape()
+  useEffect(() => {
+    document.documentElement.dataset.accent = state?.settings.accentColor || 'emerald'
+    document.documentElement.dataset.motion = state?.settings.reducedMotion || 'system'
+  }, [state?.settings.accentColor, state?.settings.reducedMotion])
+  const speed = useSpeedProgress(refreshState, testingMode !== 'idle', foreground)
+  const [showLogs, setShowLogs] = useState(false)
   const refreshMetadata = useCallback(async () => {
     const revision = ++version.current
     const [dir, ver, ip] = await Promise.all([
@@ -171,11 +181,13 @@ export default function App() {
   }), [tab, sample, notify])
 
   useEffect(() => {
+    if (!foreground) return
     void refreshMetadata()
     let stopped = false
     let timer: ReturnType<typeof setTimeout>
     let round = 0
     const tick = async () => {
+      if (stopped) return
       // Periodic snapshots also pick up automatic failover and subscription refreshes.
       await Promise.all([pollTelemetry(), round++ % 2 === 0 && refreshState()])
       if (!stopped) timer = setTimeout(tick, 1000)
@@ -185,7 +197,12 @@ export default function App() {
       stopped = true
       clearTimeout(timer)
     }
-  }, [refreshMetadata, refreshState, pollTelemetry])
+  }, [refreshMetadata, refreshState, pollTelemetry, foreground])
+
+  useEffect(() => window.runtime?.EventsOn<{result?: string; error?: string}>('hotkey:triggered', e => {
+    notify(e.error ? 'err' : 'ok', e.error || e.result || '快捷键已触发')
+    if (foreground) void Promise.all([refreshState(), pollTelemetry()])
+  }), [foreground, notify, refreshState, pollTelemetry])
 
   const handleToggleConnect = async () => {
     setBusy(true)
@@ -357,7 +374,7 @@ export default function App() {
   const handleSelectNode = async (id: string) => {
     try {
       await bridge.selectNode(id)
-      await refreshState()
+      await Promise.all([refreshState(), pollTelemetry()])
       notify('ok', '已切换当前节点')
     } catch (err) {
       notify('err', String(err))
@@ -392,7 +409,7 @@ export default function App() {
     }
   }
 
-  const testing = testingMode !== 'idle' || testingNodeId !== null
+  const testing = !!speed.task?.running || testingMode !== 'idle' || testingNodeId !== null
 
   const handleTestLatencyGroup = async (subId: string) => {
     if (testing) return
@@ -400,6 +417,7 @@ export default function App() {
     try {
       await bridge.testLatencyGroup(subId)
       await refreshState()
+      if ((await getWailsApp()?.GetSpeedTestState?.())?.cancelled) { notify('ok', '已取消测速，已完成结果已保留'); return }
       notify('ok', subId === 'all' ? '全部节点极速延迟测速完成' : '当前分组延迟测速完成')
     } catch (err) {
       notify('err', String(err))
@@ -414,6 +432,7 @@ export default function App() {
     try {
       await bridge.testSpeedGroup(subId)
       await refreshState()
+      if ((await getWailsApp()?.GetSpeedTestState?.())?.cancelled) { notify('ok', '已取消测速，已完成结果已保留'); return }
       notify('ok', subId === 'all' ? '全部节点延迟与下载网速测试完成' : '当前分组延迟与网速测试完成')
     } catch (err) {
       notify('err', String(err))
@@ -637,7 +656,7 @@ export default function App() {
             return (
               <button
                 key={item.id}
-                onClick={() => setTab(item.id)}
+                onClick={() => { setShowLogs(false); setTab(item.id) }}
                 className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all ${
                   active
                     ? 'bg-emerald-50 text-emerald-700 shadow-2xs dark:bg-slate-800/90 dark:text-emerald-300 dark:shadow-sm'
@@ -691,7 +710,7 @@ export default function App() {
                 <span
                   className={`h-2 w-2 rounded-full ${
                     !statusError && status.connected
-                      ? 'bg-emerald-500 shadow-[0_0_8px_#10b981] dark:bg-emerald-400'
+                      ? 'bg-emerald-500 shadow-[0_0_8px_var(--eb-accent)] dark:bg-emerald-400'
                       : 'bg-slate-300 dark:bg-slate-600'
                   }`}
                 />
@@ -708,11 +727,30 @@ export default function App() {
       {/* Main Content */}
       <main className="relative flex-1 overflow-y-auto px-7 py-6">
         <div className="mx-auto max-w-5xl">
+          {tab !== 'dashboard' && <h1 key={tab} className="eb-title">{NAV_ITEMS.find(item => item.id === tab)?.label}</h1>}
           {(loadError || statusError || status.lastError) && (
             <div role="alert" className="mb-3 break-all rounded-lg bg-amber-100 p-3 text-xs text-amber-900">
               {[loadError, statusError, status.lastError].filter(Boolean).map(displayError).join(' · ')}
             </div>
           )}
+          <PendingImport refresh={refreshState} />
+          {tab === 'dashboard' && !statusError && status.configWarnings?.map(w => (
+            <div role="alert" key={w.code} className={'mb-3 flex flex-wrap items-center gap-3 rounded-xl p-3 text-xs ' + (w.level === 'error' ? 'bg-rose-100 text-rose-900' : 'bg-amber-100 text-amber-900')}>
+              <strong>{w.title}</strong>{displayError(w.detail)}
+              {w.action === 'retry_takeover' && <>
+                <button disabled={busy} onClick={() => void runServiceAction(async () => {
+                  await bridge.setProxyTakeoverMode('system')
+                  if (!status.connected) await bridge.connect()
+                }, '已重新申请系统代理')}>一键重试</button>
+                <button disabled={busy} onClick={() => void handleEmergencyRecover()}>网络急救</button>
+              </>}
+              {w.action === 'switch_system_proxy' && <>
+                <button disabled={busy} onClick={() => void handleInstallTunHelper()}>重新授权</button>
+                <button disabled={busy} onClick={() => void handleChangeTakeoverMode('system')}>降级为系统代理</button>
+              </>}
+              {w.action === 'open_logs' && <button onClick={() => { setShowLogs(true); setTab('monitor') }}>查看日志</button>}
+            </div>
+          ))}
           {tab === 'dashboard' && (
             <DashboardView
               state={state}
@@ -736,13 +774,20 @@ export default function App() {
               onGoNodes={() => setTab('nodes')}
             />
           )}
+          <ExitCard status={statusError || (status.connected && status.activeNodeId !== state.selectedNodeId) ? EMPTY_STATUS : status} auto={state.settings.autoProbeExitInfo !== false} visible={tab === 'dashboard'} />
+          {(tab === 'nodes' || tab === 'dashboard') && (speed.task?.running || (testingMode !== 'idle' && getWailsApp()?.CancelSpeedTest)) && <div className="mb-4 flex items-center gap-3 rounded-xl border border-emerald-500/30 p-3 text-sm">
+            {speed.task?.running ? '测速中 ' + speed.task.completed + ' / ' + speed.task.total : '正在启动测速…'}
+            <progress className="flex-1 accent-emerald-600" value={speed.task?.running ? speed.task.completed : undefined} max={speed.task?.total || 1} />
+            <button disabled={speed.cancelling} onClick={() => void speed.cancel()}>{speed.cancelling ? '取消中…' : '取消'}</button>
+          </div>}
+          {speed.error && <div role="alert">{speed.error}</div>}
           {tab === 'nodes' && (
             <NodesView
               refreshFailures={refreshFailures}
-              nodes={state.nodes}
+              nodes={state.nodes.map(n => speed.metrics[n.id] ? { ...n, ...speed.metrics[n.id] } : n)}
               subscriptions={state.subscriptions}
               selectedNodeId={state.selectedNodeId}
-              testingMode={testingMode}
+              testingMode={speed.task?.running ? speed.task.kind : testingMode}
               testingNodeId={testingNodeId}
               onImport={handleImport}
               onRefreshSub={handleRefreshSub}
@@ -772,14 +817,26 @@ export default function App() {
           )}
           {tab === 'monitor' && (
             <MonitorView
+              connected={status.connected}
+              initialLogs={showLogs}
+              retry={pollTelemetry}
+              lastOK={status.telemetryLastOkAt}
               error={statusError || monitorError}
               connections={connections}
               logs={logs}
               onQuickAddRule={handleQuickAddRule}
             />
           )}
+          {tab === 'settings' && <DesktopSettings auto={state.settings.autoProbeExitInfo !== false} update={on => void handleUpdateSettings({autoProbeExitInfo:on})} refresh={refreshState} />}
           {tab === 'settings' && (
             <SettingsView
+              restore={(path, mode) => write(async () => {
+                const app = getWailsApp()
+                if (!app?.RestoreBackup) throw Error()
+                const result = await app.RestoreBackup(path, mode)
+                if (result.success) await Promise.all([refreshState(), pollTelemetry()])
+                return result
+              })}
               busy={busy || !!statusError}
               directoryNotice={directoryNotice}
               settings={state.settings}

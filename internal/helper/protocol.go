@@ -1,8 +1,10 @@
 package helper
 
 import (
+	"bytes"
 	"elevenbox/internal/config"
 	"elevenbox/internal/model"
+	"encoding/json"
 	"errors"
 )
 
@@ -31,6 +33,91 @@ type StartRequest struct {
 	Routing  model.RoutingConfig `json:"routing"`
 	Settings model.AppSettings   `json:"settings"`
 	Secret   string              `json:"secret"`
+}
+
+type startWire StartRequest
+type startPacket struct {
+	startWire
+	Settings legacySettings `json:"settings"`
+}
+
+func (req StartRequest) MarshalJSON() ([]byte, error) {
+	return json.Marshal(startPacket{startWire: startWire(req), Settings: legacySettings{
+		MixedPort:          req.Settings.MixedPort,
+		ClashAPIPort:       req.Settings.ClashAPIPort,
+		SystemProxy:        req.Settings.SystemProxy,
+		TunEnabled:         req.Settings.TunEnabled,
+		TunStack:           req.Settings.TunStack,
+		TunStrictRoute:     req.Settings.TunStrictRoute,
+		AutoHealthCheck:    req.Settings.AutoHealthCheck,
+		AutoRollback:       req.Settings.AutoRollback,
+		AutoFailover:       req.Settings.AutoFailover,
+		AutoSelectBest:     req.Settings.AutoSelectBest,
+		MinimizeToTray:     req.Settings.MinimizeToTray,
+		AutoStart:          req.Settings.AutoStart,
+		AutoConnectOnStart: req.Settings.AutoConnectOnStart,
+		AutoCheckUpdate:    req.Settings.AutoCheckUpdate,
+		AutoRefreshSubs:    req.Settings.AutoRefreshSubs,
+		AllowLAN:           req.Settings.AllowLAN,
+		CorePath:           req.Settings.CorePath,
+		Theme:              req.Settings.Theme,
+		LogLevel:           req.Settings.LogLevel,
+	}})
+}
+
+// Keep the v2 receive schema fixed even when the desktop adds preferences.
+type legacySettings struct {
+	MixedPort          int    `json:"mixedPort"`
+	ClashAPIPort       int    `json:"clashApiPort"`
+	SystemProxy        bool   `json:"systemProxy"`
+	TunEnabled         bool   `json:"tunEnabled"`
+	TunStack           string `json:"tunStack"` // gvisor, mixed, system
+	TunStrictRoute     bool   `json:"tunStrictRoute"`
+	AutoHealthCheck    bool   `json:"autoHealthCheck"`    // 防断网健康自检
+	AutoRollback       bool   `json:"autoRollback"`       // 自检失败自动回滚网络
+	AutoFailover       bool   `json:"autoFailover"`       // 运行中节点掉线自动故障转移
+	AutoSelectBest     bool   `json:"autoSelectBest"`     // 启动时自动选择延迟最低节点
+	MinimizeToTray     bool   `json:"minimizeToTray"`     // 点击关闭按钮最小化到系统托盘后台运行
+	AutoStart          bool   `json:"autoStart"`          // Windows 开机自动启动
+	AutoConnectOnStart bool   `json:"autoConnectOnStart"` // 软件启动时自动连接代理
+	AutoCheckUpdate    bool   `json:"autoCheckUpdate"`    // 启动时自动检查 GitHub 更新
+	AutoRefreshSubs    bool   `json:"autoRefreshSubs"`    // 启动/每日自动刷新远程订阅
+	AllowLAN           bool   `json:"allowLan"`
+	CorePath           string `json:"corePath"`
+	Theme              string `json:"theme"` // system, dark, light
+	LogLevel           string `json:"logLevel"`
+}
+
+func (req *StartRequest) UnmarshalJSON(data []byte) error {
+	var packet startPacket
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&packet); err != nil {
+		return err
+	}
+	*req = StartRequest(packet.startWire)
+	req.Settings = model.AppSettings{
+		MixedPort:          packet.Settings.MixedPort,
+		ClashAPIPort:       packet.Settings.ClashAPIPort,
+		SystemProxy:        packet.Settings.SystemProxy,
+		TunEnabled:         packet.Settings.TunEnabled,
+		TunStack:           packet.Settings.TunStack,
+		TunStrictRoute:     packet.Settings.TunStrictRoute,
+		AutoHealthCheck:    packet.Settings.AutoHealthCheck,
+		AutoRollback:       packet.Settings.AutoRollback,
+		AutoFailover:       packet.Settings.AutoFailover,
+		AutoSelectBest:     packet.Settings.AutoSelectBest,
+		MinimizeToTray:     packet.Settings.MinimizeToTray,
+		AutoStart:          packet.Settings.AutoStart,
+		AutoConnectOnStart: packet.Settings.AutoConnectOnStart,
+		AutoCheckUpdate:    packet.Settings.AutoCheckUpdate,
+		AutoRefreshSubs:    packet.Settings.AutoRefreshSubs,
+		AllowLAN:           packet.Settings.AllowLAN,
+		CorePath:           packet.Settings.CorePath,
+		Theme:              packet.Settings.Theme,
+		LogLevel:           packet.Settings.LogLevel,
+	}
+	return nil
 }
 
 func (req StartRequest) compile(paths config.RuleSetPaths) ([]byte, error) {

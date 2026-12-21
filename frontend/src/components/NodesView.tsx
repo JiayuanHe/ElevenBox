@@ -875,11 +875,11 @@ export function NodesView({
                 {/* Dual Metrics: Latency + Real Download Speed */}
                 <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800/70">
                   <div className="flex items-center gap-2">
-                    <span className={`rounded-lg border px-2 py-0.5 font-mono text-xs ${lat.cls}`}>
+                    <span key={lat.text} className={`eb-enter rounded-lg border px-2 py-0.5 font-mono text-xs ${lat.cls}`}>
                       {isRowTesting ? '测延迟...' : lat.text}
                     </span>
                     <span
-                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 font-mono text-xs ${spd.cls}`}
+                      key={spd.text} className={`eb-enter inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 font-mono text-xs ${spd.cls}`}
                     >
                       <ArrowDownToLine className="h-3 w-3" />
                       {isRowTesting ? '测网速...' : spd.text}

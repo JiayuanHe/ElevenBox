@@ -50,88 +50,89 @@ func TestAll(nodes []model.Node) []model.Node {
 	return results
 }
 
-// TestLatencyFast starts ONE sing-box process for all nodes and concurrently measures real proxy
-// HTTP 204 keep-alive RTT across every node in ~1-2 seconds.
-func TestLatencyFast(corePath string, tempDir string, nodes []model.Node) []model.Node {
-	if len(nodes) == 0 {
-		return []model.Node{}
+// TestLatencyFast is used for unattended failover and auto-selection.
+func TestLatencyFast(corePath, tempDir string, nodes []model.Node) []model.Node {
+	return legacyBatch(corePath, tempDir, nodes, false)
+}
+func TestAllWithSpeed(corePath, tempDir string, nodes []model.Node) []model.Node {
+	return legacyBatch(corePath, tempDir, nodes, true)
+}
+func legacyBatch(corePath, tempDir string, nodes []model.Node, speed bool) []model.Node {
+	out := append([]model.Node{}, nodes...)
+	if len(out) == 0 {
+		return out
 	}
-	if !coreExists(corePath) {
+	if err := RunBatch(context.Background(), corePath, tempDir, out, speed, func(model.Node) {}); err != nil {
 		return TestAll(nodes)
 	}
-
-	results := make([]model.Node, len(nodes))
-	copy(results, nodes)
-
-	ports, cleanup, err := startBatchCore(corePath, tempDir, results)
-	if err != nil {
-		return TestAll(nodes)
-	}
-	defer cleanup()
-
-	measureLatenciesConcurrent(results, ports)
-	return results
+	return out
 }
 
-// TestAllWithSpeed starts ONE sing-box process for all nodes:
-// 1) concurrently measures real proxy RTT (~1-2s for all nodes),
-// 2) measures steady-state download bandwidth (skipping TCP slow-start warm-up) for reachable nodes.
-func TestAllWithSpeed(corePath string, tempDir string, nodes []model.Node) []model.Node {
-	if len(nodes) == 0 {
-		return []model.Node{}
+// RunBatch reports a node once, after its final measurement. Both passes join
+// their workers before the temporary core and its private config are removed.
+func RunBatch(ctx context.Context, corePath, tempDir string, nodes []model.Node, speed bool, report func(model.Node)) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	if !coreExists(corePath) {
-		return TestAll(nodes)
+		return fmt.Errorf("未找到测速内核")
 	}
-
-	results := make([]model.Node, len(nodes))
-	copy(results, nodes)
-
-	ports, cleanup, err := startBatchCore(corePath, tempDir, results)
+	ports, cleanup, err := startBatchCore(ctx, corePath, tempDir, nodes)
 	if err != nil {
-		return TestAll(nodes)
+		return fmt.Errorf("测速内核启动失败")
 	}
 	defer cleanup()
-
-	// Step 1: fast concurrent URL latency check
-	measureLatenciesConcurrent(results, ports)
-
-	// Step 2: collect reachable nodes for steady-state bandwidth measurement
-	reachableIdx := make([]int, 0, len(results))
-	for i := range results {
-		if results[i].LatencyMs <= 0 {
-			results[i].SpeedBps = -1
-			continue
+	parallel(ctx, len(nodes), 16, func(i int) {
+		n := &nodes[i]
+		n.LatencyMs = -1
+		if p := ports[n.ID]; p > 0 {
+			n.LatencyMs = probeHTTPLatency(ctx, p)
 		}
-		reachableIdx = append(reachableIdx, i)
+		if speed && n.LatencyMs <= 0 {
+			n.SpeedBps = -1
+		}
+		if ctx.Err() == nil && (!speed || n.LatencyMs <= 0) {
+			report(*n)
+		}
+	})
+	if speed {
+		workers := 1
+		if len(nodes) > 4 {
+			workers = 2
+		}
+		parallel(ctx, len(nodes), workers, func(i int) {
+			n := &nodes[i]
+			if n.LatencyMs <= 0 {
+				return
+			}
+			n.SpeedBps = measureStreamBandwidth(ctx, ports[n.ID])
+			if ctx.Err() == nil {
+				report(*n)
+			}
+		})
 	}
+	return ctx.Err()
+}
 
-	// Use single worker for small sets (<= 4 nodes) for zero broadband contention;
-	// use 2 workers for larger groups to cut total wait time in half.
-	workers := 1
-	if len(reachableIdx) > 4 {
-		workers = 2
-	}
-
-	sem := make(chan struct{}, workers)
+func parallel(ctx context.Context, count, limit int, work func(int)) {
 	var wg sync.WaitGroup
-	for _, idx := range reachableIdx {
-		port := ports[results[idx].ID]
-		if port <= 0 {
-			results[idx].SpeedBps = -1
-			continue
+	sem := make(chan struct{}, limit)
+	defer wg.Wait()
+	for i := 0; i < count; i++ {
+		select {
+		case <-ctx.Done():
+			return
+		case sem <- struct{}{}:
 		}
 		wg.Add(1)
-		go func(i int, p int) {
+		go func() {
 			defer wg.Done()
-			sem <- struct{}{}
 			defer func() { <-sem }()
-			results[i].SpeedBps = measureStreamBandwidth(p)
-		}(idx, port)
+			if ctx.Err() == nil {
+				work(i)
+			}
+		}()
 	}
-	wg.Wait()
-
-	return results
 }
 
 // TestSingleNode measures real proxy latency and steady-state download bandwidth for one node.
@@ -189,20 +190,24 @@ func coreExists(corePath string) bool {
 	return err == nil
 }
 
-func startBatchCore(corePath string, tempDir string, nodes []model.Node) (map[string]int, func(), error) {
+func startBatchCore(ctx context.Context, corePath string, tempDir string, nodes []model.Node) (map[string]int, func(), error) {
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
-		ports, cleanup, err := startBatchCoreOnce(corePath, tempDir, nodes)
+		ports, cleanup, err := startBatchCoreOnce(ctx, corePath, tempDir, nodes)
 		if err == nil {
 			return ports, cleanup, nil
 		}
 		lastErr = err
-		time.Sleep(150 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-time.After(150 * time.Millisecond):
+		}
 	}
 	return nil, nil, lastErr
 }
 
-func startBatchCoreOnce(corePath string, tempDir string, nodes []model.Node) (map[string]int, func(), error) {
+func startBatchCoreOnce(ctx context.Context, corePath string, tempDir string, nodes []model.Node) (map[string]int, func(), error) {
 	ports := make(map[string]int, len(nodes))
 	listeners := make([]net.Listener, 0, len(nodes))
 	for _, n := range nodes {
@@ -230,7 +235,7 @@ func startBatchCoreOnce(corePath string, tempDir string, nodes []model.Node) (ma
 		return nil, nil, err
 	}
 
-	cmd := exec.Command(corePath, "run", "-c", cfgFile)
+	cmd := exec.CommandContext(ctx, corePath, "run", "-c", cfgFile)
 	hideProbeWindow(cmd)
 	if err := cmd.Start(); err != nil {
 		_ = os.Remove(cfgFile)
@@ -256,7 +261,10 @@ func startBatchCoreOnce(corePath string, tempDir string, nodes []model.Node) (ma
 	ready := false
 	deadline := time.Now().Add(3500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		c, dialErr := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", lastPort), 120*time.Millisecond)
+		if ctx.Err() != nil {
+			break
+		}
+		c, dialErr := (&net.Dialer{Timeout: 120 * time.Millisecond}).DialContext(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", lastPort))
 		if dialErr == nil {
 			_ = c.Close()
 			ready = true
@@ -272,28 +280,7 @@ func startBatchCoreOnce(corePath string, tempDir string, nodes []model.Node) (ma
 	return ports, cleanup, nil
 }
 
-func measureLatenciesConcurrent(nodes []model.Node, ports map[string]int) {
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 16)
-
-	for i := range nodes {
-		port := ports[nodes[i].ID]
-		if port <= 0 {
-			nodes[i].LatencyMs = -1
-			continue
-		}
-		wg.Add(1)
-		go func(idx int, p int) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			nodes[idx].LatencyMs = probeHTTPLatency(p)
-		}(i, port)
-	}
-	wg.Wait()
-}
-
-func probeHTTPLatency(port int) int {
+func probeHTTPLatency(ctx context.Context, port int) int {
 	proxyURL, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
 	tr := &http.Transport{
 		Proxy:                 http.ProxyURL(proxyURL),
@@ -305,12 +292,15 @@ func probeHTTPLatency(port int) int {
 	defer tr.CloseIdleConnections()
 
 	client := &http.Client{Transport: tr}
-	return probeHTTPLatencyTargets(client, defaultLatencyProbes)
+	return probeHTTPLatencyTargetsContext(ctx, client, defaultLatencyProbes)
 }
 
 func probeHTTPLatencyTargets(client *http.Client, probes []string) int {
+	return probeHTTPLatencyTargetsContext(context.Background(), client, probes)
+}
+func probeHTTPLatencyTargetsContext(parent context.Context, client *http.Client, probes []string) int {
 	doOnce := func(target string, timeout time.Duration) (int, bool) {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		ctx, cancel := context.WithTimeout(parent, timeout)
 		defer cancel()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 		if err != nil {
@@ -362,7 +352,7 @@ func probeHTTPLatencyTargets(client *http.Client, probes []string) int {
 
 // measureStreamBandwidth streams from global Anycast CDNs, skips TCP slow-start warm-up,
 // and measures steady-state download throughput (bytes/sec).
-func measureStreamBandwidth(port int) int64 {
+func measureStreamBandwidth(ctx context.Context, port int) int64 {
 	proxyURL, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
 	tr := &http.Transport{
 		Proxy:                 http.ProxyURL(proxyURL),
@@ -373,10 +363,13 @@ func measureStreamBandwidth(port int) int64 {
 	defer tr.CloseIdleConnections()
 
 	client := &http.Client{Transport: tr}
-	return measureStreamBandwidthTargets(client, defaultBandwidthTargets)
+	return measureStreamBandwidthTargetsContext(ctx, client, defaultBandwidthTargets)
 }
 
 func measureStreamBandwidthTargets(client *http.Client, targets []string) int64 {
+	return measureStreamBandwidthTargetsContext(context.Background(), client, targets)
+}
+func measureStreamBandwidthTargetsContext(parent context.Context, client *http.Client, targets []string) int64 {
 	const (
 		warmupDuration   = 600 * time.Millisecond
 		warmupMaxBytes   = int64(512 * 1024)       // fast nodes finish warm-up as soon as 512 KB arrives
@@ -388,7 +381,7 @@ func measureStreamBandwidthTargets(client *http.Client, targets []string) int64 
 	buf := make([]byte, 64*1024)
 
 	for _, target := range targets {
-		ctx, cancel := context.WithTimeout(context.Background(), totalReqDeadline)
+		ctx, cancel := context.WithTimeout(parent, totalReqDeadline)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 		if err != nil {
 			cancel()

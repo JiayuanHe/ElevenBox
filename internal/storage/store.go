@@ -69,6 +69,8 @@ func NewStore() (*Store, error) {
 	return s, nil
 }
 
+func boolPtr(b bool) *bool { return &b }
+
 // DefaultState returns a ready-to-use, safe default configuration.
 func DefaultState() model.AppState {
 	return model.AppState{
@@ -109,6 +111,8 @@ func DefaultState() model.AppState {
 			},
 		},
 		Settings: model.AppSettings{
+			AccentColor: "emerald", ReducedMotion: "system",
+			AutoProbeExitInfo:  boolPtr(true),
 			MixedPort:          7890,
 			ClashAPIPort:       9090,
 			SystemProxy:        true,
@@ -283,6 +287,15 @@ func (s *Store) loadLocked() error {
 	}
 
 	def := DefaultState()
+	if loaded.Settings.AccentColor == "" {
+		loaded.Settings.AccentColor = "emerald"
+	}
+	if loaded.Settings.ReducedMotion == "" {
+		loaded.Settings.ReducedMotion = "system"
+	}
+	if loaded.Settings.AutoProbeExitInfo == nil {
+		loaded.Settings.AutoProbeExitInfo = def.Settings.AutoProbeExitInfo
+	}
 	if loaded.Settings.MixedPort == 0 {
 		loaded.Settings.MixedPort = def.Settings.MixedPort
 	}
@@ -353,6 +366,13 @@ func (s *Store) GetState() model.AppState {
 	defer s.mu.RUnlock()
 
 	cp := s.state
+	if cp.Settings.Hotkeys != nil {
+		keys := *cp.Settings.Hotkeys
+		cp.Settings.Hotkeys = &keys
+	}
+	if cp.Settings.AutoProbeExitInfo != nil {
+		cp.Settings.AutoProbeExitInfo = boolPtr(*cp.Settings.AutoProbeExitInfo)
+	}
 	cp.Nodes = make([]model.Node, len(s.state.Nodes))
 	copy(cp.Nodes, s.state.Nodes)
 
@@ -367,6 +387,7 @@ func (s *Store) GetState() model.AppState {
 		recCopy := rec
 		recCopy.ByGroup = make(map[string]model.GroupTrafficBucket, len(rec.ByGroup))
 		for k, v := range rec.ByGroup {
+			v.Detail = nil
 			recCopy.ByGroup[k] = v
 		}
 		cp.TrafficHistory[i] = recCopy
@@ -376,7 +397,7 @@ func (s *Store) GetState() model.AppState {
 }
 
 // RecordTrafficDelta accumulates upload/download bytes into today's daily total and group bucket.
-func (s *Store) RecordTrafficDelta(date string, groupID string, groupName string, deltaUp, deltaDown int64) {
+func (s *Store) RecordTrafficDelta(date string, groupID string, groupName string, deltaUp, deltaDown int64, samples ...[]model.FlowDelta) {
 	if deltaUp <= 0 && deltaDown <= 0 {
 		return
 	}
@@ -416,7 +437,13 @@ func (s *Store) RecordTrafficDelta(date string, groupID string, groupName string
 	bucket.GroupName = groupName
 	bucket.Upload += deltaUp
 	bucket.Download += deltaDown
+	if len(samples) > 0 {
+		recordDetail(&bucket, samples[0], deltaUp, deltaDown)
+	}
 	rec.ByGroup[groupID] = bucket
+	if len(samples) > 0 {
+		limitDay(rec)
+	}
 
 	// Keep sorted by date and retain up to 3 years (1095 days) locally for monthly/quarterly/yearly analytics
 	sort.Slice(s.state.TrafficHistory, func(i, j int) bool {

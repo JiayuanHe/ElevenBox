@@ -31,6 +31,11 @@ import (
 
 // App exposes ElevenBox backend capabilities to the Wails frontend.
 type App struct {
+	metering     bool
+	desktop      desktopState
+	preview      previewState
+	batchMu      sync.Mutex
+	schemeMu     sync.Mutex
 	ctx          context.Context
 	store        *storage.Store
 	runner       *core.Runner
@@ -38,18 +43,24 @@ type App struct {
 	trayMgr      *tray.Manager
 	helperClient *helper.Client
 
-	mu              sync.RWMutex
-	sessionMu       sync.Mutex
-	connecting      bool
-	systemProxyOn   bool
-	tunActive       bool
-	activeMixedPort int
-	quitting        bool
-	justUpdated     bool
-	startHidden     bool
-	trayBusy        bool
-	healthStatus    string
-	lastError       string
+	mu                   sync.RWMutex
+	sessionMu            sync.Mutex
+	connecting           bool
+	systemProxyOn        bool
+	tunActive            bool
+	activeMixedPort      int
+	activeNode           string
+	proxyError, tunError string
+	exit                 exitCache
+	speed                speedManager
+	links                linkQueue
+	importMu             sync.Mutex
+	quitting             bool
+	justUpdated          bool
+	startHidden          bool
+	trayBusy             bool
+	healthStatus         string
+	lastError            string
 
 	helperProbeMu        sync.Mutex
 	helperProbeAt        time.Time
@@ -86,6 +97,11 @@ func NewApp() *App {
 	// Anti-disconnect protection: if sing-box crashes unexpectedly, immediately restore OS network!
 	runner.SetUnexpectedExitHandler(func(err error) {
 		time.Sleep(80 * time.Millisecond)
+		app.sessionMu.Lock()
+		defer app.sessionMu.Unlock()
+		if runner.IsRunning() {
+			return
+		}
 		detail := runner.LastErrorLine()
 		reason := fmt.Sprintf("%v", err)
 		if detail != "" {
@@ -93,16 +109,20 @@ func NewApp() *App {
 		}
 		app.mu.Lock()
 		wasSysProxy := app.systemProxyOn
+		if app.tunActive {
+			app.tunError = core.Redact(reason)
+		}
 		app.systemProxyOn = false
 		app.tunActive = false
-		app.activeMixedPort = 0
+		app.clearActiveLocked()
 		app.healthStatus = "rolled_back"
-		app.lastError = fmt.Sprintf("内核意外退出，已自动恢复系统网络：%s", reason)
+		app.lastError = fmt.Sprintf("内核意外退出，已触发网络恢复：%s", reason)
 		app.mu.Unlock()
 		tray.SetConnected(false)
 
 		if wasSysProxy {
-			_, _ = guard.DisableSystemProxySafe()
+			_, err := guard.DisableSystemProxySafe()
+			app.recordProxy(err)
 		}
 		runner.AddLog("warn", "guard", "检测到内核异常退出，已触发防断网自动回滚")
 	})
@@ -152,7 +172,13 @@ func (a *App) toggleFromTray() {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	a.startDesktop()
+	a.mu.Lock()
+	a.metering = true
+	a.mu.Unlock()
+	go a.runMeter(ctx)
 	if restored, err := a.guard.DisableSystemProxySafe(); err != nil {
+		a.recordProxy(err)
 		a.runner.AddLog("warn", "guard", "恢复上次系统代理失败："+err.Error())
 	} else if restored {
 		a.runner.AddLog("info", "guard", "已恢复上次异常退出前的系统代理")
@@ -234,6 +260,7 @@ func (a *App) beforeClose(ctx context.Context) (prevent bool) {
 	}
 
 	if runtime.GOOS == "darwin" || a.store.GetState().Settings.MinimizeToTray {
+		a.emit("system:visibility", false)
 		wailsRuntime.WindowHide(ctx)
 		tray.SetBackground(true)
 		return true
@@ -249,6 +276,7 @@ func (a *App) ShowMainWindow() {
 	tray.SetBackground(false)
 	wailsRuntime.WindowUnminimise(a.ctx)
 	wailsRuntime.WindowShow(a.ctx)
+	a.emit("system:visibility", true)
 	if runtime.GOOS == "darwin" {
 		wailsRuntime.Show(a.ctx)
 	}
@@ -263,6 +291,7 @@ func (a *App) QuitApp() {
 	}
 	a.quitting = true
 	a.mu.Unlock()
+	a.CancelSpeedTest()
 
 	if a.trayMgr != nil {
 		a.trayMgr.Stop()
@@ -275,9 +304,11 @@ func (a *App) QuitApp() {
 }
 
 func (a *App) shutdown(_ context.Context) {
+	a.stopDesktop()
 	a.mu.Lock()
 	a.quitting = true
 	a.mu.Unlock()
+	a.CancelSpeedTest()
 	if a.trayMgr != nil {
 		a.trayMgr.Stop()
 	}
@@ -294,38 +325,37 @@ func (a *App) GetState() model.AppState {
 func (a *App) GetRuntimeStatus() model.RuntimeStatus {
 	state := a.store.GetState()
 	corePath, installed := a.runner.ResolveCorePath(state.Settings.CorePath)
-	upSpeed, downSpeed, upTotal, downTotal, deltaUp, deltaDown, _ := a.runner.PollTelemetryWithDelta()
+	a.mu.RLock()
+	metering := a.metering
+	a.mu.RUnlock()
+	if !metering {
+		a.sampleTraffic()
+	}
+	sample := a.runner.Snapshot()
+	a.mu.RLock()
+	port, activeID, proxyErr, tunErr := a.activeMixedPort, a.activeNode, a.proxyError, a.tunError
+	a.mu.RUnlock()
+	running := a.runner.IsRunning()
+	if !running {
+		port = 0
+		activeID = ""
+		sample = core.Telemetry{}
+	}
+	if activeID != "" {
+		state.SelectedNodeID = activeID
+	}
 
 	activeName := ""
-	activeGroupID := "ungrouped"
-	activeGroupName := "未分组节点"
 	for _, n := range state.Nodes {
 		if n.ID == state.SelectedNodeID {
 			activeName = n.Name
-			if n.SubscriptionID != "" {
-				activeGroupID = n.SubscriptionID
-				for _, sub := range state.Subscriptions {
-					if sub.ID == n.SubscriptionID && strings.TrimSpace(sub.Name) != "" {
-						activeGroupName = sub.Name
-						break
-					}
-				}
-			}
-			if activeGroupName == "未分组节点" && n.GroupName != "" {
-				activeGroupName = n.GroupName
-			}
 			break
 		}
 	}
-	if deltaUp > 0 || deltaDown > 0 {
-		today := time.Now().Format("2006-01-02")
-		a.store.RecordTrafficDelta(today, activeGroupID, activeGroupName, deltaUp, deltaDown)
-	}
-
 	a.mu.RLock()
 	connecting := a.connecting
-	sysProxy := a.systemProxyOn
-	tunActive := a.tunActive
+	sysProxy := running && a.systemProxyOn
+	tunActive := running && a.tunActive
 	health := a.healthStatus
 	lastErr := a.lastError
 	a.mu.RUnlock()
@@ -334,34 +364,48 @@ func (a *App) GetRuntimeStatus() model.RuntimeStatus {
 	helperInstalled, helperRunning := a.probeHelperStatus(false)
 
 	return model.RuntimeStatus{
-		Connected:       a.runner.IsRunning(),
-		Connecting:      connecting,
-		CoreInstalled:   installed,
-		CorePath:        corePath,
-		ActiveNodeID:    state.SelectedNodeID,
-		ActiveNodeName:  activeName,
-		RoutingMode:     string(state.Routing.Mode),
-		SystemProxyOn:   sysProxy,
-		TunActive:       tunActive,
-		IsAdmin:         isAdmin,
-		HelperInstalled: helperInstalled,
-		HelperRunning:   helperRunning,
-		CanUseTun:       isAdmin || helperRunning,
-		HealthStatus:    health,
-		LastError:       lastErr,
-		UptimeSeconds:   a.runner.UptimeSeconds(),
-		UploadSpeed:     upSpeed,
-		DownloadSpeed:   downSpeed,
-		UploadTotal:     upTotal,
-		DownloadTotal:   downTotal,
+		ConfigWarnings:    runtimeWarnings(installed || sample.ViaHelper, port, state.Settings.MixedPort, proxyErr, tunErr, sample.Error),
+		ActiveMixedPort:   port,
+		ActiveCorePath:    sample.CorePath,
+		ViaHelper:         sample.ViaHelper,
+		TelemetryError:    sample.Error,
+		TelemetryLastOkAt: sample.LastOK,
+		SystemProxyError:  proxyErr,
+		TunError:          tunErr,
+		Connected:         running,
+		Connecting:        connecting,
+		CoreInstalled:     installed,
+		CorePath:          corePath,
+		ActiveNodeID:      state.SelectedNodeID,
+		ActiveNodeName:    activeName,
+		RoutingMode:       string(state.Routing.Mode),
+		SystemProxyOn:     sysProxy,
+		TunActive:         tunActive,
+		IsAdmin:           isAdmin,
+		HelperInstalled:   helperInstalled,
+		HelperRunning:     helperRunning,
+		CanUseTun:         isAdmin || helperRunning,
+		HealthStatus:      health,
+		LastError:         core.Redact(lastErr),
+		UptimeSeconds:     a.runner.UptimeSeconds(),
+		UploadSpeed:       sample.UpSpeed,
+		DownloadSpeed:     sample.DownSpeed,
+		UploadTotal:       sample.UpTotal,
+		DownloadTotal:     sample.DownTotal,
 	}
 }
 
-// GetConnections returns active proxy connections from Clash API.
+// GetConnections reads the latest snapshot without consuming any traffic deltas.
 func (a *App) GetConnections() []model.ConnectionInfo {
-	_, _, _, _, conns := a.runner.PollTelemetry()
-	return conns
+	return a.runner.Connections()
 }
+
+func (a *App) GetFailedConnections() core.DiagnosticList[model.ConnectionInfo] {
+	return a.runner.Failed()
+}
+func (a *App) GetDnsRecords() core.DiagnosticList[core.DnsRecord] { return a.runner.DNS() }
+func (a *App) ClearDnsRecords()                                   { a.runner.ClearDiagnostics(true) }
+func (a *App) ClearFailedConnections()                            { a.runner.ClearDiagnostics(false) }
 
 // GetLogs returns recent structured logs.
 func (a *App) GetLogs() []model.LogEntry {
@@ -371,7 +415,7 @@ func (a *App) GetLogs() []model.LogEntry {
 // Connect performs one-click connection with optional auto-best node selection and anti-disconnect self-check.
 func (a *App) Connect() error { return a.connect(true) }
 
-func (a *App) connect(interactive bool) error {
+func (a *App) connect(interactive bool) (result error) {
 	a.mu.Lock()
 	if a.connecting || a.quitting {
 		a.mu.Unlock()
@@ -396,6 +440,9 @@ func (a *App) connect(interactive bool) error {
 	selectedNode, found := findNodeByID(state.Nodes, state.SelectedNodeID)
 	if !found {
 		if state.Settings.AutoSelectBest {
+			if !a.batchMu.TryLock() {
+				return errSpeedBusy
+			}
 			corePath, installed := a.runner.ResolveCorePath(state.Settings.CorePath)
 			var tested []model.Node
 			if installed {
@@ -403,6 +450,7 @@ func (a *App) connect(interactive bool) error {
 			} else {
 				tested = speedtest.TestAll(state.Nodes)
 			}
+			a.batchMu.Unlock()
 			bestID := speedtest.PickBestNode(tested)
 			if bestID == "" {
 				bestID = tested[0].ID
@@ -424,6 +472,13 @@ func (a *App) connect(interactive bool) error {
 	a.mu.RLock()
 	alreadyTUN := a.tunActive
 	a.mu.RUnlock()
+	if state.Settings.TunEnabled {
+		defer func() {
+			if result != nil {
+				a.recordTun(result)
+			}
+		}()
+	}
 	if state.Settings.TunEnabled && !alreadyTUN {
 		path, _ := a.runner.ResolveCorePath(state.Settings.CorePath)
 		if err := network.CheckTUNConflicts(a.ctx, path, interactive); err != nil {
@@ -461,9 +516,12 @@ func (a *App) connect(interactive bool) error {
 
 	// Stop current managed process & clean any orphaned ElevenBox sing-box before checking ports
 	if err := a.guard.DisableSystemProxy(); err != nil {
+		a.recordProxy(err)
 		return fmt.Errorf("恢复系统代理失败: %w", err)
 	}
 	a.mu.Lock()
+	a.proxyError = ""
+	a.clearActiveLocked()
 	a.systemProxyOn = false
 	a.tunActive = false
 	a.mu.Unlock()
@@ -481,8 +539,8 @@ func (a *App) connect(interactive bool) error {
 			effectiveState.Settings.MixedPort = alt
 		}
 	}
-	if effectiveState.Settings.ClashAPIPort > 0 && !isLocalPortFree(effectiveState.Settings.ClashAPIPort) {
-		if alt := findNearbyFreePort(effectiveState.Settings.ClashAPIPort + 1); alt > 0 {
+	if effectiveState.Settings.ClashAPIPort > 0 && (effectiveState.Settings.ClashAPIPort == effectiveState.Settings.MixedPort || !isLocalPortFree(effectiveState.Settings.ClashAPIPort)) {
+		if alt := findNearbyFreePort(effectiveState.Settings.ClashAPIPort+1, effectiveState.Settings.MixedPort); alt > 0 {
 			a.runner.AddLog("warn", "guard", fmt.Sprintf("监控端口 %d 被其他程序占用，已自动避让到端口 %d", effectiveState.Settings.ClashAPIPort, alt))
 			effectiveState.Settings.ClashAPIPort = alt
 		}
@@ -528,6 +586,7 @@ func (a *App) connect(interactive bool) error {
 	sysProxyOn := false
 	if effectiveState.Settings.SystemProxy && !effectiveState.Settings.TunEnabled {
 		if err := a.guard.EnableSystemProxy(effectiveState.Settings.MixedPort); err != nil {
+			a.recordProxy(err)
 			_ = a.runner.Stop()
 			msg := fmt.Sprintf("启用系统代理失败: %v", err)
 			a.setError(msg)
@@ -538,7 +597,8 @@ func (a *App) connect(interactive bool) error {
 		}
 	} else {
 		// Ensure ElevenBox's own stale system proxy is cleared when running in TUN or local-only mode without touching third-party proxies.
-		_, _ = a.guard.DisableSystemProxySafe()
+		_, restoreErr := a.guard.DisableSystemProxySafe()
+		a.recordProxy(restoreErr)
 	}
 
 	// Anti-disconnect health self-check (with retry for TUN route settle window)
@@ -563,7 +623,8 @@ func (a *App) connect(interactive bool) error {
 			if state.Settings.AutoRollback {
 				a.runner.AddLog("error", "guard", fmt.Sprintf("连通性自检失败，自动回滚网络配置：%v", checkErr))
 				if sysProxyOn {
-					_, _ = a.guard.DisableSystemProxySafe()
+					_, restoreErr := a.guard.DisableSystemProxySafe()
+					a.recordProxy(restoreErr)
 				}
 				_ = a.runner.Stop()
 				a.mu.Lock()
@@ -585,6 +646,8 @@ func (a *App) connect(interactive bool) error {
 	a.systemProxyOn = sysProxyOn
 	a.tunActive = state.Settings.TunEnabled
 	a.activeMixedPort = effectiveState.Settings.MixedPort
+	a.activeNode = selectedNode.ID
+	a.tunError = ""
 	a.healthStatus = healthStatus
 	a.lastError = ""
 	a.mu.Unlock()
@@ -603,12 +666,13 @@ func (a *App) Disconnect() error {
 	wasSysProxy := a.systemProxyOn
 	a.systemProxyOn = false
 	a.tunActive = false
-	a.activeMixedPort = 0
+	a.clearActiveLocked()
 	a.healthStatus = "idle"
 	a.mu.Unlock()
 
 	if wasSysProxy {
 		cleared, err := a.guard.DisableSystemProxySafe()
+		a.recordProxy(err)
 		if err != nil {
 			a.runner.AddLog("warn", "guard", fmt.Sprintf("关闭系统代理时提示: %v", err))
 		} else if cleared {
@@ -623,6 +687,12 @@ func (a *App) Disconnect() error {
 
 // ImportContent imports a remote subscription URL or pasted share links / Clash YAML.
 func (a *App) ImportContent(name string, content string) (int, error) {
+	return a.importContent(name, content, false)
+}
+
+func (a *App) importContent(name, content string, fromLink bool) (int, error) {
+	a.importMu.Lock()
+	defer a.importMu.Unlock()
 	trimmed := strings.TrimSpace(content)
 	if trimmed == "" {
 		return 0, errors.New("请输入订阅链接或节点分享内容")
@@ -641,6 +711,9 @@ func (a *App) ImportContent(name string, content string) (int, error) {
 	if subURL != "" {
 		for _, sub := range existingState.Subscriptions {
 			if strings.EqualFold(strings.TrimSpace(sub.URL), subURL) {
+				if fromLink {
+					return 0, errors.New("重复订阅")
+				}
 				subID = sub.ID
 				existingName = sub.Name
 				break
@@ -1020,6 +1093,9 @@ func (a *App) runFailoverWatchdog() {
 		}
 
 		corePath, installed := a.runner.ResolveCorePath(state.Settings.CorePath)
+		if !a.batchMu.TryLock() {
+			continue
+		}
 		candidates := sameGroup
 		if len(candidates) == 0 {
 			candidates = others
@@ -1040,6 +1116,7 @@ func (a *App) runFailoverWatchdog() {
 			bestID = speedtest.PickBestNode(tested)
 		}
 
+		a.batchMu.Unlock()
 		if bestID != "" {
 			_ = a.store.Update(func(s *model.AppState) {
 				mergeNodeMetrics(s.Nodes, tested)
@@ -1178,6 +1255,12 @@ func (a *App) SelectNode(nodeID string) error {
 		tag := config.NodeOutboundTag(nodeID)
 		if a.runner.HasLoadedNodeTag(tag) {
 			if err := a.runner.SwitchProxy("proxy", tag); err == nil {
+				a.mu.Lock()
+				if a.activeNode != nodeID {
+					a.exit.invalidate()
+				}
+				a.activeNode = nodeID
+				a.mu.Unlock()
 				node, _ := findNodeByID(a.store.GetState().Nodes, nodeID)
 				name := node.Name
 				if name == "" {
@@ -1218,57 +1301,11 @@ func (a *App) TestLatencyAll() ([]model.Node, error) {
 }
 
 // TestLatencyGroup tests real proxy latency for either all nodes ("all"/"") or a specific group ID.
-func (a *App) TestLatencyGroup(subID string) ([]model.Node, error) {
-	state := a.store.GetState()
-	targets := filterNodesByGroup(state.Nodes, subID)
-	if len(targets) == 0 {
-		return state.Nodes, nil
-	}
-	corePath, installed := a.runner.ResolveCorePath(state.Settings.CorePath)
-	a.runner.AddLog("info", "speedtest", fmt.Sprintf("开始极速测延迟，共 %d 个节点...", len(targets)))
-
-	var tested []model.Node
-	if installed {
-		tested = speedtest.TestLatencyFast(corePath, filepath.Join(a.store.BaseDir(), "tmp"), targets)
-	} else {
-		tested = speedtest.TestAll(targets)
-	}
-
-	err := a.store.Update(func(s *model.AppState) {
-		mergeNodeMetrics(s.Nodes, tested)
-	})
-	a.runner.AddLog("info", "speedtest", "延迟测试完成")
-	return a.store.GetState().Nodes, err
+func (a *App) TestLatencyGroup(id string) ([]model.Node, error) {
+	return a.runBatch(id, "latency", false)
 }
-
-// TestAllNodes tests both latency and real download speed for all saved nodes.
-func (a *App) TestAllNodes() ([]model.Node, error) {
-	return a.TestSpeedGroup("all")
-}
-
-// TestSpeedGroup tests both latency and real download bandwidth for all or one group.
-func (a *App) TestSpeedGroup(subID string) ([]model.Node, error) {
-	state := a.store.GetState()
-	targets := filterNodesByGroup(state.Nodes, subID)
-	if len(targets) == 0 {
-		return state.Nodes, nil
-	}
-	corePath, installed := a.runner.ResolveCorePath(state.Settings.CorePath)
-	a.runner.AddLog("info", "speedtest", fmt.Sprintf("开始真实下载网速测试，共 %d 个节点...", len(targets)))
-
-	var tested []model.Node
-	if installed {
-		tested = speedtest.TestAllWithSpeed(corePath, filepath.Join(a.store.BaseDir(), "tmp"), targets)
-	} else {
-		tested = speedtest.TestAll(targets)
-	}
-
-	err := a.store.Update(func(s *model.AppState) {
-		mergeNodeMetrics(s.Nodes, tested)
-	})
-	a.runner.AddLog("info", "speedtest", "真实下载网速测试完成")
-	return a.store.GetState().Nodes, err
-}
+func (a *App) TestAllNodes() ([]model.Node, error)            { return a.TestSpeedGroup("all") }
+func (a *App) TestSpeedGroup(id string) ([]model.Node, error) { return a.runBatch(id, "speed", false) }
 
 func filterNodesByGroup(nodes []model.Node, subID string) []model.Node {
 	if subID == "" || subID == "all" {
@@ -1380,7 +1417,8 @@ func (a *App) SetProxyTakeoverMode(mode string) error {
 }
 
 // InstallTunHelper prompts OS authorization once to install the privileged background TUN Helper service.
-func (a *App) InstallTunHelper() error {
+func (a *App) InstallTunHelper() (result error) {
+	defer func() { a.recordTun(result) }()
 	if a.runner.IsRunning() && a.store.GetState().Settings.TunEnabled {
 		if err := a.Disconnect(); err != nil {
 			return err
@@ -1436,6 +1474,7 @@ func (a *App) RelaunchAsAdmin() error {
 	a.mu.Lock()
 	a.quitting = true
 	a.mu.Unlock()
+	a.CancelSpeedTest()
 	go func() {
 		time.Sleep(150 * time.Millisecond)
 		os.Exit(0)
@@ -1449,9 +1488,9 @@ func (a *App) SelectFastestNode() (string, error) {
 	var tested []model.Node
 	var err error
 	if len(state.Nodes) <= 6 {
-		tested, err = a.TestAllNodes()
+		tested, err = a.runBatch("all", "speed", true)
 	} else {
-		tested, err = a.TestLatencyAll()
+		tested, err = a.runBatch("all", "latency", true)
 	}
 	if err != nil {
 		return "", err
@@ -1535,6 +1574,9 @@ func (a *App) ListRunningProcesses() []string {
 // UpdateSettings persists runtime, tray, autostart, and safety settings.
 func (a *App) UpdateSettings(settings model.AppSettings) error {
 	prev := a.store.GetState().Settings
+	if settings.AutoProbeExitInfo == nil {
+		settings.AutoProbeExitInfo = prev.AutoProbeExitInfo
+	}
 
 	if prev.AutoStart != settings.AutoStart {
 		if err := network.SetAutoStart(settings.AutoStart); err != nil {
@@ -1548,6 +1590,14 @@ func (a *App) UpdateSettings(settings model.AppSettings) error {
 	}
 
 	if err := a.store.Update(func(s *model.AppState) {
+		settings.Hotkeys = s.Settings.Hotkeys
+		if settings.AccentColor == "" {
+			settings.AccentColor = s.Settings.AccentColor
+		}
+		if settings.ReducedMotion == "" {
+			settings.ReducedMotion = s.Settings.ReducedMotion
+		}
+		settings.AssociateClashScheme = s.Settings.AssociateClashScheme
 		s.Settings = settings
 	}); err != nil {
 		return err
@@ -1564,6 +1614,11 @@ func (a *App) UpdateSettings(settings model.AppSettings) error {
 		prev.CorePath != settings.CorePath ||
 		prev.LogLevel != settings.LogLevel
 
+	if settings.AutoProbeExitInfo != nil && !*settings.AutoProbeExitInfo {
+		a.mu.Lock()
+		a.exit.invalidate()
+		a.mu.Unlock()
+	}
 	if needReload && a.runner.IsRunning() {
 		return a.Connect()
 	}
@@ -1582,9 +1637,14 @@ func (a *App) EmergencyNetworkRecover() model.EmergencyResult {
 	a.tunActive = false
 	a.healthStatus = "idle"
 	a.lastError = ""
+	a.clearActiveLocked()
 	a.mu.Unlock()
-
 	res := a.guard.EmergencyRecover()
+	if res.Success {
+		a.recordProxy(nil)
+	} else {
+		a.recordProxy(errors.New(res.Message))
+	}
 	a.runner.AddLog("warn", "guard", "已执行一键网络急救："+res.Message)
 	return res
 }
@@ -1613,9 +1673,12 @@ func (a *App) ExportSingBoxPreview() (string, error) {
 	return string(raw), nil
 }
 
-// GetTrafficHistory flushes buffered traffic deltas and returns persisted daily & per-group traffic records.
+func (a *App) GetTrafficBreakdown(rangeKey, groupID string) (storage.TrafficBreakdown, error) {
+	return a.store.Breakdown(rangeKey, groupID, time.Now())
+}
+
+// GetTrafficHistory reads the latest totals including buffered increments.
 func (a *App) GetTrafficHistory() []model.DailyTrafficRecord {
-	a.store.Flush()
 	return a.store.GetState().TrafficHistory
 }
 
@@ -2004,9 +2067,9 @@ func isLocalPortFree(port int) bool {
 	return true
 }
 
-func findNearbyFreePort(startPort int) int {
+func findNearbyFreePort(startPort int, skip ...int) int {
 	for p := startPort; p < startPort+50 && p <= 65535; p++ {
-		if isLocalPortFree(p) {
+		if (len(skip) == 0 || skip[0] != p) && isLocalPortFree(p) {
 			return p
 		}
 	}
@@ -2099,4 +2162,53 @@ func findNodeByID(nodes []model.Node, id string) (model.Node, bool) {
 		}
 	}
 	return model.Node{}, false
+}
+
+// The desktop meter owns the only core read, even with a hidden WebView.
+func (a *App) runMeter(ctx context.Context) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			a.mu.RLock()
+			quit := a.quitting
+			a.mu.RUnlock()
+			if quit {
+				return
+			}
+			a.sampleTraffic()
+		}
+	}
+}
+func (a *App) sampleTraffic() {
+	sample, up, down := a.runner.Sample()
+	if up+down <= 0 {
+		return
+	}
+	a.mu.RLock()
+	active := a.activeNode
+	a.mu.RUnlock()
+	st := a.store.GetState()
+	if active == "" {
+		active = st.SelectedNodeID
+	}
+	group, name := "ungrouped", "未分组节点"
+	if n, ok := findNodeByID(st.Nodes, active); ok {
+		if n.SubscriptionID != "" {
+			group = n.SubscriptionID
+		}
+		if n.GroupName != "" {
+			name = n.GroupName
+		}
+		for _, sub := range st.Subscriptions {
+			if sub.ID == group && sub.Name != "" {
+				name = sub.Name
+				break
+			}
+		}
+	}
+	a.store.RecordTrafficDelta(time.Now().Format(time.DateOnly), group, name, up, down, sample.Deltas)
 }

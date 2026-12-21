@@ -37,6 +37,10 @@ type StartOptions struct {
 
 // Runner manages the lifecycle of the sing-box core process and reads telemetry via Clash API.
 type Runner struct {
+	sampleMu  sync.Mutex
+	telemetry Telemetry
+	diag      diagnostics
+
 	mu             sync.RWMutex
 	cmd            *exec.Cmd
 	exitDone       chan struct{}
@@ -56,8 +60,6 @@ type Runner struct {
 	lastUpTotal   int64
 	lastDownTotal int64
 	lastSampleAt  time.Time
-	upSpeed       int64
-	downSpeed     int64
 }
 
 // SetHelperClient attaches the privileged Helper IPC client used for admin-free TUN launches.
@@ -192,6 +194,8 @@ func (r *Runner) StartWithOptions(opts StartOptions) error {
 		if helperClient == nil {
 			return errors.New("TUN 后台护航服务客户端未初始化")
 		}
+		// Anchor the log cursor before starting this session. Never replay another session.
+		previous, previousErr := helperClient.Logs(0)
 		pid, err := helperClient.Start(*opts.HelperRequest)
 		if err != nil {
 			return err
@@ -210,15 +214,15 @@ func (r *Runner) StartWithOptions(opts StartOptions) error {
 		r.loadedNodeTags = tagSet
 		r.lastUpTotal = 0
 		r.lastDownTotal = 0
-		r.upSpeed = 0
-		r.downSpeed = 0
 		r.lastSampleAt = time.Now()
+		r.telemetry = Telemetry{}
+		r.diag = diagnostics{}
 		r.appendLogLocked("info", "core", fmt.Sprintf("sing-box 已通过免提权服务启动 (PID: %d, TUN: %v)", pid, opts.IsTun))
 		r.mu.Unlock()
 
-		var sinceSeq int64
-		if logsResp, logErr := helperClient.Logs(0); logErr == nil {
-			sinceSeq = logsResp.LastSeq
+		sinceSeq := previous.LastSeq
+		if previousErr != nil {
+			sinceSeq = -1
 		}
 		go r.watchHelper(helperClient, stopCh, sinceSeq, pid)
 		return nil
@@ -257,14 +261,14 @@ func (r *Runner) StartWithOptions(opts StartOptions) error {
 	r.loadedNodeTags = tagSet
 	r.lastUpTotal = 0
 	r.lastDownTotal = 0
-	r.upSpeed = 0
-	r.downSpeed = 0
 	r.lastSampleAt = time.Now()
+	r.telemetry = Telemetry{}
+	r.diag = diagnostics{}
 	r.appendLogLocked("info", "core", fmt.Sprintf("sing-box 已启动 (PID: %d, TUN: %v)", cmd.Process.Pid, opts.IsTun))
 	r.mu.Unlock()
 
-	go r.streamOutput("core", stdout)
-	go r.streamOutput("core", stderr)
+	go r.streamOutput(cmd, stdout)
+	go r.streamOutput(cmd, stderr)
 
 	earlyExit := make(chan error, 1)
 
@@ -277,9 +281,9 @@ func (r *Runner) StartWithOptions(opts StartOptions) error {
 		wasRunning := r.running && r.cmd == c
 		if wasRunning {
 			r.running = false
+			r.diag = diagnostics{}
+			r.telemetry = Telemetry{}
 			r.cmd = nil
-			r.upSpeed = 0
-			r.downSpeed = 0
 			r.appendLogLocked("error", "guard", fmt.Sprintf("sing-box 意外退出: %v", waitErr))
 		}
 		handler := r.onUnexpected
@@ -326,18 +330,24 @@ func (r *Runner) watchHelper(client *helper.Client, stopCh chan struct{}, lastSe
 		case <-stopCh:
 			return
 		case <-ticker.C:
-			if logsResp, err := client.Logs(lastSeq); err == nil {
-				if len(logsResp.Items) > 0 {
-					r.mu.Lock()
+			logsResp, logErr := client.Logs(max(0, lastSeq))
+			r.mu.Lock()
+			if r.helperStopCh != stopCh {
+				r.mu.Unlock()
+				return
+			}
+			r.diag.logError = ""
+			if logErr != nil {
+				r.diag.logError = "读取 Helper 日志失败"
+			} else {
+				if lastSeq >= 0 {
 					for _, it := range logsResp.Items {
 						r.appendLogLocked(it.Level, "core", it.Message)
 					}
-					r.mu.Unlock()
 				}
-				if logsResp.LastSeq > lastSeq {
-					lastSeq = logsResp.LastSeq
-				}
+				lastSeq = logsResp.LastSeq
 			}
+			r.mu.Unlock()
 
 			st, err := client.Status()
 			if err != nil {
@@ -354,10 +364,10 @@ func (r *Runner) watchHelper(client *helper.Client, stopCh chan struct{}, lastSe
 				wasRunning := r.running && r.viaHelper && r.helperStopCh == stopCh
 				if wasRunning {
 					r.running = false
+					r.diag = diagnostics{}
+					r.telemetry = Telemetry{}
 					r.viaHelper = false
 					r.helperStopCh = nil
-					r.upSpeed = 0
-					r.downSpeed = 0
 					msg := st.LastError
 					if msg == "" {
 						msg = "Helper 托管的 sing-box 进程提前结束"
@@ -399,11 +409,11 @@ func (r *Runner) Stop() error {
 	r.mu.Lock()
 	if !r.running || (r.cmd == nil && !r.viaHelper) {
 		r.running = false
+		r.diag = diagnostics{}
+		r.telemetry = Telemetry{}
 		r.cmd = nil
 		r.viaHelper = false
 		r.helperStopCh = nil
-		r.upSpeed = 0
-		r.downSpeed = 0
 		r.mu.Unlock()
 		return nil
 	}
@@ -414,13 +424,13 @@ func (r *Runner) Stop() error {
 	stopCh := r.helperStopCh
 	hc := r.helperClient
 	r.running = false
+	r.diag = diagnostics{}
+	r.telemetry = Telemetry{}
 	r.tunSession = false
 	r.viaHelper = false
 	r.helperStopCh = nil
 	r.cmd = nil
 	r.exitDone = nil
-	r.upSpeed = 0
-	r.downSpeed = 0
 	r.appendLogLocked("info", "core", "正在停止 sing-box 内核")
 	r.mu.Unlock()
 
@@ -489,7 +499,10 @@ func (r *Runner) AddLog(level, source, msg string) {
 }
 
 func (r *Runner) appendLogLocked(level, source, msg string) {
-	cleaned := strings.TrimSpace(ansiRegexp.ReplaceAllString(msg, ""))
+	cleaned := Redact(strings.TrimSpace(ansiRegexp.ReplaceAllString(msg, "")))
+	if source == "core" && r.running {
+		r.diag.parse(cleaned)
+	}
 	entry := model.LogEntry{
 		Time:    time.Now().Format("15:04:05"),
 		Level:   level,
@@ -514,7 +527,7 @@ func (r *Runner) GetLogs() []model.LogEntry {
 	return out
 }
 
-func (r *Runner) streamOutput(source string, reader io.Reader) {
+func (r *Runner) streamOutput(cmd *exec.Cmd, reader io.Reader) {
 	scanner := bufio.NewScanner(reader)
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -525,7 +538,18 @@ func (r *Runner) streamOutput(source string, reader io.Reader) {
 		} else if strings.Contains(lower, "warn") {
 			level = "warn"
 		}
-		r.AddLog(level, source, line)
+		r.mu.Lock()
+		if r.cmd == cmd {
+			r.appendLogLocked(level, "core", line)
+		}
+		r.mu.Unlock()
+	}
+	if scanner.Err() != nil {
+		r.mu.Lock()
+		if r.cmd == cmd {
+			r.diag.logError = "读取内核日志失败"
+		}
+		r.mu.Unlock()
 	}
 }
 
@@ -535,26 +559,21 @@ type clashConnectionsResp struct {
 	Connections   []struct {
 		ID       string `json:"id"`
 		Metadata struct {
+			ProcessPath     string `json:"processPath"`
 			Network         string `json:"network"`
 			Host            string `json:"host"`
 			DestinationIP   string `json:"destinationIP"`
 			DestinationPort string `json:"destinationPort"`
 		} `json:"metadata"`
-		Upload   int64    `json:"upload"`
-		Download int64    `json:"download"`
-		Start    string   `json:"start"`
-		Chains   []string `json:"chains"`
-		Rule     string   `json:"rule"`
+		Upload      int64    `json:"upload"`
+		Download    int64    `json:"download"`
+		Start       string   `json:"start"`
+		Chains      []string `json:"chains"`
+		RulePayload string   `json:"rulePayload"`
+		Rule        string   `json:"rule"`
 	} `json:"connections"`
 }
 
-// PollTelemetry fetches live traffic and active connections from sing-box Clash API.
-func (r *Runner) PollTelemetry() (upSpeed, downSpeed, upTotal, downTotal int64, conns []model.ConnectionInfo) {
-	upSpeed, downSpeed, upTotal, downTotal, _, _, conns = r.PollTelemetryWithDelta()
-	return
-}
-
-// HasLoadedNodeTag reports whether the currently running sing-box selector contains the given outbound tag.
 func (r *Runner) HasLoadedNodeTag(tag string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -650,78 +669,4 @@ func (r *Runner) doClashAPIRequest(method, path string, body io.Reader) (*http.R
 	}
 	client := &http.Client{Timeout: 1200 * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return client.Do(req)
-}
-
-// PollTelemetryWithDelta returns live traffic, exact incremental bytes since the previous poll, and active connections.
-func (r *Runner) PollTelemetryWithDelta() (upSpeed, downSpeed, upTotal, downTotal, deltaUp, deltaDown int64, conns []model.ConnectionInfo) {
-	resp, err := r.doClashAPIRequest(http.MethodGet, "/connections", nil)
-	if err != nil {
-		r.mu.RLock()
-		defer r.mu.RUnlock()
-		return r.upSpeed, r.downSpeed, r.lastUpTotal, r.lastDownTotal, 0, 0, []model.ConnectionInfo{}
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		r.mu.RLock()
-		defer r.mu.RUnlock()
-		return r.upSpeed, r.downSpeed, r.lastUpTotal, r.lastDownTotal, 0, 0, []model.ConnectionInfo{}
-	}
-
-	var payload clashConnectionsResp
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return 0, 0, 0, 0, 0, 0, []model.ConnectionInfo{}
-	}
-
-	now := time.Now()
-	r.mu.Lock()
-	elapsed := now.Sub(r.lastSampleAt).Seconds()
-	if payload.UploadTotal >= r.lastUpTotal {
-		deltaUp = payload.UploadTotal - r.lastUpTotal
-	}
-	if payload.DownloadTotal >= r.lastDownTotal {
-		deltaDown = payload.DownloadTotal - r.lastDownTotal
-	}
-	if elapsed >= 0.2 {
-		r.upSpeed = int64(float64(deltaUp) / elapsed)
-		r.downSpeed = int64(float64(deltaDown) / elapsed)
-		r.lastUpTotal = payload.UploadTotal
-		r.lastDownTotal = payload.DownloadTotal
-		r.lastSampleAt = now
-	} else {
-		deltaUp = 0
-		deltaDown = 0
-	}
-	upSpeed = r.upSpeed
-	downSpeed = r.downSpeed
-	upTotal = payload.UploadTotal
-	downTotal = payload.DownloadTotal
-	r.mu.Unlock()
-
-	conns = make([]model.ConnectionInfo, 0, len(payload.Connections))
-	for _, c := range payload.Connections {
-		host := c.Metadata.Host
-		if host == "" {
-			host = c.Metadata.DestinationIP
-		}
-		dest := c.Metadata.DestinationIP
-		if c.Metadata.DestinationPort != "" {
-			dest = dest + ":" + c.Metadata.DestinationPort
-		}
-		chain := "direct"
-		if len(c.Chains) > 0 {
-			chain = strings.Join(c.Chains, " → ")
-		}
-		conns = append(conns, model.ConnectionInfo{
-			ID:          c.ID,
-			Host:        host,
-			Destination: dest,
-			Network:     strings.ToUpper(c.Metadata.Network),
-			Rule:        c.Rule,
-			Chain:       chain,
-			Upload:      c.Upload,
-			Download:    c.Download,
-			Start:       c.Start,
-		})
-	}
-	return upSpeed, downSpeed, upTotal, downTotal, deltaUp, deltaDown, conns
 }
