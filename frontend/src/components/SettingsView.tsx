@@ -457,7 +457,7 @@ export function SettingsView({
           <div className="flex items-center gap-2.5">
             <ShieldCheck className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
             <div>
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              <h2 className="text-sm font-semibold leading-6 text-slate-900 dark:text-slate-100">
                 防断网护航 & TUN 安全保护
               </h2>
               <p className="text-xs text-slate-600 dark:text-slate-400">

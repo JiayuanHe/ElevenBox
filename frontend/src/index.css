@@ -46,7 +46,7 @@
   --eb-accent-fg: #020617;
   --eb-accent-soft: color-mix(in srgb, var(--eb-accent) 12%, #0f172a);
 }
-.eb-title { height: 2.75rem; font-size: 1.125rem; font-weight: 650; }
+.eb-title { min-height: 2.75rem; line-height: 2rem; font-size: 1.125rem; font-weight: 650; }
 main > div > :is(.space-y-6, .space-y-5):not(.eb-dashboard) > :not(:last-child) { margin-bottom: 1.25rem; }
 main :is(button, input:not([type=checkbox]), select, textarea):not(.rounded-full) { border-radius: var(--radius-lg); }
 main :is(input, select, textarea) { line-height: 1.5; }
@@ -81,7 +81,18 @@ main > div > :is(.space-y-6,.space-y-5) { animation: eb-in 180ms ease-out; }
 }
 
 /* Keep the original dashboard fill separate from accent text. */
-:root:not(.dark):is([data-accent="emerald"], :not([data-accent])) .eb-dashboard button.bg-emerald-500 {
+:root:not(.dark):is([data-accent="emerald"], :not([data-accent])) :is(.eb-dashboard button.bg-emerald-500, button.eb-import-submit:enabled) {
   background: #10b981;
   color: #020617;
+}
+
+main .eb-import-field {
+  @apply rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 placeholder:text-slate-600 focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-400;
+  line-height: 20px;
+  padding-block: 9px;
+}
+button.eb-import-submit:disabled {
+  background: var(--eb-accent-soft);
+  color: var(--eb-accent);
+  opacity: 1;
 }

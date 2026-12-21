@@ -141,6 +141,7 @@ export function NodesView({
   const [copyFailed, setCopyFailed] = useState(false)
   const [name, setName] = useState('')
   const [content, setContent] = useState('')
+  const [batch, setBatch] = useState(false)
   const [importing, setImporting] = useState(false)
   const [activeGroupId, setActiveGroupId] = useState<string>('all')
   const [refreshingSubId, setRefreshingSubId] = useState<string | null>(null)
@@ -162,6 +163,7 @@ export function NodesView({
       if (!await onImport(name, content)) return
       setName('')
       setContent('')
+      setBatch(false)
     } finally {
       setImporting(false)
     }
@@ -294,39 +296,52 @@ export function NodesView({
       {copyFailed && <p role="alert" className="text-xs text-rose-600">复制失败，请在编辑时选中订阅链接手动复制。</p>}
       <form
         onSubmit={handleSubmit}
-        className="space-y-3 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900/60 dark:shadow-none"
+        className="flex flex-col gap-2.5 rounded-2xl border border-slate-200/90 bg-white px-4 py-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900/60 dark:shadow-none"
       >
-        <div>
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            一键导入订阅或节点
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            支持 /auto 订阅 URL、Clash proxy-providers、sing-box JSON、Base64 及 vless / vmess / trojan / ss / hy2 链接
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <div className="flex flex-wrap items-center gap-x-3">
+            <h2 className="text-sm font-bold leading-6 text-slate-900 dark:text-slate-100">导入订阅或节点</h2>
+            <span className="text-xs leading-5 text-slate-600 dark:text-slate-400">支持订阅链接、分享链接与 JSON</span>
+          </div>
+          <button type="button" aria-expanded={batch} aria-controls="import-content"
+            onClick={() => setBatch(!batch)}
+            className="flex items-center gap-1.5 text-xs font-medium leading-6 text-slate-600 hover:text-emerald-700 dark:text-slate-300">
+            多行 / 批量
+            <span aria-hidden className={batch ? 'rounded-full bg-emerald-500 p-0.5' : 'rounded-full bg-slate-300 p-0.5 dark:bg-slate-600'}>
+              <span className={batch ? 'ml-3 block size-3 rounded-full bg-white dark:bg-slate-950' : 'mr-3 block size-3 rounded-full bg-white'} />
+            </span>
+          </button>
         </div>
-
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+        <div className="flex flex-wrap items-center gap-3">
+          <textarea
+            id="import-content"
+            aria-label="订阅链接、分享链接或 JSON"
+            rows={batch ? 3 : 1}
+            wrap={batch ? 'soft' : 'off'}
+            spellCheck={false}
+            disabled={importing}
+            value={content}
+            onChange={e => {
+              const value = e.target.value
+              setContent(value)
+              if (value.includes('\n')) setBatch(true)
+            }}
+            placeholder="粘贴订阅或节点链接"
+            className={'eb-import-field min-w-[min(100%,11rem)] flex-1 resize-none ' + (batch ? 'h-20 overflow-auto' : 'h-10 overflow-hidden')}
+          />
           <input
             type="text"
             disabled={importing}
             value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="分组备注（如：高速专线）"
-            className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-950 md:col-span-3"
-          />
-          <textarea
-            rows={2}
-            spellCheck={false}
-            disabled={importing}
-            value={content}
-            onChange={(e) => setContent(e.target.value)}
-            placeholder="粘贴 https://... 订阅地址或节点分享链接"
-            className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-950 md:col-span-7"
+            onChange={e => setName(e.target.value)}
+            placeholder="分组备注（可选）"
+            aria-label="分组备注（可选）"
+            className="eb-import-field h-10 w-46 max-w-full"
           />
           <button
             type="submit"
             disabled={importing || !content.trim()}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-600 disabled:opacity-50 dark:text-slate-950 dark:hover:bg-emerald-400 md:col-span-2"
+            className="eb-import-submit inline-flex h-10 shrink-0 items-center justify-center gap-1.5 bg-emerald-500 px-4 text-sm font-semibold enabled:hover:brightness-95"
           >
             {importing ? <Upload className="h-4 w-4 animate-bounce" /> : <Plus className="h-4 w-4" />}
             导入

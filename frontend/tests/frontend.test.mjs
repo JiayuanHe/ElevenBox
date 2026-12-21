@@ -783,3 +783,27 @@ test('r3 首页已连接不插入裸状态行，技术信息在设置查看', as
   await ui.click('安全与设置')
   assert.match(ui.text(), /example.exe/)
 })
+
+test('节点导入默认单行，批量内容自动展开，切换不丢草稿，成功复位', async t => {
+  const ui = await mount(t)
+  await ui.click('节点与订阅')
+  const field = ui.find('#import-content')
+  const note = ui.find('input[placeholder="分组备注（可选）"]')
+  const toggle = ui.button('多行 / 批量')
+  const draft = 'ss://one\nss://two\n{"outbounds":[]}'
+  assert.equal(field.rows, 1)
+  assert.equal(ui.button('导入').disabled, true)
+  ui.enter(note, 'test')
+  ui.enter(field, draft)
+  await until(() => field.rows === 3, '未自动展开')
+  await ui.click('多行 / 批量')
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(field.rows, 1)
+  assert.equal(field.value, draft)
+  await ui.click('多行 / 批量')
+  let sent
+  ui.app.ImportContent = async (...args) => { sent = args; return 2 }
+  await ui.click('导入')
+  await until(() => field.rows === 1 && !field.value && !note.value, '导入成功未复位')
+  assert.deepEqual(sent, ['test', draft])
+})
