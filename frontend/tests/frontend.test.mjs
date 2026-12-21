@@ -536,35 +536,20 @@ test('M1 日志覆盖受限，悬停与手动暂停固定行，失败纠偏和 D
   assert.match(ui.text(),/暂无 DNS 记录/)
 })
 
-test('M2 出口默认遮盖，换节点时晚到的响应无效，关闭自动时仅手动探测', async t => {
-  let finish
-  const calls=[]
-  let id='a'
-  const ui=await mount(t,{
-    GetRuntimeStatus: async () => ({connected:true,activeMixedPort:9999,activeNodeId:id}),
+test('M2 v0.5.1 首页隐藏当前出口且不自动探测，设置页不显示孤儿开关', async t => {
+  const calls = []
+  const ui = await mount(t, {
+    GetRuntimeStatus: async () => ({ connected: true, activeMixedPort: 9999, activeNodeId: 'a', healthStatus: 'healthy' }),
     GetExitInfo: async force => {
       calls.push(force)
-      if (id==='a') return new Promise(resolve=>{finish=resolve})
-      return {status:'ok',nodeId:id,viaProxy:true,countryName:'测试地区',ip:'192.0.2.7'}
+      return { status: 'ok', nodeId: 'a', viaProxy: true, countryName: '测试地区', ip: '192.0.2.7' }
     },
   })
-  await until(()=>finish,'未自动探测')
-  id='b'
-  ui.state.selectedNodeId=id
-  await ui.click('实时诊断')
-  await ui.click('一键总览')
-  finish({status:'ok',nodeId:'a',viaProxy:true,countryName:'旧出口',ip:'192.0.2.8'})
-  await until(()=>ui.text().includes('测试地区'),'未展示新地区')
-  assert.doesNotMatch(ui.text(),/旧出口|192\.0\.2\./)
-  await ui.click('显示 IP')
-  assert.match(ui.text(),/192\.0\.2\.7/)
-  ui.state.settings.autoProbeExitInfo=false
+  await delay(600)
+  assert.doesNotMatch(ui.text(), /当前出口|显示 IP|刷新出口/)
+  assert.equal(calls.length, 0)
   await ui.click('安全与设置')
-  await ui.click('一键总览')
-  await delay(550)
-  assert.deepEqual(calls,[false,false])
-  await ui.click('刷新出口')
-  assert.deepEqual(calls,[false,false,true])
+  assert.doesNotMatch(ui.text(), /自动探测出口 IP/)
 })
 
 test('M3 首次挂载及热唤起只用脱敏摘要，队列确认与取消仅传 ID 和备注',async t=>{
@@ -605,14 +590,13 @@ test('M3 测速快照恢复，乱序进度与终态后迟到事件不回退，�
   assert.doesNotMatch(ui.text(),/测速中 \d|999\s*ms/)
 })
 
-test('M1/M2 无效失败目标不能纠偏，直连模式说明探测路径', async t => {
+test('M1/M2 无效失败目标不能纠偏', async t => {
   const ui = await mount(t, {
     GetRuntimeStatus: async () => ({connected:true, activeMixedPort:8080, activeNodeId:'a', routingMode:'direct'}),
     GetExitInfo: async () => ({status:'idle'}),
     GetFailedConnections: async () => ({available:true, items:[{id:'unknown', host:'-', status:'failed',failReason:'失败原因未知'}]}),
   })
-  await until(() => ui.text().includes('出口反映直连线路'), '未标直连')
-  assert.match(ui.text(), /经当前代理端口 8080 探测/)
+  assert.doesNotMatch(ui.text(), /当前出口/)
   await ui.click('实时诊断')
   await ui.click('-')
   assert.equal(ui.button('+白名单'),undefined)
@@ -806,4 +790,82 @@ test('节点导入默认单行，批量内容自动展开，切换不丢草稿�
   await ui.click('导入')
   await until(() => field.rows === 1 && !field.value && !note.value, '导入成功未复位')
   assert.deepEqual(sent, ['test', draft])
+})
+
+test('v0.5.1 首页顶栏方案 B：正常/未连接隐藏徽章与急救按钮，异常/回滚/未知态弹出且恢复后收起', async t => {
+  const ui = await mount(t, {
+    GetRuntimeStatus: async () => ({ connected: false, healthStatus: 'idle' }),
+  })
+  // Normal disconnected
+  assert.doesNotMatch(ui.text(), /网络健康|待检测|自检已关闭|网络急救/)
+  assert.equal(ui.button('网络急救'), undefined)
+
+  // Normal connected + healthy
+  Object.assign(ui.runtime, { connected: true, healthStatus: 'healthy' })
+  ui.state.settings.autoHealthCheck = true
+  ui.app.GetRuntimeStatus = async () => ({ ...ui.runtime })
+  await ui.window.tick()
+  await delay(30)
+  assert.doesNotMatch(ui.text(), /网络健康|待检测|自检已关闭|网络急救/)
+
+  // Degraded -> show anomaly badge and emergency button
+  ui.runtime.healthStatus = 'degraded'
+  await ui.window.tick()
+  await until(() => ui.text().includes('网络异常') && Boolean(ui.button('网络急救')), '降级态未弹出异常徽章与急救按钮')
+
+  // Rolled back -> show rolled_back badge and emergency button
+  ui.runtime.healthStatus = 'rolled_back'
+  await ui.window.tick()
+  await until(() => ui.text().includes('网络异常（已回滚）') && Boolean(ui.button('网络急救')), '回滚态未弹出异常徽章与急救按钮')
+
+  // Back to healthy -> auto-hide
+  ui.runtime.healthStatus = 'healthy'
+  await ui.window.tick()
+  await until(() => !ui.text().includes('网络异常') && !ui.button('网络急救'), '恢复后未自动收起')
+
+  // lastError -> show anomaly badge and emergency button
+  ui.runtime.lastError = 'boom'
+  await ui.window.tick()
+  await until(() => ui.text().includes('网络异常') && Boolean(ui.button('网络急救')), 'lastError 未弹出')
+  ui.runtime.lastError = ''
+  await ui.window.tick()
+  await until(() => !ui.button('网络急救'), '清除 lastError 后未收起')
+
+  // systemProxyError -> show
+  ui.runtime.systemProxyError = 'proxy err'
+  await ui.window.tick()
+  await until(() => ui.text().includes('网络异常') && Boolean(ui.button('网络急救')), 'systemProxyError 未弹出')
+  ui.runtime.systemProxyError = ''
+  await ui.window.tick()
+  await until(() => !ui.button('网络急救'), '清除 systemProxyError 后未收起')
+
+  // tunError -> show
+  ui.runtime.tunError = 'tun err'
+  await ui.window.tick()
+  await until(() => ui.text().includes('网络异常') && Boolean(ui.button('网络急救')), 'tunError 未弹出')
+  ui.runtime.tunError = ''
+  await ui.window.tick()
+  await until(() => !ui.button('网络急救'), '清除 tunError 后未收起')
+
+  // statusUnknown -> show
+  ui.app.GetRuntimeStatus = async () => { throw Error('offline') }
+  await ui.window.tick()
+  await until(() => ui.text().includes('状态未知') && Boolean(ui.button('网络急救')), '状态未知未弹出')
+
+  // Settings page emergency button remains always available
+  await ui.click('安全与设置')
+  assert.ok(ui.button('一键网络急救'))
+})
+
+test('v0.5.1 侧边栏移除技术副标题且分流免责说明使用小字号', async t => {
+  const ui = await mount(t)
+  const sidebarText = ui.find('aside').textContent
+  assert.match(sidebarText, /ElevenBox/)
+  assert.doesNotMatch(sidebarText, /sing-box|免提权 TUN|管理员模式|前端交互预览版/)
+  await ui.click('可视化分流')
+  const disclaimer = [...ui.doc.querySelectorAll('p')].find(p =>
+    p.textContent.includes('仅供参考，未完整模拟广告、外部规则集、IP 和进程规则。实际出站请查看实时诊断。')
+  )
+  assert.ok(disclaimer, '未找到分流免责说明')
+  assert.match(disclaimer.className, /text-\[11px\]/)
 })

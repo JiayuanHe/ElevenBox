@@ -7,7 +7,6 @@ import {
   LifeBuoy,
   Power,
   ShieldAlert,
-  ShieldCheck,
   Sparkles,
   Wifi,
   Zap,
@@ -111,53 +110,42 @@ export function DashboardView({
           })}
         </div>
 
-        <div className="flex items-center gap-2.5">
-          {(() => {
-            const isHealthy = !statusUnknown && state.settings.autoHealthCheck && status.healthStatus === 'healthy'
-            const isProblem =
-              status.healthStatus === 'degraded' || status.healthStatus === 'rolled_back'
-            return (
+        {(() => {
+          const hasAnomaly =
+            statusUnknown ||
+            status.healthStatus === 'degraded' ||
+            status.healthStatus === 'rolled_back' ||
+            Boolean(status.lastError || status.systemProxyError || status.tunError)
+          if (!hasAnomaly) return null
+          const badgeText =
+            status.healthStatus === 'rolled_back'
+              ? '网络异常（已回滚）'
+              : status.healthStatus === 'degraded'
+                ? '网络异常'
+                : statusUnknown
+                  ? '状态未知'
+                  : '网络异常'
+          return (
+            <div className="flex items-center gap-2.5">
               <span
-                title={
-                  isHealthy
-                    ? '防断网护航运行正常，当前网络健康'
-                    : isProblem
-                    ? '网络异常，请检查诊断日志'
-                    : '当前没有可确认的自检结果'
-                }
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
-                  isHealthy
-                    ? 'border-emerald-500/35 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300'
-                    : isProblem
-                      ? 'border-rose-600/30 bg-rose-500 text-white shadow-xs dark:border-rose-500/40 dark:bg-rose-600 dark:text-white'
-                      : 'border-slate-200 bg-white text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400'
-                }`}
+                title="网络异常，请检查诊断日志"
+                className="inline-flex items-center gap-1.5 rounded-full border border-rose-600/30 bg-rose-500 px-3 py-1.5 text-xs font-medium text-white shadow-xs transition-colors dark:border-rose-500/40 dark:bg-rose-600 dark:text-white"
               >
-                {isProblem ? (
-                  <ShieldAlert className="h-3.5 w-3.5" />
-                ) : (
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                )}
-                {isHealthy
-                  ? '网络健康'
-                  : status.healthStatus === 'rolled_back'
-                    ? '网络异常（已回滚）'
-                    : status.healthStatus === 'degraded'
-                      ? '网络异常'
-                      : statusUnknown ? '状态未知' : !state.settings.autoHealthCheck ? '自检已关闭' : '待检测'}
+                <ShieldAlert className="h-3.5 w-3.5" />
+                {badgeText}
               </span>
-            )
-          })()}
 
-          <button
-            onClick={onEmergencyRecover}
-              title="停止内核并尝试恢复系统网络配置"
-            className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-100 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:bg-rose-500/20"
-          >
-            <LifeBuoy className="h-3.5 w-3.5" />
-            网络急救
-          </button>
-        </div>
+              <button
+                onClick={onEmergencyRecover}
+                title="停止内核并尝试恢复系统网络配置"
+                className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-100 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:bg-rose-500/20"
+              >
+                <LifeBuoy className="h-3.5 w-3.5" />
+                网络急救
+              </button>
+            </div>
+          )
+        })()}
       </div>
 
       {status.lastError && (

@@ -57,7 +57,7 @@ export function ExitCard({ status, auto, visible }: {status: RuntimeStatus; auto
   </section>
 }
 
-export function DesktopSettings({ auto, update, refresh }: {auto: boolean; update: (on: boolean) => void; refresh: () => Promise<void>}) {
+export function DesktopSettings({ refresh }: {auto?: boolean; update?: (on: boolean) => void; refresh: () => Promise<void>}) {
   const app = getWailsApp()
   const [status, setStatus] = useState<SchemeStatus>()
   const [error, setError] = useState('')
@@ -77,15 +77,11 @@ export function DesktopSettings({ auto, update, refresh }: {auto: boolean; updat
     } catch (err) { setError(displayError(err)) }
     finally { setBusy(false) }
   }
-  if (!app?.GetExitInfo && !app?.GetSchemeAssociationStatus) return null
+  if (!status && !error) return null
   return <section className={panel}>
-    {app.GetExitInfo && <>
-      <label className="flex gap-2"><input type="checkbox" checked={auto} onChange={e => update(e.target.checked)} />自动探测出口 IP</label>
-      <p className="text-xs text-slate-500">开启后仅在已连接时经当前代理向第三方探测服务查询出口地区与 IP（ipwho.is / ipapi.co）。</p>
-    </>}
     {status && <>
       <p>一键导入 · elevenbox:// {status.elevenboxRegistered ? '已注册' : '未注册'}</p>
-      <label className="flex gap-2"><input type="checkbox" disabled={busy || !status.supported || !app.SetClashSchemeAssociation} checked={status.clashRegistered} onChange={e => void toggle(e.target.checked)} />关联 clash:// 与 clashmeta:// 一键导入链接</label>
+      <label className="flex gap-2"><input type="checkbox" disabled={busy || !status.supported || !app?.SetClashSchemeAssociation} checked={status.clashRegistered} onChange={e => void toggle(e.target.checked)} />关联 clash:// 与 clashmeta:// 一键导入链接</label>
       <p className="text-xs text-slate-500">{status.detail}</p>
     </>}
     {error && <p role="alert">{error}</p>}

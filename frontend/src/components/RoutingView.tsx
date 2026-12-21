@@ -465,7 +465,7 @@ export function RoutingView({
         >
             估算域名走向
         </button>
-        <p className="w-full text-slate-500">仅供参考，未完整模拟广告、外部规则集、IP 和进程规则。实际出站请查看实时诊断。</p>
+        <p className="w-full text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">仅供参考，未完整模拟广告、外部规则集、IP 和进程规则。实际出站请查看实时诊断。</p>
         {testResult && (
           <div className="flex w-full items-center gap-2 border-t border-slate-100 pt-2.5 text-xs dark:border-slate-800/80">
             <span

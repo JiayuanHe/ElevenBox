@@ -15,12 +15,12 @@ import type {
   RuntimeStatus,
   UpdateProgress,
 } from './types'
-import { bridge, isWailsRuntime, getWailsApp } from './lib/bridge'
+import { bridge, getWailsApp } from './lib/bridge'
 import { DashboardView } from './components/DashboardView'
 import { NodesView } from './components/NodesView'
 import { RoutingView } from './components/RoutingView'
 import { MonitorView } from './components/MonitorView'
-import { DesktopSettings, ExitCard, PendingImport, useSpeedProgress } from './components/DesktopFeatures'
+import { DesktopSettings, PendingImport, useSpeedProgress } from './components/DesktopFeatures'
 import { SettingsView } from './components/SettingsView'
 
 type NavTab = 'dashboard' | 'nodes' | 'routing' | 'monitor' | 'settings'
@@ -630,22 +630,11 @@ export default function App() {
                 : 'shadow-lg shadow-emerald-500/20'
             }`}
           />
-          <div>
-            <div className="flex items-center gap-1.5 text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              ElevenBox
-              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-                {appVersion}
-              </span>
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              {isWailsRuntime()
-                ? status.helperRunning
-                  ? '免提权 TUN · sing-box'
-                  : status.isAdmin
-                    ? '管理员模式 · sing-box'
-                    : 'sing-box 原生版'
-                : '前端交互预览版'}
-            </div>
+          <div className="flex items-center gap-1.5 text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            ElevenBox
+            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+              {appVersion}
+            </span>
           </div>
         </div>
 
@@ -774,7 +763,6 @@ export default function App() {
               onGoNodes={() => setTab('nodes')}
             />
           )}
-          <ExitCard status={statusError || (status.connected && status.activeNodeId !== state.selectedNodeId) ? EMPTY_STATUS : status} auto={state.settings.autoProbeExitInfo !== false} visible={tab === 'dashboard'} />
           {(tab === 'nodes' || tab === 'dashboard') && (speed.task?.running || (testingMode !== 'idle' && getWailsApp()?.CancelSpeedTest)) && <div className="mb-4 flex items-center gap-3 rounded-xl border border-emerald-500/30 p-3 text-sm">
             {speed.task?.running ? '测速中 ' + speed.task.completed + ' / ' + speed.task.total : '正在启动测速…'}
             <progress className="flex-1 accent-emerald-600" value={speed.task?.running ? speed.task.completed : undefined} max={speed.task?.total || 1} />
