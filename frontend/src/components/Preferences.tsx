@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { getWailsApp } from '../lib/bridge'
 import type { AppSettings, BackupOperationResult, BackupPreviewResult, HotkeySettings, HotkeyStatusResult } from '../types'
 
-const accents = { emerald: '翠绿', sky: '晴空蓝', indigo: '靛紫', amber: '琥珀橙', rose: '珊瑚红' } as const
+const accents = { emerald: '鼠尾草绿', sky: '晴空蓝', indigo: '靛紫', amber: '琥珀橙', rose: '珊瑚红' } as const
 const motions = { system: '跟随系统', on: '开启', off: '关闭' }
 export function Appearance({ settings, patch }: {settings: AppSettings; patch: (p: Partial<AppSettings>) => void}) {
   return <div className="space-y-3 text-xs">

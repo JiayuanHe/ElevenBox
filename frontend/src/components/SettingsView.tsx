@@ -353,7 +353,7 @@ export function SettingsView({
             onClick={() => patch({ theme: 'light' })}
             className={`flex items-center justify-between rounded-2xl border p-4 text-left transition ${
               currentTheme === 'light'
-                ? 'border-emerald-500/70 bg-emerald-50/70 shadow-xs dark:bg-emerald-500/10'
+                ? 'eb-selected-card'
                 : 'border-slate-200 bg-slate-50/70 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-950/60 dark:hover:border-slate-700'
             }`}
           >
@@ -384,7 +384,7 @@ export function SettingsView({
                 <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
                   <Sun className="h-3.5 w-3.5 text-amber-500" />
                   白天模式
-                  <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                  <span className="eb-badge rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
                     默认
                   </span>
                 </div>
@@ -404,7 +404,7 @@ export function SettingsView({
             onClick={() => patch({ theme: 'dark' })}
             className={`flex items-center justify-between rounded-2xl border p-4 text-left transition ${
               currentTheme === 'dark'
-                ? 'border-emerald-500/70 bg-emerald-50/70 shadow-xs dark:bg-emerald-500/10'
+                ? 'eb-selected-card'
                 : 'border-slate-200 bg-slate-50/70 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-950/60 dark:hover:border-slate-700'
             }`}
           >

@@ -28,8 +28,12 @@ export function TrafficSparkline({ downHistory, upHistory }: Props) {
     <svg viewBox={`0 0 ${width} ${height}`} className="h-28 w-full overflow-visible">
       <defs>
         <linearGradient id="downGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="var(--eb-accent)" stopOpacity="0.28" />
-          <stop offset="100%" stopColor="var(--eb-accent)" stopOpacity="0.0" />
+          <stop offset="0%" stopColor="var(--eb-down)" stopOpacity="var(--eb-down-fill)" />
+          <stop offset="100%" stopColor="var(--eb-down)" stopOpacity="0.0" />
+        </linearGradient>
+        <linearGradient id="upGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="var(--eb-up)" stopOpacity="var(--eb-up-fill)" />
+          <stop offset="100%" stopColor="var(--eb-up)" stopOpacity="0" />
         </linearGradient>
       </defs>
       {[0.25, 0.5, 0.75].map((ratio) => (
@@ -39,17 +43,19 @@ export function TrafficSparkline({ downHistory, upHistory }: Props) {
           x2={width}
           y1={height * ratio}
           y2={height * ratio}
-          stroke="currentColor"
+          stroke="currentColor" strokeOpacity=".45"
           className="text-slate-200 dark:text-slate-800/80"
           strokeDasharray="3 4"
         />
       ))}
+      <line x1="0" x2={width} y1={height - 8} y2={height - 8} stroke="#94a3b8" strokeOpacity=".18" />
       {downArea && <path d={downArea} fill="url(#downGrad)" />}
+      {upLine && <path d={`${upLine} L ${width} ${height} L 0 ${height} Z`} fill="url(#upGrad)" />}
       {downLine && (
         <path
           d={downLine}
           fill="none"
-          stroke="var(--eb-accent)"
+          stroke="var(--eb-down)"
           strokeWidth="2.2"
           strokeLinecap="round"
           strokeLinejoin="round"
@@ -59,11 +65,10 @@ export function TrafficSparkline({ downHistory, upHistory }: Props) {
         <path
           d={upLine}
           fill="none"
-          stroke="var(--eb-direct)"
+          stroke="var(--eb-up)"
           strokeWidth="1.8"
           strokeLinecap="round"
           strokeLinejoin="round"
-          strokeOpacity="0.85"
         />
       )}
     </svg>

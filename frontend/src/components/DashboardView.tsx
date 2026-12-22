@@ -98,7 +98,7 @@ export function DashboardView({
                 onClick={() => onChangeMode(m.id)}
                 className={`rounded-lg px-4 py-2 text-sm font-medium transition-all ${
                   active
-                    ? 'bg-emerald-500 text-white shadow-sm shadow-emerald-500/25 dark:text-slate-950'
+                    ? 'eb-selected'
                     : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
@@ -167,12 +167,13 @@ export function DashboardView({
           />
 
           <button
+            data-connecting={status.connecting}
             disabled={busy || status.connecting || statusUnknown}
             aria-label={status.connected ? '断开代理' : '开启代理'}
             onClick={onToggleConnect}
-            className={`group relative flex h-36 w-36 items-center justify-center rounded-full border-2 transition-all duration-300 active:scale-95 disabled:opacity-60 ${
+            className={`eb-power group relative flex h-36 w-36 items-center justify-center rounded-full border-2 transition-all duration-300 active:scale-95 disabled:opacity-60 ${
               status.connected
-                ? 'border-emerald-500 bg-emerald-50 text-emerald-600 shadow-[0_0_40px_-8px_var(--eb-accent-soft)] hover:bg-emerald-100/80 dark:border-emerald-400/70 dark:bg-emerald-500/15 dark:text-emerald-300 dark:shadow-[0_0_50px_-10px_var(--eb-accent-soft)] dark:hover:bg-emerald-500/25'
+                ? 'eb-powered'
                 : 'border-slate-200 bg-white text-slate-600 shadow-sm hover:border-emerald-500/60 hover:text-emerald-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:shadow-none dark:hover:border-emerald-500/50 dark:hover:text-emerald-300'
             }`}
           >
@@ -251,11 +252,11 @@ export function DashboardView({
                 实时网络流量
               </div>
               <div className="flex items-center gap-4 text-xs font-medium">
-                <span className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
+                <span className="flex items-center gap-1.5 eb-down">
                   <ArrowDownToLine className="h-3.5 w-3.5" />
                   {formatSpeed(status.downloadSpeed)}
                 </span>
-                <span className="flex items-center gap-1.5 text-sky-600 dark:text-sky-400">
+                <span className="flex items-center gap-1.5 eb-up">
                   <ArrowUpFromLine className="h-3.5 w-3.5" />
                   {formatSpeed(status.uploadSpeed)}
                 </span>
@@ -298,7 +299,7 @@ export function DashboardView({
                 onClick={() => onChangeTakeoverMode('system')}
                 className={`relative flex flex-col justify-center rounded-2xl border p-4 text-left transition ${
                   takeoverMode === 'system'
-                    ? 'border-emerald-500/60 bg-emerald-50/80 shadow-xs dark:bg-emerald-500/10'
+                    ? 'eb-selected-card'
                     : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700'
                 }`}
               >
@@ -306,7 +307,7 @@ export function DashboardView({
                   <div
                     className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
                       takeoverMode === 'system'
-                        ? 'bg-emerald-500/15 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300'
+                        ? 'eb-badge'
                         : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
                     }`}
                   >
@@ -315,7 +316,7 @@ export function DashboardView({
                   <div className="min-w-0 flex-1">
                     <div className="relative flex flex-col items-start gap-x-1.5 gap-y-1 pr-5 text-sm font-semibold text-slate-900 @min-[15rem]:flex-row @min-[15rem]:flex-wrap @min-[15rem]:items-center dark:text-slate-100">
                       <span>系统代理</span>
-                      <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                      <span className="eb-badge shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
                         日常推荐
                       </span>
                       {takeoverMode === 'system' && (
@@ -333,7 +334,7 @@ export function DashboardView({
               <div
                 className={`relative flex cursor-pointer flex-col justify-center rounded-2xl border p-4 text-left transition ${
                   takeoverMode === 'tun'
-                    ? 'border-sky-500/60 bg-sky-50/80 shadow-xs dark:bg-sky-500/10'
+                    ? 'eb-selected-card'
                     : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700'
                 }`}
               >
@@ -343,7 +344,7 @@ export function DashboardView({
                   <div
                     className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
                       takeoverMode === 'tun'
-                        ? 'bg-sky-500/15 text-sky-600 dark:bg-sky-500/20 dark:text-sky-300'
+                        ? 'eb-badge'
                         : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
                     }`}
                   >
@@ -353,11 +354,11 @@ export function DashboardView({
                     <div className="relative flex flex-col items-start gap-x-1.5 gap-y-1 pr-5 text-sm font-semibold text-slate-900 @min-[15rem]:flex-row @min-[15rem]:flex-wrap @min-[15rem]:items-center dark:text-slate-100">
                       <span>TUN 全局接管</span>
                       {status.helperRunning ? (
-                        <span className="shrink-0 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:bg-sky-500/20 dark:text-sky-300">
+                        <span className="eb-badge shrink-0 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:bg-sky-500/20 dark:text-sky-300">
                           免提权就绪
                         </span>
                       ) : status.isAdmin ? (
-                        <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                        <span className="eb-badge shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
                           管理员就绪
                         </span>
                       ) : null}

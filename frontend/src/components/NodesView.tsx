@@ -307,8 +307,8 @@ export function NodesView({
             onClick={() => setBatch(!batch)}
             className="flex items-center gap-1.5 text-xs font-medium leading-6 text-slate-600 hover:text-emerald-700 dark:text-slate-300">
             多行 / 批量
-            <span aria-hidden className={batch ? 'rounded-full bg-emerald-500 p-0.5' : 'rounded-full bg-slate-300 p-0.5 dark:bg-slate-600'}>
-              <span className={batch ? 'ml-3 block size-3 rounded-full bg-white dark:bg-slate-950' : 'mr-3 block size-3 rounded-full bg-white'} />
+            <span aria-hidden className={batch ? 'rounded-full eb-selected p-0.5' : 'rounded-full bg-slate-300 p-0.5 dark:bg-slate-600'}>
+              <span className={batch ? 'ml-3 block size-3 rounded-full bg-current' : 'mr-3 block size-3 rounded-full bg-white'} />
             </span>
           </button>
         </div>
@@ -361,7 +361,7 @@ export function NodesView({
               onClick={() => setActiveGroupId('all')}
               className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
                 effectiveGroupId === 'all'
-                  ? 'border-emerald-500/50 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                  ? 'eb-selected'
                   : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-400 dark:hover:border-slate-700 dark:hover:text-slate-200'
               }`}
             >
@@ -380,7 +380,7 @@ export function NodesView({
                   key={sub.id}
                   className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
                     active
-                      ? 'border-emerald-500/50 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                      ? 'eb-selected'
                       : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300 dark:hover:border-slate-700 dark:hover:text-slate-100'
                   }`}
                 >
@@ -760,7 +760,7 @@ export function NodesView({
                   onClick={() => setSortMode(opt.id)}
                   className={`rounded-lg border px-2.5 py-1 font-medium transition ${
                     sortMode === opt.id
-                      ? 'border-emerald-500/50 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                      ? 'eb-selected'
                       : 'border-slate-200 bg-white text-slate-600 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                   }`}
                 >
@@ -773,7 +773,7 @@ export function NodesView({
                 onClick={() => setPinnedOnly((v) => !v)}
                 className={`ml-1 inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-medium transition ${
                   pinnedOnly
-                    ? 'border-amber-400/60 bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
+                    ? 'eb-selected'
                     : 'border-slate-200 bg-white text-slate-600 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
@@ -812,7 +812,7 @@ export function NodesView({
                 onClick={() => onSelect(node.id)}
                 className={`group flex cursor-pointer flex-col justify-between gap-3 rounded-2xl border p-4 transition-all ${
                   active
-                    ? 'border-emerald-500/60 bg-emerald-50/70 shadow-xs dark:bg-emerald-500/10'
+                    ? 'eb-selected'
                     : 'border-slate-200/90 bg-white shadow-2xs hover:border-slate-300 dark:border-slate-800/90 dark:bg-slate-900/60 dark:shadow-none dark:hover:border-slate-700'
                 }`}
               >

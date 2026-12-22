@@ -24,7 +24,6 @@
   --muted: #4b5563;
   --hover: #f3f4f6;
   --track: #f3f4f6;
-  --thumb: #fff;
   flex: none;
   width: 196px;
   padding: 12px 10px 10px;
@@ -39,7 +38,6 @@
   --muted: #abb3c1;
   --hover: rgb(255 255 255 / 6%);
   --track: #1f2430;
-  --thumb: #2c3344;
 }
 .eb-sidebar, .eb-sidebar nav, .eb-sidebar footer {
   display: flex;
@@ -93,10 +91,10 @@
   color: inherit;
 }
 .eb-sidebar nav button[aria-current], .eb-sidebar nav button[aria-current]:hover {
-  background: linear-gradient(135deg, #10b981, #059669);
-  color: white;
+  background: var(--eb-select);
+  color: var(--eb-accent);
   font-weight: 600;
-  box-shadow: 0 4px 12px rgb(16 185 129 / 28%);
+  box-shadow: var(--eb-ring);
 }
 .eb-update-dot {
   position: absolute;
@@ -130,15 +128,10 @@
 .eb-connection span:last-child:not(.eb-dot) { margin-left: auto; font-size: 11px; }
 .dark .eb-connection { background: #1d212d; border-color: #2a3040; color: #b0b8c5; }
 .eb-connection[data-kind=connected] {
-  --dot: #10b981;
-  background: #f0fdf4;
-  border-color: #dcfce7;
-  color: #166534;
-}
-.dark .eb-connection[data-kind=connected] {
-  background: #10b9811f;
-  border-color: #10b98138;
-  color: #6ee7b7;
+  --dot: var(--eb-down);
+  background: var(--eb-online);
+  border-color: var(--eb-online-border);
+  color: var(--eb-accent);
 }
 .eb-connection[data-kind=error] {
   --dot: #ef4444;
@@ -164,9 +157,9 @@
   position: absolute;
   inset: 3px auto 3px 3px;
   width: calc(50% - 3px);
-  background: var(--thumb);
+  background: var(--eb-select);
   border-radius: 6px;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+  box-shadow: var(--eb-ring);
   transition: transform var(--ease);
 }
 .dark .eb-theme::before { transform: translateX(100%); }
@@ -178,7 +171,7 @@
   font-weight: 500;
   color: var(--muted);
 }
-.eb-theme [aria-pressed=true] { color: inherit; }
+.eb-theme [aria-pressed=true] { color: var(--eb-accent); font-weight: 600; }
 
 .eb-sidebar[data-collapsed=true] { width: 72px; padding-inline: 8px; }
 .eb-sidebar[data-collapsed=true] header { flex-direction: column; gap: 8px; padding: 2px 0 12px; }

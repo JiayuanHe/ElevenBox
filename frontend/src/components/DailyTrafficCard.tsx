@@ -404,7 +404,7 @@ export function DailyTrafficCard({
                 onClick={() => setPeriod(opt.id)}
                 className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
                   active
-                    ? 'bg-emerald-500 text-white shadow-2xs dark:text-slate-950'
+                    ? 'eb-selected'
                     : 'bg-slate-100/80 text-slate-600 hover:bg-slate-200/80 hover:text-slate-900 dark:bg-slate-800/70 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
                 }`}
               >
@@ -421,7 +421,7 @@ export function DailyTrafficCard({
             onClick={() => setDimension('all')}
             className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
               effectiveDim === 'all'
-                ? 'border-emerald-500/50 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                ? 'eb-selected'
                 : 'border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400 dark:hover:text-slate-100'
             }`}
           >
@@ -435,7 +435,7 @@ export function DailyTrafficCard({
                 onClick={() => setDimension(g.id)}
                 className={`group inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
                   effectiveDim === g.id
-                    ? 'border-emerald-500/50 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                    ? 'eb-selected'
                     : 'border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >

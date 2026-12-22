@@ -320,14 +320,14 @@ export function RoutingView({
               onClick={() => setDefaultPolicy('proxy')}
               className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition ${
                 ruleFinalAction === 'proxy'
-                  ? 'border-emerald-500/70 bg-emerald-50/70 shadow-2xs dark:bg-emerald-500/10 dark:shadow-none'
+                  ? 'eb-selected'
                   : 'border-slate-200 bg-slate-50/70 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-950/60 dark:hover:border-slate-700'
               }`}
             >
               <div className="pr-3">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
                   默认走代理
-                  <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                  <span className="eb-badge rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
                     推荐
                   </span>
                 </div>
@@ -345,7 +345,7 @@ export function RoutingView({
               onClick={() => setDefaultPolicy('direct')}
               className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition ${
                 ruleFinalAction === 'direct'
-                  ? 'border-sky-500/70 bg-sky-50/70 shadow-2xs dark:bg-sky-500/10 dark:shadow-none'
+                  ? 'eb-selected'
                   : 'border-slate-200 bg-slate-50/70 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-950/60 dark:hover:border-slate-700'
               }`}
             >
@@ -404,7 +404,7 @@ export function RoutingView({
             }}
             className={`flex cursor-pointer items-start justify-between rounded-2xl border p-4 text-left transition ${
               item.active
-                ? 'border-emerald-500/50 bg-emerald-50/70 shadow-2xs dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:shadow-none'
+                ? 'eb-selected'
                 : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700'
             }`}
           >
@@ -434,9 +434,7 @@ export function RoutingView({
             <span
               className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${
                 item.active
-                  ? item.key === 'bypassCn' && isDefaultDirect
-                    ? 'bg-emerald-500/50 text-white dark:bg-emerald-500/40 dark:text-slate-950'
-                    : 'bg-emerald-500 text-white dark:text-slate-950'
+                  ? 'eb-selected'
                   : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
               }`}
             >
@@ -599,7 +597,7 @@ export function RoutingView({
                 onClick={() => setFilterAction(tab)}
                 className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
                   filterAction === tab
-                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950'
+                    ? 'eb-selected'
                     : 'border border-slate-200 bg-white text-slate-600 hover:text-slate-900 dark:border-transparent dark:bg-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
