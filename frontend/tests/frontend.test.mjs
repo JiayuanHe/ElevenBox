@@ -155,7 +155,7 @@ test('导入拒绝保留多行草稿与备注，成功才清空，默认隐藏�
   ui.app.ImportContent = async () => 2
   await ui.click('导入')
   assert.equal(textarea.value, '')
-  ui.find('button[aria-pressed]').click()
+  ui.find('main button[aria-pressed]').click()
   await until(() => ui.find('[title="复制订阅链接"]'), '未选择分组')
   assert.doesNotMatch(ui.doc.body.innerHTML, /PRIVATE/)
 })
@@ -868,4 +868,79 @@ test('v0.5.1 侧边栏移除技术副标题且分流免责说明使用小字号'
   )
   assert.ok(disclaimer, '未找到分流免责说明')
   assert.match(disclaimer.className, /text-\[11px\]/)
+})
+
+test('侧栏收起与窄窗临时收起互不覆盖，短标签仍可访问全部页面', async t => {
+  const ui = await mount(t)
+  const aside = ui.find('aside')
+  const resize = async width => {
+    ui.window.innerWidth = width
+    ui.window.dispatchEvent(new ui.window.Event('resize'))
+    await delay(15)
+  }
+  const fold = ui.find('aside header button')
+  assert.equal(aside.dataset.collapsed, 'false')
+  assert.doesNotMatch(aside.textContent, /vTest|node|尚未选择节点/)
+  await resize(759)
+  assert.ok(fold.disabled)
+  assert.equal(aside.dataset.collapsed, 'true')
+  assert.equal(aside.querySelector('nav').textContent, '总览节点分流诊断设置')
+  fold.click()
+  await resize(760)
+  assert.equal(aside.dataset.collapsed, 'false')
+  fold.click()
+  await resize(759)
+  await resize(761)
+  assert.equal(aside.dataset.collapsed, 'true')
+  for (const item of aside.querySelectorAll('nav button')) {
+    item.click()
+    await until(() => item.getAttribute('aria-current') === 'page', item.title)
+    assert.equal(aside.querySelectorAll('[aria-current]').length, 1)
+    if (item.title !== '一键总览') assert.equal(ui.find('main h1').textContent, item.title)
+  }
+  assert.match(ui.find('main').textContent, /当前 vTest/)
+  fold.click()
+  await until(() => aside.dataset.collapsed === 'false', '展开失败')
+})
+
+test('侧栏隐藏正常状态后仍显示异常，断开恢复后收起，排查可进入实时诊断', async t => {
+  const ui = await mount(t)
+  const status = () => ui.find('aside .eb-connection')
+  assert.equal(status().title, '已连接 · 保护中')
+  await ui.click('安全与设置')
+  await ui.click('显示正常连接状态')
+  assert.equal(status(), null)
+  for (const failure of [{ healthStatus: 'rolled_back' }, { lastError: 'private' },
+    { healthStatus: 'degraded' }, { systemProxyError: 'private' }, { tunError: 'private' }]) {
+    ui.app.GetRuntimeStatus = async () => ({ ...ui.runtime, ...failure })
+    await ui.window.tick()
+    await until(() => status()?.title === '连接异常 · 去排查', '应显示异常')
+    assert.doesNotMatch(ui.find('aside').textContent, /private|node/)
+    ui.app.GetRuntimeStatus = async () => ({ connected: false })
+    await ui.window.tick()
+    await until(() => !status(), '异常恢复后应尊重隐藏偏好')
+  }
+  ui.app.GetRuntimeStatus = async () => { throw Error('unavailable') }
+  await ui.window.tick()
+  await until(() => status()?.title === '连接异常 · 去排查', '读取失败不能沿用旧状态')
+  status().click()
+  await until(() => ui.find('main h1')?.textContent === '实时诊断', '排查应进入诊断')
+})
+
+test('侧栏主题复用设置写入，单击当前主题无写入，收起后可切回', async t => {
+  const ui = await mount(t)
+  const writes = []
+  ui.app.UpdateSettings = async settings => {
+    writes.push(settings.theme)
+    assert.equal(settings.mixedPort, 7890)
+    ui.state.settings = settings
+  }
+  await ui.click('浅色')
+  await ui.click('深色')
+  await until(() => ui.doc.documentElement.classList.contains('dark'), '未切换至深色')
+  ui.find('aside header button').click()
+  await until(() => ui.find('aside [title="切换到浅色"]'), '未显示主题键')
+  ui.find('aside [title="切换到浅色"]').click()
+  await until(() => !ui.doc.documentElement.classList.contains('dark'), '未切换至浅色')
+  assert.deepEqual(writes, ['dark', 'light'])
 })

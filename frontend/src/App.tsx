@@ -1,7 +1,7 @@
 import { useEscape, useForeground } from './lib/desktop'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { displayError, serialQueue } from './lib/safety'
-import { Activity, ArrowUpCircle, Gauge, Globe, Moon, Settings, Split, Sun } from 'lucide-react'
+import { Sidebar, NAV_ITEMS, type NavTab } from './components/Sidebar'
 import type {
   AppSettings,
   AppState,
@@ -22,16 +22,6 @@ import { RoutingView } from './components/RoutingView'
 import { MonitorView } from './components/MonitorView'
 import { DesktopSettings, PendingImport, useSpeedProgress } from './components/DesktopFeatures'
 import { SettingsView } from './components/SettingsView'
-
-type NavTab = 'dashboard' | 'nodes' | 'routing' | 'monitor' | 'settings'
-
-const NAV_ITEMS: { id: NavTab; label: string; icon: typeof Gauge }[] = [
-  { id: 'dashboard', label: '一键总览', icon: Gauge },
-  { id: 'nodes', label: '节点与订阅', icon: Globe },
-  { id: 'routing', label: '可视化分流', icon: Split },
-  { id: 'monitor', label: '实时诊断', icon: Activity },
-  { id: 'settings', label: '安全与设置', icon: Settings },
-]
 
 const EMPTY_STATUS: RuntimeStatus = {
   connected: false,
@@ -283,12 +273,6 @@ export default function App() {
       await refreshState()
     }
   })
-
-  const handleQuickToggleTheme = () => {
-    if (!state) return
-    const nextTheme = state.settings.theme === 'light' ? 'dark' : 'light'
-    void handleUpdateSettings({ theme: nextTheme })
-  }
 
   const handleImport = async (name: string, content: string) => {
     try {
@@ -617,104 +601,18 @@ export default function App() {
   }
 
   return (
-    <div className="flex h-screen bg-slate-50 text-slate-900 transition-colors duration-200 dark:bg-slate-950 dark:text-slate-100">
-      {/* Sidebar */}
-      <aside className="flex w-56 shrink-0 flex-col border-r border-slate-200/90 bg-white px-3 py-5 transition-colors duration-200 dark:border-slate-800/80 dark:bg-slate-950">
-        <div className="mb-6 flex items-center gap-3 px-2">
-          <img
-            src={isLightTheme ? '/logo-light.png' : '/logo.png'}
-            alt="ElevenBox"
-            className={`h-10 w-10 rounded-xl transition-all ${
-              isLightTheme
-                ? 'border border-slate-200/80 shadow-sm'
-                : 'shadow-lg shadow-emerald-500/20'
-            }`}
-          />
-          <div className="flex items-center gap-1.5 text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            ElevenBox
-            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-              {appVersion}
-            </span>
-          </div>
-        </div>
+    <div className="eb-shell text-slate-900 dark:text-slate-100">
+      <Sidebar
+        tab={tab}
+        navigate={next => { setShowLogs(false); setTab(next) }}
+        status={status}
+        statusError={statusError}
+        hasUpdate={!!updateProgress.info?.hasUpdate}
+        light={isLightTheme}
+        onTheme={theme => void handleUpdateSettings({ theme })}
+      />
 
-        <nav className="flex-1 space-y-1">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon
-            const active = tab === item.id
-            return (
-              <button
-                key={item.id}
-                onClick={() => { setShowLogs(false); setTab(item.id) }}
-                className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all ${
-                  active
-                    ? 'bg-emerald-50 text-emerald-700 shadow-2xs dark:bg-slate-800/90 dark:text-emerald-300 dark:shadow-sm'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-900 dark:hover:text-slate-100'
-                }`}
-              >
-                <Icon className="h-4 w-4" />
-                {item.label}
-              </button>
-            )
-          })}
-        </nav>
-
-        {/* Quick Update Banner + Theme Toggle + Connection Status Card */}
-        <div className="mt-auto space-y-2.5">
-          {updateProgress.info?.hasUpdate && (
-            <button
-              type="button"
-              onClick={() => setTab('settings')}
-              className="flex w-full items-center justify-between rounded-xl border border-emerald-500/40 bg-emerald-50/90 px-3 py-2 text-xs font-medium text-emerald-700 transition hover:bg-emerald-100/90 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25"
-            >
-              <span className="flex items-center gap-2 truncate">
-                <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">新版本 {updateProgress.info.latestVersion}</span>
-              </span>
-              <span className="shrink-0 text-[11px] font-semibold">更新</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={handleQuickToggleTheme}
-            title="快速切换白天/夜晚主题"
-            className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-100 dark:border-slate-800/80 dark:bg-slate-900/50 dark:text-slate-300 dark:hover:border-slate-700 dark:hover:bg-slate-900"
-          >
-            <span className="flex items-center gap-2">
-              {isLightTheme ? (
-                <Sun className="h-3.5 w-3.5 text-amber-500" />
-              ) : (
-                <Moon className="h-3.5 w-3.5 text-indigo-400" />
-              )}
-              {isLightTheme ? '白天模式' : '夜晚模式'}
-            </span>
-            <span className="text-[11px] text-slate-400">切换</span>
-          </button>
-
-          <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 text-xs dark:border-slate-800/80 dark:bg-slate-900/50">
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500 dark:text-slate-400">连接状态</span>
-              <span className="flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-100">
-                <span
-                  className={`h-2 w-2 rounded-full ${
-                    !statusError && status.connected
-                      ? 'bg-emerald-500 shadow-[0_0_8px_var(--eb-accent)] dark:bg-emerald-400'
-                      : 'bg-slate-300 dark:bg-slate-600'
-                  }`}
-                />
-                  {statusError ? '未知' : status.connecting ? '连接中' : status.connected ? '已连接' : '未连接'}
-              </span>
-            </div>
-            <div className="mt-1.5 truncate text-[11px] text-slate-500">
-              {status.activeNodeName || '尚未选择节点'}
-            </div>
-          </div>
-        </div>
-      </aside>
-
-      {/* Main Content */}
-      <main className="relative flex-1 overflow-y-auto px-7 py-6">
+      <main className="relative min-w-0 flex-1 overflow-y-auto px-7 py-6">
         <div className="mx-auto max-w-5xl">
           {tab !== 'dashboard' && <h1 key={tab} className="eb-title">{NAV_ITEMS.find(item => item.id === tab)?.label}</h1>}
           {(loadError || statusError || status.lastError) && (
