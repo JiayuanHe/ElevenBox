@@ -103,10 +103,10 @@ button.eb-import-submit:disabled {
   --eb-up: var(--eb-direct);
   --eb-down-fill: .16;
   --eb-up-fill: .12;
-  --eb-start: var(--eb-down);
-  --eb-end: var(--eb-accent);
-  --eb-glow: color-mix(in srgb, var(--eb-end) 24%, transparent);
-  --eb-power-fg: white;
+  --eb-power-bg: var(--eb-select);
+  --eb-power-edge: color-mix(in srgb, var(--eb-accent) 85%, white);
+  --eb-power-fg: var(--eb-accent);
+  --eb-ripple: color-mix(in srgb, var(--eb-accent) 34%, transparent);
 }
 :root.dark {
   --eb-card: color-mix(in srgb, var(--eb-accent) 11%, transparent);
@@ -114,18 +114,18 @@ button.eb-import-submit:disabled {
   --eb-down: var(--eb-accent);
   --eb-down-fill: .18;
   --eb-up-fill: .14;
-  --eb-start: color-mix(in srgb, var(--eb-accent) 54%, #111827);
-  --eb-end: color-mix(in srgb, var(--eb-accent) 40%, #111827);
-  --eb-power-fg: #f0fdf9;
+  --eb-power-bg: color-mix(in srgb, var(--eb-accent) 14%, transparent);
+  --eb-power-edge: color-mix(in srgb, var(--eb-accent) 85%, black);
+  --eb-ripple: color-mix(in srgb, var(--eb-accent) 36%, transparent);
 }
 :root[data-accent=emerald] {
   --eb-select: #e6f3ee;
   --eb-ring: inset 0 0 0 1px rgb(46 139 110 / 22%);
   --eb-card: #f2f9f6;
   --eb-edge: #67b39a;
-  --eb-start: #4f9e84;
-  --eb-end: #3b826b;
-  --eb-glow: rgb(59 130 107 / 24%);
+  --eb-power-bg: #e6f3ee;
+  --eb-power-edge: #2b7a61;
+  --eb-ripple: rgb(46 139 110 / 34%);
   --eb-down: #3e8e75;
   --eb-up: #5a82b8;
   --eb-online: #edf7f3;
@@ -136,9 +136,9 @@ button.eb-import-submit:disabled {
   --eb-ring: inset 0 0 0 1px rgb(102 194 163 / 28%);
   --eb-card: rgb(74 168 136 / 11%);
   --eb-edge: #4a9e82;
-  --eb-start: #3a826b;
-  --eb-end: #2d6b57;
-  --eb-glow: rgb(74 168 136 / 24%);
+  --eb-power-bg: rgb(74 168 136 / 14%);
+  --eb-power-edge: #58b89a;
+  --eb-ripple: rgb(108 195 167 / 36%);
   --eb-down: #6cc3a7;
   --eb-up: #7da6d8;
   --eb-online: rgb(74 168 136 / 14%);
@@ -160,11 +160,26 @@ main .eb-selected, main .eb-choice[aria-pressed=true] {
 .eb-selected-card :is(.font-semibold, svg), .eb-badge { color: var(--eb-accent); }
 .eb-badge { background: var(--eb-select); }
 .eb-power:enabled:hover { border-color: var(--eb-edge); }
-.eb-power.eb-powered {
-  background: linear-gradient(135deg, var(--eb-start), var(--eb-end));
+.eb-power.eb-powered:not([data-connecting=true]) {
+  background: var(--eb-power-bg);
   color: var(--eb-power-fg);
-  border-color: transparent;
-  box-shadow: 0 10px 26px var(--eb-glow);
+  border: 2px solid var(--eb-power-edge);
+}
+.eb-powered:not([data-connecting=true])::before,
+.eb-powered:not([data-connecting=true])::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  border: 2px solid var(--eb-ripple);
+  pointer-events: none;
+  opacity: 0;
+  animation: eb-power-wave 2.8s ease-out infinite;
+}
+.eb-powered:not([data-connecting=true])::after { animation-delay: -1.4s; }
+@keyframes eb-power-wave {
+  from { transform: scale(1); opacity: 1; }
+  to { transform: scale(1.25); opacity: 0; }
 }
 .eb-power[data-connecting=true] {
   background: var(--eb-select);
