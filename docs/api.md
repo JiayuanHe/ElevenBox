@@ -1,8 +1,14 @@
 # ElevenBox v0.5.0 前后端接口与事件契约（`docs/api.md`）
 
-- **版本**：`v0.5.0`（r3 契约修订 · Milestone 1 已验收）
+- **版本**：`v0.5.3`（在 `v0.5.0` r3 基础上追加 `v0.5.3` 仅代理统计兼容扩展）
 - **状态**：已与老码对齐定稿，作为编码与验收唯一契约（后续任何变更须留痕并双方确认）
 - **兼容性原则**：所有新增字段均为可选或带安全默认值；不删除、不破坏 v0.4.9 已有 Wails 方法签名；旧版 `state.json` 必须无损迁移读取；**新增 UI/前端设置字段严禁透传至严格解码的 Helper 请求**（`internal/helper/server.go:152`）。
+
+### 变更记录（v0.5.3 · 2026-12-22）
+- 首页流量统计支持「仅代理 / 全部」范围切换，向后兼容扩展流量查询契约（既有方法签名与全量返回字段不变，不改 Helper）：
+  - `GetTrafficHistory` 的 `DailyTrafficRecord` 和 `GroupTrafficBucket` 均新增可选字段 `proxy?: { upload: number; download: number }` 与 `detailBytes?: number`（`detailBytes` 为明细覆盖的上下行字节总和，缺省视为无覆盖，缺 `proxy` 不推算）。
+  - `GetTrafficBreakdown` 的 `TrafficBreakdown` 新增可选字段 `proxyTopApps?: TrafficRankItem[]`、`proxyTopDomains?: TrafficRankItem[]`、`proxyRanksIncomplete?: boolean`；`topNodes` 不变。新后端无记录返回空数组并明确返回布尔值（`true` 表示所选范围含缺失历史）；旧端缺榜视为不可用，严禁回退全量榜。
+  - 细粒度按日存储上限升级为全量与代理各自按日每维独立保留 Top 50（尾项归 `__other__`），避免大流量直连挤掉代理榜首。
 
 ### 变更记录（r3 · 2026-12-21）
 - 确认 Milestone 1 契约解释：统一以 §3.2 正文 `GetPendingDeepLink()` 非破坏性读取摘要、仅在 `ConfirmPendingDeepLink` / `DismissPendingDeepLink` 时一次性消费（修正 r2 摘要行笔误）；正式补充 `SpeedTestState` 六字段定义（`taskId`, `kind`, `completed`, `total`, `running`, `cancelled`）。
@@ -231,11 +237,34 @@ export interface TrafficBreakdown {
   unattributedDownload: number
   topApps: TrafficRankItem[]     // 最多 10 条（含 __other__ 其他项）
   topDomains: TrafficRankItem[]  // 最多 10 条（含 __other__ 其他项）
-  topNodes: TrafficRankItem[]    // 最多 10 条（含 __other__ 其他项）
+  topNodes: TrafficRankItem[]    // 最多 10 条（含 __other__ 其他项；不变，天然仅统计代理节点）
+  proxyTopApps?: TrafficRankItem[]    // v0.5.3 仅代理按应用最多 10 条（含 __other__；新后端无记录返回 []）
+  proxyTopDomains?: TrafficRankItem[] // v0.5.3 仅代理按域名最多 10 条（含 __other__；新后端无记录返回 []）
+  proxyRanksIncomplete?: boolean      // v0.5.3 新后端明确返回布尔值；true 表示所选范围含缺失代理榜明细的历史记录
 }
 ```
 
-- **存储上限契约**：后端按日持久化细粒度桶时，单日每个维度（应用/域名/节点）最多保留 Top 50，剩余流量归入保留键 `__other__`，防止本地状态文件膨胀。
+- **存储上限与兼容契约**：
+  - 后端按日持久化细粒度桶时，**全量与代理各自按日每维（应用/域名）独立最多保留 Top 50**（节点维度 Top 50），剩余流量归入保留键 `__other__`，防止大流量直连挤掉代理榜首并控制本地状态文件体积。
+  - 新后端在无记录时 `proxyTopApps` / `proxyTopDomains` 返回空数组 `[]` 并明确返回 `proxyRanksIncomplete` 布尔值；`proxyRanksIncomplete === true` 表示所选周期包含缺失代理榜明细的历史天。
+  - 旧端缺失代理榜字段时视为不可用，**严禁回退展示全量榜**。
+
+### 4.2 `GetTrafficHistory`（v0.5.3 向后兼容扩展）
+
+保持既有方法签名与全部全量汇总字段不变，在逐日记录与分组汇总结构中向后兼容新增可选字段：
+
+```ts
+export interface ProxyTrafficBytes {
+  upload: number
+  download: number
+}
+
+// DailyTrafficRecord 与 GroupTrafficBucket 均向后兼容新增以下可选字段：
+export interface TrafficProxyExtension {
+  proxy?: ProxyTrafficBytes  // 仅代理上下行字节摘要；缺省不推算
+  detailBytes?: number       // 明细覆盖的上下行字节总和；缺省视为无覆盖
+}
+```
 
 ---
 

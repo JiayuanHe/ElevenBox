@@ -145,3 +145,30 @@ func TestCorruptBackupAndPreviewSwap(t *testing.T) {
 		t.Fatal("mutated on invalid input")
 	}
 }
+
+func TestProxyRanksBackupRoundTrip(t *testing.T) {
+	a := backupFixture(t)
+	today := time.Now().Format(time.DateOnly)
+	a.store.RecordTrafficDelta(today, "s", "PRIVATE", 3, 0, []model.FlowDelta{{Route: "proxy", App: "proxy.exe", Domain: "proxy.test", TrafficBytes: model.TrafficBytes{Upload: 3}}})
+	path := filepath.Join(t.TempDir(), "proxy"+backupSuffix)
+	if !a.exportTo(path, BackupExportOptions{"full", true}).Success {
+		t.Fatal("export")
+	}
+	b, _, err := readBackup(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := b.State.TrafficHistory[0].ByGroup["s"].Detail
+	if d.ProxyRanks[0]["proxy.exe"].Upload != 3 || d.ProxyRanks[1]["proxy.test"].Upload != 3 || d.ProxyRankBytes != 3 {
+		t.Fatal(d)
+	}
+	d.ProxyRankBytes = 4
+	if validState(b.State) {
+		t.Fatal("invalid coverage accepted")
+	}
+	d.ProxyRankBytes = 3
+	d.ProxyRanks[1]["negative"] = model.TrafficBytes{Upload: -1}
+	if validState(b.State) {
+		t.Fatal("invalid proxy rank accepted")
+	}
+}

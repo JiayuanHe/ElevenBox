@@ -127,7 +127,10 @@ func validState(s model.AppState) bool {
 			if b.Detail == nil {
 				continue
 			}
-			for _, m := range b.Detail.Ranks {
+			if b.Detail.ProxyRankBytes < 0 || b.Detail.ProxyRankBytes > b.Detail.Proxy.Upload+b.Detail.Proxy.Download {
+				return false
+			}
+			for _, m := range append(b.Detail.Ranks[:], b.Detail.ProxyRanks[:]...) {
 				if len(m) > 51 {
 					return false
 				}

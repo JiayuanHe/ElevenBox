@@ -385,8 +385,19 @@ func (s *Store) GetState() model.AppState {
 	cp.TrafficHistory = make([]model.DailyTrafficRecord, len(s.state.TrafficHistory))
 	for i, rec := range s.state.TrafficHistory {
 		recCopy := rec
+		recCopy.Proxy, recCopy.DetailBytes = nil, 0
+		var proxy model.TrafficBytes
 		recCopy.ByGroup = make(map[string]model.GroupTrafficBucket, len(rec.ByGroup))
 		for k, v := range rec.ByGroup {
+			v.Proxy, v.DetailBytes = nil, 0
+			if d := v.Detail; d != nil {
+				p := d.Proxy
+				v.Proxy = &p
+				v.DetailBytes = detailBytes(d)
+				proxy = add(proxy, p)
+				recCopy.DetailBytes += v.DetailBytes
+				recCopy.Proxy = &proxy
+			}
 			v.Detail = nil
 			recCopy.ByGroup[k] = v
 		}

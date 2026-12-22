@@ -481,6 +481,7 @@ test('08 展示正常连接，清空流量失败时保留统计与确认框', as
   assert.match(ui.text(), /fixture\.example\.test.*tcp.*test-rule/)
   assert.doesNotMatch(ui.text(), /暂无连接数据|连接数据不可用/)
   await ui.click('一键总览')
+  await ui.click('全部流量')
   await ui.click('清空全部')
   const before = ui.text().match(/\d+(?:\.\d+)? MB/g)
   assert.ok(before?.length, '未显示原有流量')
@@ -618,6 +619,9 @@ test('M4 历史降级、占比、其他、排行切换与刷新错误', async t 
   })
   await until(() => ui.text().includes('仅保存了总流量'), '缺少旧历史提示')
   await ui.click('近 7 天')
+  assert.match(ui.text(), /暂无代理排行明细/)
+  assert.doesNotMatch(ui.text(), /app.exe/)
+  await ui.click('全部流量')
   assert.match(ui.text(),/75\.0%.*25\.0%.*近似统计.*app.exe.*其他/)
   assert.doesNotMatch(ui.text(),/未归属/)
   await ui.click('按域名')
@@ -943,4 +947,69 @@ test('侧栏主题复用设置写入，单击当前主题无写入，收起后�
   ui.find('aside [title="切换到浅色"]').click()
   await until(() => !ui.doc.documentElement.classList.contains('dark'), '未切换至浅色')
   assert.deepEqual(writes, ['dark', 'light'])
+})
+
+test('代理范围联动汇总和双榜，节点与环图固定，偏好跨页面保留', async t => {
+  const now = new Date()
+  const date = [now.getFullYear(), String(now.getMonth()+1).padStart(2,'0'), String(now.getDate()).padStart(2,'0')].join('-')
+  const item = label => ({key:label,label,upload:1,download:1,total:2})
+  const bytes = {upload:30,download:70,proxy:{upload:10,download:50},detailBytes:100}
+  const ui = await mount(t, {
+    GetTrafficHistory: async () => [{date,...bytes,byGroup:{1:{...bytes,groupName:'group1'}}}],
+    GetTrafficBreakdown: async () => ({
+      hasBreakdown:true,proxyUpload:10,proxyDownload:50,directUpload:20,directDownload:15,
+      unattributedUpload:0,unattributedDownload:5,proxyRanksIncomplete:true,
+      proxyTopApps:[item('proxy.exe')],proxyTopDomains:[item('proxy.test')],
+      topApps:[item('direct.exe')],topDomains:[item('direct.test')],topNodes:[item('Node-A')],
+    }),
+  })
+  const pref = new Map()
+  Object.defineProperty(ui.window,'localStorage',{value:{getItem:k=>pref.get(k),setItem:(k,v)=>pref.set(k,v)}})
+  await until(()=>ui.text().includes('proxy.exe'),'未默认展示代理')
+  const cards = () => ui.find('[aria-label="流量汇总"]').textContent
+  assert.match(cards(),/60.0 B.*50.0 B.*10.0 B.*60.0 B/)
+  const info = ui.find('[aria-label="流量统计说明"]')
+  info.click()
+  await until(()=>ui.text().includes('缺少部分代理榜明细'),'缺少历史说明')
+  info.dispatchEvent(new ui.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}))
+  await until(()=>!ui.find('#traffic-help'),'无法关闭说明')
+  await ui.click('按域名')
+  assert.match(ui.text(),/proxy.test/)
+  await ui.click('全部流量')
+  assert.match(cards(),/100 B.*70.0 B.*30.0 B.*100 B/)
+  assert.match(ui.text(),/60.0%.*35.0%.*5.0%.*direct.test/)
+  await ui.click('按节点')
+  await ui.click('仅代理')
+  assert.match(ui.text(),/60.0%.*固定仅代理.*Node-A/)
+  await ui.click('全部流量')
+  await ui.click('实时诊断')
+  await ui.click('一键总览')
+  await until(()=>ui.text().includes('direct.exe'),'未保留全部流量偏好')
+})
+
+test('近七天跨日与分组保留历史缺口，今日合计独立于统计周期', async t => {
+  const key = offset => {
+    const d = new Date()
+    d.setDate(d.getDate()+offset)
+    return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')
+  }
+  const legacy = {upload:5,download:15,groupName:'group2'}
+  const known = {upload:5,download:35,detailBytes:40,proxy:{upload:2,download:8},groupName:'group1'}
+  const ui = await mount(t, {GetTrafficHistory:async()=>[
+    {date:key(-1),...known,byGroup:{1:known}},
+    {date:key(0),upload:10,download:50,detailBytes:40,proxy:known.proxy,byGroup:{1:known,2:legacy}},
+  ]})
+  await ui.click('近 7 天')
+  const cards = () => ui.find('[aria-label="流量汇总"]').textContent
+  assert.match(cards(),/20.0 B.*16.0 B.*4.00 B.*10.0 B/)
+  const choose = name => [...ui.doc.querySelectorAll('div.group span')].find(el=>el.textContent===name).click()
+  choose('group2')
+  await until(()=>cards().includes('今日合计—'),'旧数据被误算为代理')
+  await ui.click('全部流量')
+  assert.match(cards(),/20.0 B.*15.0 B.*5.00 B.*20.0 B/)
+  choose('group1')
+  await until(()=>cards().includes('80.0 B'),'分组全量不匹配')
+  await ui.click('仅代理')
+  await ui.click('上个月')
+  assert.match(cards(),/今日合计10.0 B/)
 })

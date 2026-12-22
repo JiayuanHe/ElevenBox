@@ -140,24 +140,30 @@ type FlowDelta struct {
 	App, Domain, Node, Route string
 }
 type TrafficDetail struct {
-	Proxy   TrafficBytes               `json:"proxy"`
-	Direct  TrafficBytes               `json:"direct"`
-	Unknown TrafficBytes               `json:"unknown"`
-	Ranks   [3]map[string]TrafficBytes `json:"ranks"`
+	ProxyRanks     [2]map[string]TrafficBytes `json:"proxyRanks"`
+	ProxyRankBytes int64                      `json:"proxyRankBytes,omitempty"`
+	Proxy          TrafficBytes               `json:"proxy"`
+	Direct         TrafficBytes               `json:"direct"`
+	Unknown        TrafficBytes               `json:"unknown"`
+	Ranks          [3]map[string]TrafficBytes `json:"ranks"`
 }
 type GroupTrafficBucket struct {
-	Detail    *TrafficDetail `json:"detail,omitempty"`
-	GroupName string         `json:"groupName"`
-	Upload    int64          `json:"upload"`
-	Download  int64          `json:"download"`
+	Proxy       *TrafficBytes  `json:"proxy,omitempty"`
+	DetailBytes int64          `json:"detailBytes,omitempty"`
+	Detail      *TrafficDetail `json:"detail,omitempty"`
+	GroupName   string         `json:"groupName"`
+	Upload      int64          `json:"upload"`
+	Download    int64          `json:"download"`
 }
 
 // DailyTrafficRecord records daily upload/download usage globally and per group.
 type DailyTrafficRecord struct {
-	Date     string                        `json:"date"` // YYYY-MM-DD
-	Upload   int64                         `json:"upload"`
-	Download int64                         `json:"download"`
-	ByGroup  map[string]GroupTrafficBucket `json:"byGroup"`
+	Proxy       *TrafficBytes                 `json:"proxy,omitempty"`
+	DetailBytes int64                         `json:"detailBytes,omitempty"`
+	Date        string                        `json:"date"` // YYYY-MM-DD
+	Upload      int64                         `json:"upload"`
+	Download    int64                         `json:"download"`
+	ByGroup     map[string]GroupTrafficBucket `json:"byGroup"`
 }
 
 // DataDirInfo describes the active and default data storage directories.

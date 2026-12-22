@@ -16,6 +16,9 @@ type TrafficRankItem struct {
 	Total int64 `json:"total"`
 }
 type TrafficBreakdown struct {
+	ProxyTopApps         []TrafficRankItem `json:"proxyTopApps"`
+	ProxyTopDomains      []TrafficRankItem `json:"proxyTopDomains"`
+	ProxyRanksIncomplete bool              `json:"proxyRanksIncomplete"`
 	RangeKey             string            `json:"rangeKey"`
 	GroupID              string            `json:"groupId"`
 	HasBreakdown         bool              `json:"hasBreakdown"`
@@ -54,26 +57,42 @@ func recordDetail(bucket *model.GroupTrafficBucket, flows []model.FlowDelta, up,
 			d.Direct = add(d.Direct, b)
 		case "proxy":
 			d.Proxy = add(d.Proxy, b)
+			d.ProxyRankBytes += b.Upload + b.Download
 		default:
 			d.Unknown = add(d.Unknown, b)
 		}
 		for i, k := range []string{f.App, f.Domain, f.Node} {
-			if k == "" || len(k) > 255 {
+			if k == "" || len(k) > 255 || (i == 2 && f.Route != "proxy") {
 				continue
 			}
 			if d.Ranks[i] == nil {
 				d.Ranks[i] = make(map[string]model.TrafficBytes)
 			}
 			d.Ranks[i][k] = add(d.Ranks[i][k], b)
+			if i < 2 && f.Route == "proxy" {
+				if d.ProxyRanks[i] == nil {
+					d.ProxyRanks[i] = make(map[string]model.TrafficBytes)
+				}
+				d.ProxyRanks[i][k] = add(d.ProxyRanks[i][k], b)
+			}
 		}
 	}
 	d.Unknown = add(d.Unknown, model.TrafficBytes{Upload: up, Download: down})
 }
 
-type ranks [3]map[string]model.TrafficBytes
+// Keep independent daily caps so direct traffic cannot evict a proxy leader.
+func rankMaps(d *model.TrafficDetail) [5]map[string]model.TrafficBytes {
+	return [5]map[string]model.TrafficBytes{d.Ranks[0], d.Ranks[1], d.Ranks[2], d.ProxyRanks[0], d.ProxyRanks[1]}
+}
+
+func detailBytes(d *model.TrafficDetail) int64 {
+	return d.Proxy.Upload + d.Proxy.Download + d.Direct.Upload + d.Direct.Download + d.Unknown.Upload + d.Unknown.Download
+}
+
+type ranks [5]map[string]model.TrafficBytes
 
 func (r *ranks) merge(d *model.TrafficDetail) {
-	for i, m := range d.Ranks {
+	for i, m := range rankMaps(d) {
 		if r[i] == nil {
 			r[i] = make(map[string]model.TrafficBytes)
 		}
@@ -82,6 +101,7 @@ func (r *ranks) merge(d *model.TrafficDetail) {
 		}
 	}
 }
+
 func sortedRanks(m map[string]model.TrafficBytes) []TrafficRankItem {
 	items := make([]TrafficRankItem, 0, len(m))
 	for k, b := range m {
@@ -118,7 +138,7 @@ func limitDay(day *model.DailyTrafficRecord) {
 			if b.Detail == nil {
 				continue
 			}
-			group := b.Detail.Ranks[i]
+			group := rankMaps(b.Detail)[i]
 			for _, it := range items[50:] {
 				if v, ok := group[it.Key]; ok {
 					group[other] = add(group[other], v)
@@ -182,11 +202,16 @@ func (s *Store) Breakdown(key, group string, now time.Time) (TrafficBreakdown, e
 		if day.Date < start || day.Date > end {
 			continue
 		}
+		var covered int64
 		for id, b := range day.ByGroup {
 			if group != "all" && group != id || b.Detail == nil {
 				continue
 			}
 			d := b.Detail
+			covered += detailBytes(d)
+			if d.ProxyRankBytes < d.Proxy.Upload+d.Proxy.Download {
+				result.ProxyRanksIncomplete = true
+			}
 			result.HasBreakdown = true
 			result.ProxyUpload += d.Proxy.Upload
 			result.ProxyDownload += d.Proxy.Download
@@ -196,7 +221,16 @@ func (s *Store) Breakdown(key, group string, now time.Time) (TrafficBreakdown, e
 			result.UnattributedDownload += d.Unknown.Download
 			totals.merge(d)
 		}
+		total := day.Upload + day.Download
+		if group != "all" {
+			b := day.ByGroup[group]
+			total = b.Upload + b.Download
+		}
+		if covered < total {
+			result.ProxyRanksIncomplete = true
+		}
 	}
+	result.ProxyTopApps, result.ProxyTopDomains = top(totals[3]), top(totals[4])
 	result.TopApps, result.TopDomains, result.TopNodes = top(totals[0]), top(totals[1]), top(totals[2])
 	for i, item := range result.TopNodes {
 		for _, n := range s.state.Nodes {

@@ -101,6 +101,9 @@ export interface TrafficRankItem {
   appIcon?: string
 }
 export interface TrafficBreakdown {
+  proxyTopApps?: TrafficRankItem[]
+  proxyTopDomains?: TrafficRankItem[]
+  proxyRanksIncomplete?: boolean
   rangeKey: string
   groupId: string
   hasBreakdown: boolean
@@ -143,12 +146,16 @@ export interface AppSettings {
 }
 
 export interface GroupTrafficBucket {
+  proxy?: { upload: number; download: number }
+  detailBytes?: number
   groupName: string
   upload: number
   download: number
 }
 
 export interface DailyTrafficRecord {
+  proxy?: { upload: number; download: number }
+  detailBytes?: number
   date: string
   upload: number
   download: number

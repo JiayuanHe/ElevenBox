@@ -5,6 +5,7 @@ import {
   BarChart3,
   Calendar,
   Folder,
+  Info,
   RefreshCw,
   Trash2,
   X,
@@ -68,16 +69,32 @@ function daysInMonth(year: number, monthIndex: number): number {
   return new Date(year, monthIndex + 1, 0).getDate()
 }
 
-function getRecordTrafficForDim(
-  rec: DailyTrafficRecord | undefined,
-  dim: string,
-): { up: number; down: number } {
-  if (!rec) return { up: 0, down: 0 }
-  if (dim === 'all') {
-    return { up: rec.upload, down: rec.download }
-  }
-  const b = rec.byGroup?.[dim]
-  return b ? { up: b.upload, down: b.download } : { up: 0, down: 0 }
+function bucketFor(rec: DailyTrafficRecord | undefined, dim: string) {
+  return dim === 'all' ? rec : rec?.byGroup?.[dim]
+}
+
+function getRecordTrafficForDim(rec: DailyTrafficRecord | undefined, dim: string, proxyOnly: boolean) {
+  const bucket = bucketFor(rec, dim)
+  const bytes = proxyOnly ? (bucket?.detailBytes ? bucket.proxy : undefined) : bucket
+  return { up: bytes?.upload ?? 0, down: bytes?.download ?? 0 }
+}
+
+const scopeKey = 'elevenbox.traffic.scope'
+
+function TrafficInfo({ partial, ranks }: { partial: boolean; ranks: boolean }) {
+  const [open, setOpen] = useState(false)
+  return <div className="relative" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}
+    onBlur={() => setOpen(false)} onKeyDown={e => { if (e.key === 'Escape') setOpen(false) }}>
+    <button type="button" className="flex p-1 text-slate-500 dark:text-slate-400"
+      aria-label="流量统计说明" aria-expanded={open} aria-describedby={open ? 'traffic-help' : undefined}
+      onFocus={e => { if (e.target.matches(':focus-visible')) setOpen(true) }}
+      onClick={() => setOpen(true)}><Info size={16} /></button>
+    {open && <div id="traffic-help" role="tooltip" className="absolute -left-24 top-full z-30 w-72 rounded-xl border border-slate-200 bg-white p-3 text-xs leading-5 text-slate-700 shadow-lg dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
+      仅统计经过 sing-box 内核的流量，统计结果不等同于套餐账单。未归属流量不计入代理。
+      {partial && <p>部分历史仅有总量，代理统计与流量去向只包含有明细的记录。</p>}
+      {ranks && <p>所选时段缺少部分代理榜明细，应用和域名的代理排行仅统计升级后采集的数据。</p>}
+    </div>}
+  </div>
 }
 
 export function DailyTrafficCard({
@@ -87,6 +104,14 @@ export function DailyTrafficCard({
   onResetHistory,
   onResetGroupHistory,
 }: Props) {
+  const [proxyOnly, setProxyOnly] = useState(() => {
+    try { return localStorage.getItem(scopeKey) !== 'all' } catch { return true }
+  })
+  const [ranksIncomplete, setRanksIncomplete] = useState(false)
+  function changeScope(proxy: boolean) {
+    setProxyOnly(proxy)
+    try { localStorage.setItem(scopeKey, proxy ? 'proxy' : 'all') } catch { /* Session only */ }
+  }
   const [period, setPeriod] = useState<TrafficPeriod>('this_month')
   const [dimension, setDimension] = useState<string>('all')
   const [refreshing, setRefreshing] = useState(false)
@@ -131,6 +156,7 @@ export function DailyTrafficCard({
     dimension === 'all' || groupOptions.some((g) => g.id === dimension) ? dimension : 'all'
 
   const {
+    fullTotal, partial, unavailable, todayUnavailable, todayPartial,
     bars,
     periodLabel,
     periodSubtitle,
@@ -151,7 +177,7 @@ export function DailyTrafficCard({
     history.forEach((r) => byDate.set(r.date, r))
 
     // Today's total for active dimension
-    const todayStats = getRecordTrafficForDim(byDate.get(todayKey), effectiveDim)
+    const todayStats = getRecordTrafficForDim(byDate.get(todayKey), effectiveDim, proxyOnly)
     const todaySum = todayStats.up + todayStats.down
 
     const matchingRecords: DailyTrafficRecord[] = []
@@ -165,7 +191,7 @@ export function DailyTrafficCard({
         const key = localDateKey(offset)
         const rec = byDate.get(key)
         if (rec) matchingRecords.push(rec)
-        const { up, down } = getRecordTrafficForDim(rec, effectiveDim)
+        const { up, down } = getRecordTrafficForDim(rec, effectiveDim, proxyOnly)
         series.push({
           key,
           label: offset === 0 ? '今天' : key.slice(5),
@@ -188,7 +214,7 @@ export function DailyTrafficCard({
         const key = `${targetYear}-${pad2(targetMonth + 1)}-${pad2(day)}`
         const rec = byDate.get(key)
         if (rec) matchingRecords.push(rec)
-        const { up, down } = getRecordTrafficForDim(rec, effectiveDim)
+        const { up, down } = getRecordTrafficForDim(rec, effectiveDim, proxyOnly)
         const isTick = day === 1 || day % 5 === 0 || day === totalDays
         series.push({
           key,
@@ -216,7 +242,7 @@ export function DailyTrafficCard({
         history.forEach((rec) => {
           if (rec.date.startsWith(prefix)) {
             matchingRecords.push(rec)
-            const t = getRecordTrafficForDim(rec, effectiveDim)
+            const t = getRecordTrafficForDim(rec, effectiveDim, proxyOnly)
             up += t.up
             down += t.down
           }
@@ -242,7 +268,7 @@ export function DailyTrafficCard({
         history.forEach((rec) => {
           if (rec.date.startsWith(prefix)) {
             matchingRecords.push(rec)
-            const t = getRecordTrafficForDim(rec, effectiveDim)
+            const t = getRecordTrafficForDim(rec, effectiveDim, proxyOnly)
             up += t.up
             down += t.down
           }
@@ -268,7 +294,8 @@ export function DailyTrafficCard({
     matchingRecords.forEach((rec) => {
       if (!rec.byGroup) return
       Object.entries(rec.byGroup).forEach(([id, b]) => {
-        const t = b.upload + b.download
+        const bytes = proxyOnly ? (b.detailBytes ? b.proxy : undefined) : b
+        const t = bytes ? bytes.upload + bytes.download : 0
         if (t <= 0) return
         const resolvedName = subNameMap.get(id) || b.groupName || (id === 'ungrouped' ? '未分组节点' : id)
         const existing = groupTotals.get(id)
@@ -286,7 +313,22 @@ export function DailyTrafficCard({
 
     const pLabel = PERIOD_OPTIONS.find((o) => o.id === period)?.label ?? '所选时段'
 
+    let fullTotal = 0
+    let covered = 0
+    for (const rec of matchingRecords) {
+      const b = bucketFor(rec, effectiveDim)
+      if (!b) continue
+      fullTotal += b.upload + b.download
+      if (b.proxy) covered += b.detailBytes ?? 0
+    }
+    const today = bucketFor(byDate.get(todayKey), effectiveDim)
+    const todayUnavailable = !!today && today.upload + today.download > 0 && (!today.proxy || !today.detailBytes)
     return {
+      fullTotal,
+      partial: covered < fullTotal,
+      unavailable: fullTotal > 0 && !covered,
+      todayUnavailable,
+      todayPartial: !!today && (today.detailBytes ?? 0) < today.upload + today.download,
       bars: series,
       periodLabel: pLabel,
       periodSubtitle: subtitle,
@@ -296,7 +338,7 @@ export function DailyTrafficCard({
       groupBreakdown: breakdown,
       isDenseDaily: dense,
     }
-  }, [history, period, effectiveDim, subNameMap])
+  }, [history, period, effectiveDim, subNameMap, proxyOnly])
 
   const periodTotal = periodUpload + periodDownload
   const maxBarTotal = Math.max(1024 * 1024, ...bars.map((b) => b.total))
@@ -341,12 +383,20 @@ export function DailyTrafficCard({
           <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
             流量使用统计
           </span>
+          <TrafficInfo partial={partial || todayPartial} ranks={ranksIncomplete} />
           <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
             {periodSubtitle}
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div role="group" aria-label="统计范围" className="flex rounded-xl border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-950">
+            {[true, false].map(proxy => <button type="button" key={String(proxy)} aria-pressed={proxyOnly === proxy}
+              onClick={() => changeScope(proxy)}
+              className="rounded-lg px-4 py-1.5 text-sm font-medium text-slate-600 aria-pressed:bg-[var(--eb-accent)] aria-pressed:text-white dark:text-slate-300 dark:aria-pressed:text-slate-950">
+              {proxy ? '仅代理' : '全部流量'}
+            </button>)}
+          </div>
           <button
             type="button"
             disabled={refreshing}
@@ -461,29 +511,29 @@ export function DailyTrafficCard({
       </div>
 
       {/* Summary KPI Row */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div className="rounded-xl bg-slate-50 px-3.5 py-2.5 dark:bg-slate-950/60">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4" aria-label="流量汇总">
+        <div className="rounded-xl bg-[var(--eb-card)] px-3.5 py-2.5">
           <div className="text-[11px] text-slate-500 dark:text-slate-400">{periodLabel}合计</div>
-          <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900 dark:text-slate-100">
-            {formatBytes(periodTotal)}
+          <div className="mt-0.5 font-mono text-lg font-semibold text-slate-900 dark:text-slate-100">
+            {proxyOnly && unavailable ? '—' : formatBytes(periodTotal)}
           </div>
         </div>
         <div className="rounded-xl bg-slate-50 px-3.5 py-2.5 dark:bg-slate-950/60">
           <div className="text-[11px] text-slate-500 dark:text-slate-400">{periodLabel}下载</div>
-          <div className="mt-0.5 font-mono text-sm font-semibold text-emerald-600 dark:text-emerald-400">
-            {formatBytes(periodDownload)}
+          <div className="mt-0.5 font-mono text-lg font-semibold text-emerald-600 dark:text-emerald-400">
+            {proxyOnly && unavailable ? '—' : formatBytes(periodDownload)}
           </div>
         </div>
         <div className="rounded-xl bg-slate-50 px-3.5 py-2.5 dark:bg-slate-950/60">
           <div className="text-[11px] text-slate-500 dark:text-slate-400">{periodLabel}上传</div>
-          <div className="mt-0.5 font-mono text-sm font-semibold text-sky-600 dark:text-sky-400">
-            {formatBytes(periodUpload)}
+          <div className="mt-0.5 font-mono text-lg font-semibold text-sky-600 dark:text-sky-400">
+            {proxyOnly && unavailable ? '—' : formatBytes(periodUpload)}
           </div>
         </div>
         <div className="rounded-xl bg-slate-50 px-3.5 py-2.5 dark:bg-slate-950/60">
           <div className="text-[11px] text-slate-500 dark:text-slate-400">今日合计</div>
-          <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900 dark:text-slate-100">
-            {formatBytes(todayTotal)}
+          <div className="mt-0.5 font-mono text-lg font-semibold text-slate-900 dark:text-slate-100">
+            {proxyOnly && todayUnavailable ? '—' : formatBytes(todayTotal)}
           </div>
         </div>
       </div>
@@ -622,7 +672,7 @@ export function DailyTrafficCard({
         </div>
       )}
 
-      <TrafficDestinations key={period + ':' + effectiveDim} period={period} group={effectiveDim} history={history} total={periodTotal} />
+      <TrafficDestinations key={period + ':' + effectiveDim} period={period} group={effectiveDim} history={history} total={fullTotal} proxyOnly={proxyOnly} onIncomplete={setRanksIncomplete} />
 
       {/* Confirmation Modal for Clearing All or Single Group Traffic History */}
       {clearTarget && (
