@@ -1594,6 +1594,7 @@ func (a *App) UpdateSettings(settings model.AppSettings) error {
 		if settings.AccentColor == "" {
 			settings.AccentColor = s.Settings.AccentColor
 		}
+		settings.AccentColor = model.NormalizeAccentColor(settings.AccentColor)
 		if settings.ReducedMotion == "" {
 			settings.ReducedMotion = s.Settings.ReducedMotion
 		}

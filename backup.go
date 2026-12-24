@@ -98,7 +98,7 @@ func validState(s model.AppState) bool {
 	if s.Nodes == nil || s.Subscriptions == nil || s.TrafficHistory == nil || cfg.MixedPort < 1 || cfg.MixedPort > 65535 || cfg.ClashAPIPort < 1 || cfg.ClashAPIPort > 65535 || cfg.ClashAPIPort == cfg.MixedPort {
 		return false
 	}
-	if !slices.Contains([]string{"", "emerald", "indigo", "amber", "sky", "rose"}, cfg.AccentColor) || !slices.Contains([]string{"", "system", "on", "off"}, cfg.ReducedMotion) {
+	if !slices.Contains([]string{"", "swiss", "glacier", "emerald", "indigo", "amber", "sky", "rose"}, cfg.AccentColor) || !slices.Contains([]string{"", "system", "on", "off"}, cfg.ReducedMotion) {
 		return false
 	}
 	ids := map[string]bool{}

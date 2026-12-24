@@ -111,7 +111,7 @@ func DefaultState() model.AppState {
 			},
 		},
 		Settings: model.AppSettings{
-			AccentColor: "emerald", ReducedMotion: "system",
+			AccentColor: "swiss", ReducedMotion: "system",
 			AutoProbeExitInfo:  boolPtr(true),
 			MixedPort:          7890,
 			ClashAPIPort:       9090,
@@ -287,9 +287,7 @@ func (s *Store) loadLocked() error {
 	}
 
 	def := DefaultState()
-	if loaded.Settings.AccentColor == "" {
-		loaded.Settings.AccentColor = "emerald"
-	}
+	loaded.Settings.AccentColor = model.NormalizeAccentColor(loaded.Settings.AccentColor)
 	if loaded.Settings.ReducedMotion == "" {
 		loaded.Settings.ReducedMotion = "system"
 	}

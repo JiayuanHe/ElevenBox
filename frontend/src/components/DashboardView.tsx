@@ -1,15 +1,10 @@
+import { useEffect, useMemo, useState } from 'react'
 import {
-  Activity,
-  ArrowDownToLine,
-  ArrowUpFromLine,
-  CheckCircle2,
-  Globe,
   LifeBuoy,
   Power,
   ShieldAlert,
   Sparkles,
-  Wifi,
-  Zap,
+  X,
 } from 'lucide-react'
 import type {
   AppState,
@@ -17,8 +12,10 @@ import type {
   ProxyTakeoverMode,
   RoutingMode,
   RuntimeStatus,
+  TrafficBreakdown,
 } from '../types'
-import { formatBytes, formatDuration, formatSpeed } from '../lib/format'
+import { formatBytes, formatDuration, formatSpeed, nodeRegionCode } from '../lib/format'
+import { getWailsApp } from '../lib/bridge'
 import { TrafficSparkline } from './TrafficSparkline'
 import { DailyTrafficCard } from './DailyTrafficCard'
 
@@ -36,6 +33,7 @@ interface Props {
   onChangeTakeoverMode: (mode: ProxyTakeoverMode) => void
   onInstallTunHelper: () => void
   onRelaunchAsAdmin: () => void
+  onSelectNode: (id: string) => void
   onSelectFastest: () => void
   onEmergencyRecover: () => void
   onRefreshHistory: () => Promise<void>
@@ -46,9 +44,13 @@ interface Props {
 
 const MODE_OPTIONS: { id: RoutingMode; label: string }[] = [
   { id: 'rule', label: '智能分流' },
-  { id: 'global', label: '全局代理' },
-  { id: 'direct', label: '仅直连' },
+  { id: 'global', label: '全局' },
+  { id: 'direct', label: '直连' },
 ]
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0')
+}
 
 export function DashboardView({
   state,
@@ -64,6 +66,7 @@ export function DashboardView({
   onChangeTakeoverMode,
   onInstallTunHelper,
   onRelaunchAsAdmin,
+  onSelectNode,
   onSelectFastest,
   onEmergencyRecover,
   onRefreshHistory,
@@ -71,351 +74,557 @@ export function DashboardView({
   onResetGroupTrafficHistory,
   onGoNodes,
 }: Props) {
-  const activeNode = state.nodes.find(n => n.id === (status.connected ? status.activeNodeId : state.selectedNodeId))
-  const activeGroupName = activeNode
-    ? (activeNode.subscriptionId
-        ? state.subscriptions.find((s) => s.id === activeNode.subscriptionId)?.name
-        : '') || activeNode.groupName
-    : ''
-  const takeoverMode: ProxyTakeoverMode = statusUnknown ? 'local' : status.connected
-    ? status.tunActive ? 'tun' : status.systemProxyOn ? 'system' : 'local'
-    : state.settings.tunEnabled
-    ? 'tun'
-    : state.settings.systemProxy
-      ? 'system'
-      : 'local'
+  const [showFullStats, setShowFullStats] = useState(false)
+  const [showTunGuide, setShowTunGuide] = useState(false)
+  const [previewBreakdown, setPreviewBreakdown] = useState<TrafficBreakdown | null>(null)
+
+  const readBreakdown = getWailsApp()?.GetTrafficBreakdown
+  useEffect(() => {
+    if (showFullStats || !readBreakdown) return
+    let alive = true
+    readBreakdown('this_month', 'all').then(
+      (res) => {
+        if (alive) setPreviewBreakdown(res)
+      },
+      () => {
+        /* Keep Bento clean on preview error */
+      },
+    )
+    return () => {
+      alive = false
+    }
+  }, [showFullStats, readBreakdown, trafficHistory])
+
+  const activeNodeId = status.connected ? status.activeNodeId : state.selectedNodeId
+  const activeNode = state.nodes.find((n) => n.id === activeNodeId)
+
+  const quickSwitchNodes = useMemo(() => {
+    if (state.nodes.length <= 1) return []
+    const excludeId = activeNode?.id ?? activeNodeId
+    const indexed = state.nodes
+      .map((node, index) => ({ node, index }))
+      .filter(({ node }) => node.id !== excludeId)
+    indexed.sort((a, b) => {
+      const aPinned = a.node.pinned ? 1 : 0
+      const bPinned = b.node.pinned ? 1 : 0
+      if (aPinned !== bPinned) return bPinned - aPinned
+      const aValid = a.node.latencyMs > 0
+      const bValid = b.node.latencyMs > 0
+      if (aValid && bValid && a.node.latencyMs !== b.node.latencyMs) {
+        return a.node.latencyMs - b.node.latencyMs
+      }
+      if (aValid !== bValid) return aValid ? -1 : 1
+      return a.index - b.index
+    })
+    return indexed.slice(0, 2).map(({ node }) => node)
+  }, [state.nodes, activeNode?.id, activeNodeId])
+
+  const takeoverMode: ProxyTakeoverMode = statusUnknown
+    ? 'local'
+    : status.connected
+      ? status.tunActive
+        ? 'tun'
+        : status.systemProxyOn
+          ? 'system'
+          : 'local'
+      : state.settings.tunEnabled
+        ? 'tun'
+        : state.settings.systemProxy
+          ? 'system'
+          : 'local'
+
+  const hasAnomaly =
+    statusUnknown ||
+    status.healthStatus === 'degraded' ||
+    status.healthStatus === 'rolled_back' ||
+    Boolean(status.lastError || status.systemProxyError || status.tunError)
+
+  const anomalyBadgeText =
+    status.healthStatus === 'rolled_back'
+      ? '网络异常（已回滚）'
+      : statusUnknown
+        ? '状态未知'
+        : '网络异常'
+
+  const { monthProxy, monthRatio, todayProxy } = useMemo(() => {
+    const now = new Date()
+    const monthPrefix = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-`
+    const todayKey = `${monthPrefix}${pad2(now.getDate())}`
+    let mProxy = 0
+    let mDetail = 0
+    let mAll = 0
+    let tProxy = 0
+    let tAll = 0
+    let hasDetail = false
+    for (const rec of trafficHistory) {
+      if (!rec.date.startsWith(monthPrefix)) continue
+      const all = (rec.upload || 0) + (rec.download || 0)
+      mAll += all
+      if (rec.detailBytes && rec.proxy) {
+        hasDetail = true
+        mProxy += (rec.proxy.upload || 0) + (rec.proxy.download || 0)
+        mDetail += rec.detailBytes
+      }
+      if (rec.date === todayKey) {
+        tAll += all
+        if (rec.detailBytes && rec.proxy) {
+          tProxy += (rec.proxy.upload || 0) + (rec.proxy.download || 0)
+        }
+      }
+    }
+    const ratio = mDetail > 0 ? Math.min(100, Math.round((mProxy / mDetail) * 100)) : null
+    return {
+      monthProxy: hasDetail ? mProxy : mAll,
+      monthRatio: ratio,
+      todayProxy: hasDetail ? tProxy : tAll,
+    }
+  }, [trafficHistory])
+
+  const top3Apps = useMemo(() => {
+    const src = previewBreakdown?.proxyTopApps?.length
+      ? previewBreakdown.proxyTopApps
+      : previewBreakdown?.topApps ?? []
+    return src.slice(0, 3)
+  }, [previewBreakdown])
+
+  const maxTop3 = Math.max(1, ...top3Apps.map((item) => item.total))
+
+  if (showFullStats) {
+    return (
+      <div className="eb-dashboard flex flex-1 flex-col">
+        <DailyTrafficCard
+          history={trafficHistory}
+          subscriptions={state.subscriptions}
+          onRefreshHistory={onRefreshHistory}
+          onResetHistory={onResetTrafficHistory}
+          onResetGroupHistory={onResetGroupTrafficHistory}
+          onBack={() => setShowFullStats(false)}
+        />
+      </div>
+    )
+  }
+
+  const takeoverLabel = status.tunActive
+    ? 'TUN 全局'
+    : status.systemProxyOn
+      ? '系统代理'
+      : takeoverMode === 'tun'
+        ? 'TUN 全局'
+        : '系统代理'
+
+  const handleSelectTun = () => {
+    if (!status.canUseTun) {
+      setShowTunGuide(true)
+      return
+    }
+    onChangeTakeoverMode('tun')
+  }
 
   return (
-    <div className="eb-dashboard space-y-6">
-      {/* Top Routing Mode Switcher + Guard Status */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-xs dark:border-slate-800 dark:bg-slate-900/80 dark:shadow-none">
-          {MODE_OPTIONS.map((m) => {
-            const active = state.routing.mode === m.id
-            return (
+    <div className="eb-dashboard flex flex-1 flex-col gap-3.5">
+      {/* Anomaly bar (ONLY shown on network anomaly / rollback / error / unknown) */}
+      {hasAnomaly && (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2 text-xs"
+          style={{
+            background: 'var(--eb-danger-soft)',
+            borderColor: 'color-mix(in srgb, var(--eb-danger) 26%, transparent)',
+            color: 'var(--eb-danger)',
+          }}>
+          <span className="inline-flex items-center gap-1.5 font-semibold">
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+            {anomalyBadgeText}
+            {status.lastError ? ` · ${status.lastError}` : ''}
+          </span>
+          <button
+            type="button"
+            onClick={onEmergencyRecover}
+            title="停止内核并尝试恢复系统网络配置"
+            className="eb-btn-danger"
+            style={{ padding: '4px 10px' }}
+          >
+            <LifeBuoy className="h-3.5 w-3.5" />
+            网络急救
+          </button>
+        </div>
+      )}
+
+      {/* Main 1-Screen Swiss Bento Grid */}
+      <div className="grid flex-1 min-h-0 grid-cols-1 gap-3.5 lg:grid-cols-[0.92fr_1.22fr]">
+        {/* Left Hero Control Card (Plan 1: Precision Dial + Quick-Switch Capsules) */}
+        <div
+          className="eb-card flex flex-col items-center justify-between gap-3"
+          style={{ padding: '16px' }}
+        >
+          {/* Top Full-Width 3-Segment Routing Mode Switcher */}
+          <div className="eb-seg eb-seg-3" role="group" aria-label="分流模式">
+            {MODE_OPTIONS.map((m) => (
               <button
                 key={m.id}
+                type="button"
+                aria-pressed={state.routing.mode === m.id}
                 onClick={() => onChangeMode(m.id)}
-                className={`rounded-lg px-4 py-2 text-sm font-medium transition-all ${
-                  active
-                    ? 'eb-selected'
-                    : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-                }`}
               >
                 {m.id === 'rule' && state.routing.ruleFinalAction === 'direct'
                   ? '智能分流 · 仅黑名单'
                   : m.label}
               </button>
-            )
-          })}
-        </div>
-
-        {(() => {
-          const hasAnomaly =
-            statusUnknown ||
-            status.healthStatus === 'degraded' ||
-            status.healthStatus === 'rolled_back' ||
-            Boolean(status.lastError || status.systemProxyError || status.tunError)
-          if (!hasAnomaly) return null
-          const badgeText =
-            status.healthStatus === 'rolled_back'
-              ? '网络异常（已回滚）'
-              : status.healthStatus === 'degraded'
-                ? '网络异常'
-                : statusUnknown
-                  ? '状态未知'
-                  : '网络异常'
-          return (
-            <div className="flex items-center gap-2.5">
-              <span
-                title="网络异常，请检查诊断日志"
-                className="inline-flex items-center gap-1.5 rounded-full border border-rose-600/30 bg-rose-500 px-3 py-1.5 text-xs font-medium text-white shadow-xs transition-colors dark:border-rose-500/40 dark:bg-rose-600 dark:text-white"
-              >
-                <ShieldAlert className="h-3.5 w-3.5" />
-                {badgeText}
-              </span>
-
-              <button
-                onClick={onEmergencyRecover}
-                title="停止内核并尝试恢复系统网络配置"
-                className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-100 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:bg-rose-500/20"
-              >
-                <LifeBuoy className="h-3.5 w-3.5" />
-                网络急救
-              </button>
-            </div>
-          )
-        })()}
-      </div>
-
-      {status.lastError && (
-        <div className="flex items-center gap-3 rounded-xl border border-amber-500/35 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">
-          <ShieldAlert className="h-4 w-4 shrink-0 text-amber-500 dark:text-amber-400" />
-          <span>{status.lastError}</span>
-        </div>
-      )}
-
-      {/* Hero One-Click Connect Card + Telemetry */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        <div className="relative flex flex-col items-center justify-center overflow-hidden rounded-2xl border border-slate-200/90 bg-gradient-to-b from-white to-slate-50/90 p-6 shadow-xs dark:border-slate-800/90 dark:from-slate-900/90 dark:to-slate-950 dark:shadow-none lg:col-span-5">
-          <div
-            className={`pointer-events-none absolute -top-24 h-56 w-56 rounded-full blur-3xl transition-opacity duration-500 ${
-              status.connected
-                ? 'bg-emerald-500/15 opacity-100 dark:bg-emerald-500/20'
-                : 'bg-sky-500/10 opacity-40'
-            }`}
-          />
-
-          <button
-            data-connecting={status.connecting}
-            disabled={busy || status.connecting || statusUnknown}
-            aria-label={status.connected ? '断开代理' : '开启代理'}
-            onClick={onToggleConnect}
-            className={`eb-power group relative flex h-36 w-36 items-center justify-center rounded-full border-2 transition-all duration-300 active:scale-95 disabled:opacity-60 ${
-              status.connected
-                ? 'eb-powered'
-                : 'border-slate-200 bg-white text-slate-600 shadow-sm hover:border-emerald-500/60 hover:text-emerald-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:shadow-none dark:hover:border-emerald-500/50 dark:hover:text-emerald-300'
-            }`}
-          >
-            <Power
-              className={`h-14 w-14 transition-transform duration-300 ${
-                busy ? 'animate-pulse' : 'group-hover:scale-105'
-              }`}
-            />
-          </button>
-
-          <div className="mt-5 text-center">
-            <div className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-              {statusUnknown ? '运行状态未知' : busy || status.connecting
-                ? '正在处理…'
-                : status.connected ? '代理内核运行中' : '点击一键开启代理'}
-            </div>
-            <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              {!statusUnknown && status.connected
-                ? `已运行 ${formatDuration(status.uptimeSeconds)} · ${
-                    status.tunActive ? 'TUN 接管中' : status.systemProxyOn ? '系统代理接管中' : '未接管系统代理'
-                  }`
-                : '请核对接管方式和网络状态'}
-            </div>
+            ))}
           </div>
 
-          {/* Current Node Quick Pill */}
-          <div className="mt-5 flex w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900/80 dark:shadow-none">
-            <button onClick={onGoNodes} className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
-              <Globe className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
-                  {activeNode ? activeNode.name : '尚未导入节点'}
-                </div>
-                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
-                  {activeNode ? (
-                    <>
-                      {activeGroupName && (
-                        <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
-                          {activeGroupName}
-                        </span>
-                      )}
-                      <span className="font-mono uppercase">{activeNode.protocol}</span>
-                      <span className="font-mono">
-                        {activeNode.latencyMs > 0 ? `${activeNode.latencyMs} ms` : '待测速'}
-                      </span>
-                      {activeNode.speedBps > 0 && (
-                        <span className="font-mono text-sky-600 dark:text-sky-300">
-                          {formatSpeed(activeNode.speedBps)}
-                        </span>
-                      )}
-                    </>
-                  ) : (
-                    <span>点击前往导入订阅或分享链接</span>
-                  )}
-                </div>
-              </div>
-            </button>
-            <button
-              disabled={busy || testing || !state.nodes.length}
-              onClick={onSelectFastest}
-              title={state.nodes.length > 6 ? '全局优选，超过 6 个节点时测延迟' : '全局优选，测试延迟与下载速度'}
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-emerald-500/50 hover:text-emerald-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:text-emerald-300"
+          {/* Center Precision Dial Power Button + Sole Live Breathing Dot Status */}
+          <div className="flex flex-col items-center text-center">
+            <div className="eb-dial-stage">
+              <span className="eb-dial-ticks" aria-hidden="true" />
+              <button
+                type="button"
+                data-connecting={status.connecting}
+                disabled={busy || status.connecting || statusUnknown}
+                aria-label={status.connected ? '断开代理' : '开启代理'}
+                onClick={onToggleConnect}
+                className={`eb-power group z-[2] flex h-[126px] w-[126px] items-center justify-center rounded-full active:scale-95 ${
+                  status.connected ? 'eb-powered' : ''
+                }`}
+              >
+                <Power
+                  strokeWidth={1.9}
+                  className={`h-[46px] w-[46px] transition-transform duration-200 ${
+                    busy ? 'animate-pulse' : 'group-hover:scale-105'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div
+              className="mt-0.5 inline-flex items-center gap-2 text-[16.5px] font-bold tracking-tight"
+              style={{ color: 'var(--eb-ink)' }}
             >
-              <Sparkles className="h-3.5 w-3.5" />
-              自动优选
-            </button>
-          </div>
-        </div>
-
-        {/* Live Telemetry & Mutually Exclusive Proxy vs TUN Selector */}
-        <div className="flex flex-col gap-4 lg:col-span-7">
-          <div className="flex flex-1 flex-col justify-between rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/60 dark:shadow-none">
-            <div className="mb-3 flex items-center justify-between">
-              <div className="flex items-center gap-2 text-sm font-medium text-slate-800 dark:text-slate-200">
-                <Activity className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                实时网络流量
-              </div>
-              <div className="flex items-center gap-4 text-xs font-medium">
-                <span className="flex items-center gap-1.5 eb-down">
-                  <ArrowDownToLine className="h-3.5 w-3.5" />
-                  {formatSpeed(status.downloadSpeed)}
-                </span>
-                <span className="flex items-center gap-1.5 eb-up">
-                  <ArrowUpFromLine className="h-3.5 w-3.5" />
-                  {formatSpeed(status.uploadSpeed)}
-                </span>
-              </div>
+              <span className={`eb-live-dot ${status.connected && !statusUnknown ? '' : 'idle'}`} />
+              <span>
+                {statusUnknown
+                  ? '运行状态未知'
+                  : busy || status.connecting
+                    ? '正在处理…'
+                    : status.connected
+                      ? '保护已开启'
+                      : '点击一键开启'}
+              </span>
             </div>
-
-            <TrafficSparkline downHistory={downHistory} upHistory={upHistory} />
-
-            <div className="mt-3 grid grid-cols-2 gap-3 border-t border-slate-100 pt-3 text-xs dark:border-slate-800/80">
-              <div className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-950/60">
-                <span className="text-slate-500 dark:text-slate-400">累计下载</span>
-                <span className="font-mono font-medium text-slate-800 dark:text-slate-200">
-                  {formatBytes(status.downloadTotal)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-950/60">
-                <span className="text-slate-500 dark:text-slate-400">累计上传</span>
-                <span className="font-mono font-medium text-slate-800 dark:text-slate-200">
-                  {formatBytes(status.uploadTotal)}
-                </span>
-              </div>
+            <div className="mt-0.5 font-mono text-xs tabular-nums" style={{ color: 'var(--eb-ink-sub)' }}>
+              {!statusUnknown && status.connected
+                ? `${formatDuration(status.uptimeSeconds)} · ${takeoverLabel}`
+                : '当前待机 · 点击立即加速'}
             </div>
           </div>
 
-          {/* Mutually Exclusive Takeover Mode Selector */}
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between px-1">
-              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                代理接管方式（二选一）
-              </span>
-              <span className="text-[11px] text-slate-500">
-                日常上网选系统代理；终端/游戏全局加速选 TUN
-              </span>
-            </div>
-
-            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12.5rem),1fr))] gap-3">
-              {/* System Proxy Option */}
+          {/* Bottom Current Node Card + Quick-Switch Capsules */}
+          <div className="w-full">
+            {/* Minimal Current Node Strip */}
+            <div
+              className="flex w-full items-center justify-between gap-2.5 rounded-[11px] border px-3 py-2.5"
+              style={{ background: 'var(--eb-surface)', borderColor: 'var(--eb-border)' }}
+            >
               <button
-                disabled={busy || statusUnknown}
-                onClick={() => onChangeTakeoverMode('system')}
-                className={`relative flex flex-col justify-center rounded-2xl border p-4 text-left transition ${
-                  takeoverMode === 'system'
-                    ? 'eb-selected-card'
-                    : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700'
-                }`}
+                type="button"
+                onClick={onGoNodes}
+                className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
               >
-                <div className="@container flex w-full min-w-0 items-center gap-3">
+                <div className="eb-flag">
+                  {activeNode ? nodeRegionCode(activeNode.name, activeNode.protocol) : '—'}
+                </div>
+                <div className="min-w-0 flex-1">
                   <div
-                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
-                      takeoverMode === 'system'
-                        ? 'eb-badge'
-                        : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
-                    }`}
+                    className="truncate text-[13px] font-semibold"
+                    style={{ color: 'var(--eb-ink)' }}
                   >
-                    <Wifi className="h-5 w-5" />
+                    {activeNode ? activeNode.name : '尚未导入节点'}
                   </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="relative flex flex-col items-start gap-x-1.5 gap-y-1 pr-5 text-sm font-semibold text-slate-900 @min-[15rem]:flex-row @min-[15rem]:flex-wrap @min-[15rem]:items-center dark:text-slate-100">
-                      <span>系统代理</span>
-                      <span className="eb-badge shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
-                        日常推荐
-                      </span>
-                      {takeoverMode === 'system' && (
-                        <CheckCircle2 className="absolute right-0 top-0.5 h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                      )}
-                    </div>
-                    <div className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                      接管浏览器与常规软件，免管理员权限
-                    </div>
+                  <div className="mt-0.5 flex items-center gap-1.5 text-[11.5px]" style={{ color: 'var(--eb-ink-sub)' }}>
+                    {activeNode ? (
+                      <>
+                        <span
+                          className="font-mono font-semibold tabular-nums"
+                          style={{
+                            color:
+                              activeNode.latencyMs > 0 && activeNode.latencyMs < 150
+                                ? 'var(--eb-live)'
+                                : activeNode.latencyMs >= 150
+                                  ? 'var(--eb-warn)'
+                                  : 'var(--eb-ink-muted)',
+                          }}
+                        >
+                          {activeNode.latencyMs > 0 ? `${activeNode.latencyMs} ms` : '待测速'}
+                        </span>
+                        <span>·</span>
+                        <span className="font-mono uppercase text-[11px]">
+                          {activeNode.speedBps > 0 ? formatSpeed(activeNode.speedBps) : activeNode.protocol}
+                        </span>
+                      </>
+                    ) : (
+                      <span>点击导入订阅或节点</span>
+                    )}
                   </div>
                 </div>
               </button>
 
-              {/* TUN Global Mode Option */}
-              <div
-                className={`relative flex cursor-pointer flex-col justify-center rounded-2xl border p-4 text-left transition ${
-                  takeoverMode === 'tun'
-                    ? 'eb-selected-card'
-                    : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700'
-                }`}
-              >
-                <button type="button" aria-pressed={takeoverMode === 'tun'} disabled={busy || statusUnknown}
-                  onClick={() => onChangeTakeoverMode('tun')}
-                  className="@container flex w-full min-w-0 items-center gap-3 text-left">
-                  <div
-                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
-                      takeoverMode === 'tun'
-                        ? 'eb-badge'
-                        : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
-                    }`}
-                  >
-                    <Zap className="h-5 w-5" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="relative flex flex-col items-start gap-x-1.5 gap-y-1 pr-5 text-sm font-semibold text-slate-900 @min-[15rem]:flex-row @min-[15rem]:flex-wrap @min-[15rem]:items-center dark:text-slate-100">
-                      <span>TUN 全局接管</span>
-                      {status.helperRunning ? (
-                        <span className="eb-badge shrink-0 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:bg-sky-500/20 dark:text-sky-300">
-                          免提权就绪
-                        </span>
-                      ) : status.isAdmin ? (
-                        <span className="eb-badge shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
-                          管理员就绪
-                        </span>
-                      ) : null}
-                      {takeoverMode === 'tun' && (
-                        <CheckCircle2 className="absolute right-0 top-0.5 h-4 w-4 text-sky-600 dark:text-sky-400" />
-                      )}
-                    </div>
-                    <div className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                      {status.canUseTun ? '接管命令行、游戏与全部应用，防断网护航' : <span className="text-amber-800 dark:text-amber-300">全局接管需授权</span>}
-                    </div>
-                  </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={busy || testing || !state.nodes.length}
+                  onClick={onSelectFastest}
+                  title={state.nodes.length > 6 ? '全局优选（测延迟）' : '全局优选（测延迟与网速）'}
+                  aria-label="自动优选"
+                  className="eb-btn-ghost"
+                  style={{ padding: '6px 8px' }}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
                 </button>
+                <button
+                  type="button"
+                  onClick={onGoNodes}
+                  className="eb-btn-ghost"
+                  style={{ padding: '5px 11px' }}
+                >
+                  换线
+                </button>
+              </div>
+            </div>
 
-                {!status.canUseTun && (
-                  <div className="mt-2 flex items-center justify-end">
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          onInstallTunHelper()
+            {quickSwitchNodes.length > 0 && (
+              <div className="eb-quick-nodes" aria-label="快捷换线">
+                {quickSwitchNodes.map((node) => (
+                  <button
+                    key={node.id}
+                    type="button"
+                    disabled={busy}
+                    title={`切换至 ${node.name}`}
+                    onClick={() => onSelectNode(node.id)}
+                    className="eb-q-chip"
+                  >
+                    <span className="min-w-0 truncate">{node.name}</span>
+                    {node.latencyMs > 0 && (
+                      <span
+                        className="shrink-0 font-mono text-[11px] font-semibold tabular-nums"
+                        style={{
+                          color: node.latencyMs < 150 ? 'var(--eb-live)' : 'var(--eb-warn)',
                         }}
-                        title="安装或更新后台服务，之后无需提权重启"
-                        className="rounded-lg border border-sky-500/40 bg-sky-50 px-2.5 py-1 text-[11px] font-medium text-sky-700 transition hover:bg-sky-100 disabled:opacity-50 dark:bg-sky-500/15 dark:text-sky-200 dark:hover:bg-sky-500/25"
                       >
-                        授权安装
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          onRelaunchAsAdmin()
-                        }}
-                        title="临时以管理员重启（不安装后台服务）"
-                        className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-600 transition hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                      >
-                        提权重启
-                      </button>
-                    </div>
-                  </div>
+                        {node.latencyMs} ms
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Right Column: Live Wave + 2-Col Compact Row + Top 3 Preview */}
+        <div className="grid min-h-0 grid-rows-[minmax(168px,1fr)_auto_auto] gap-3">
+          {/* Top Right: Pure Smooth Bezier Dual-Wave Live Network Traffic */}
+          <div className="eb-card flex flex-col justify-start gap-2.5" style={{ padding: '14px 16px' }}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[13px] font-semibold" style={{ color: 'var(--eb-ink)' }}>
+                实时网络流量
+              </span>
+              <div className="inline-flex items-center gap-3.5 font-mono text-xs font-semibold tabular-nums">
+                <span className="eb-down">↓ {formatSpeed(status.downloadSpeed)}</span>
+                <span className="eb-up">↑ {formatSpeed(status.uploadSpeed)}</span>
+              </div>
+            </div>
+            <TrafficSparkline
+              downHistory={downHistory}
+              upHistory={upHistory}
+              connected={status.connected}
+            />
+          </div>
+
+          {/* Middle Right: 2-Column Compact Strip (Takeover Toggle + Monthly Proxy Traffic) */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {/* Compact Takeover Mode Switcher */}
+            <div className="eb-card flex flex-col justify-between gap-2.5" style={{ padding: '13px 15px' }}>
+              <span className="text-[11.5px]" style={{ color: 'var(--eb-ink-muted)' }}>
+                代理接管方式
+              </span>
+              <div className="eb-seg eb-seg-2" role="group" aria-label="代理接管方式">
+                <button
+                  type="button"
+                  disabled={busy || statusUnknown}
+                  aria-pressed={takeoverMode === 'system'}
+                  onClick={() => onChangeTakeoverMode('system')}
+                >
+                  系统代理
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || statusUnknown}
+                  aria-pressed={takeoverMode === 'tun'}
+                  onClick={handleSelectTun}
+                >
+                  TUN 全局
+                </button>
+              </div>
+            </div>
+
+            {/* Monthly Proxy Traffic + Ratio + Today */}
+            <div className="eb-card flex flex-col justify-between gap-2" style={{ padding: '13px 15px' }}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11.5px]" style={{ color: 'var(--eb-ink-muted)' }}>
+                  本月代理
+                </span>
+                {monthRatio !== null && (
+                  <span
+                    className="font-mono text-[11px] font-semibold tabular-nums"
+                    style={{ color: 'var(--eb-live)' }}
+                  >
+                    {monthRatio}%
+                  </span>
                 )}
               </div>
+              <div className="flex items-baseline gap-2.5">
+                <span
+                  className="font-mono text-[20px] font-bold leading-none tabular-nums"
+                  style={{ color: 'var(--eb-ink)' }}
+                >
+                  {formatBytes(monthProxy)}
+                </span>
+                <span className="font-mono text-[11.5px] tabular-nums" style={{ color: 'var(--eb-ink-muted)' }}>
+                  今日 {formatBytes(todayProxy)}
+                </span>
+              </div>
             </div>
+          </div>
+
+          {/* Bottom Right: Top 3 Proxy Apps Preview + Expand Full Stats Link */}
+          <div className="eb-card flex flex-col justify-start gap-3" style={{ padding: '14px 16px' }}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[13px] font-semibold" style={{ color: 'var(--eb-ink)' }}>
+                代理应用 Top 3
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowFullStats(true)}
+                className="eb-link-clean"
+              >
+                完整统计与趋势 ↗
+              </button>
+            </div>
+
+            {top3Apps.length > 0 ? (
+              <div className="flex flex-col gap-2.5">
+                {top3Apps.map((app) => {
+                  const pct = Math.max(4, Math.round((app.total / maxTop3) * 100))
+                  return (
+                    <div
+                      key={app.key}
+                      className="grid grid-cols-[minmax(80px,108px)_1fr_64px] items-center gap-2.5 text-xs"
+                    >
+                      <span className="truncate font-medium" style={{ color: 'var(--eb-ink)' }}>
+                        {app.label}
+                      </span>
+                      <div
+                        className="h-1.5 overflow-hidden rounded-full"
+                        style={{ background: 'var(--eb-surface-3)' }}
+                      >
+                        <div
+                          className="h-full rounded-full"
+                          style={{ width: `${pct}%`, background: 'var(--eb-down)', opacity: 0.85 }}
+                        />
+                      </div>
+                      <span
+                        className="text-right font-mono text-[11.5px] tabular-nums"
+                        style={{ color: 'var(--eb-ink-sub)' }}
+                      >
+                        {formatBytes(app.total)}
+                      </span>
+                    </div>
+                  )
+                })}
+              </div>
+            ) : (
+              <div className="flex flex-1 items-center justify-between text-xs" style={{ color: 'var(--eb-ink-muted)' }}>
+                <span>开启代理产生流量后，将在此展示本月代理应用排行</span>
+                <button
+                  type="button"
+                  onClick={() => setShowFullStats(true)}
+                  className="eb-link-clean shrink-0"
+                >
+                  查看历史
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Traffic Statistics (Local Persistent: 7d / Month / Quarter / Year) */}
-      <DailyTrafficCard
-        history={trafficHistory}
-        subscriptions={state.subscriptions}
-        onRefreshHistory={onRefreshHistory}
-        onResetHistory={onResetTrafficHistory}
-        onResetGroupHistory={onResetGroupTrafficHistory}
-      />
+      {/* Lightweight TUN Authorization Guide Dialog (only appears when clicking unauthorized TUN) */}
+      {showTunGuide && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="TUN 全局接管授权引导"
+          onClick={() => setShowTunGuide(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-6 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md space-y-4 rounded-2xl border p-5 shadow-2xl"
+            style={{ background: 'var(--eb-surface)', borderColor: 'var(--eb-border-strong)' }}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold" style={{ color: 'var(--eb-ink)' }}>
+                  启用 TUN 全局接管需要系统授权
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed" style={{ color: 'var(--eb-ink-sub)' }}>
+                  TUN 模式可接管命令行、游戏及全部桌面应用。推荐一键安装受限后台服务，此后切换无需重复提权。
+                </p>
+              </div>
+              <button
+                type="button"
+                data-dismiss
+                onClick={() => setShowTunGuide(false)}
+                className="rounded-lg p-1"
+                style={{ color: 'var(--eb-ink-muted)' }}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                data-dismiss
+                onClick={() => setShowTunGuide(false)}
+                className="eb-btn-ghost"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setShowTunGuide(false)
+                  onRelaunchAsAdmin()
+                }}
+                className="eb-btn-ghost"
+              >
+                提权重启
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setShowTunGuide(false)
+                  onInstallTunHelper()
+                }}
+                className="eb-btn-solid"
+              >
+                授权安装
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -273,11 +273,16 @@ test('分流拒绝非法网段，保存 IPv4 和 IPv6，估算失败丢弃旧结
   const ui = await mount(t)
   await ui.click('可视化分流')
   ui.app.UpdateRouting = async routing => { ui.state.routing = routing }
-  const type = [...ui.doc.querySelectorAll('select')].find(select => [...select.options].some(o => o.value === 'ip_cidr'))
-  type.value = 'ip_cidr'
-  type.dispatchEvent(new ui.window.Event('change', { bubbles: true }))
+  await ui.click('+ 添加自定义规则')
+  const openType = () => {
+    const type = [...ui.doc.querySelectorAll('select')].find(select => [...select.options].some(o => o.value === 'ip_cidr'))
+    type.value = 'ip_cidr'
+    type.dispatchEvent(new ui.window.Event('change', { bubbles: true }))
+    return type
+  }
+  let type = openType()
   await delay(15)
-  const field = type.closest('form').querySelector('input')
+  let field = type.closest('form').querySelector('input')
   for (const bad of ['192.168.1.256/24', '10.0.0.1/33', '::1/129']) {
     ui.enter(field, bad)
     await ui.click('添加')
@@ -285,6 +290,12 @@ test('分流拒绝非法网段，保存 IPv4 和 IPv6，估算失败丢弃旧结
     assert.equal(ui.state.routing.customRules.length, 0)
   }
   for (const value of ['10.0.0.0/24', '2001:db8::/32']) {
+    if (!ui.button('添加')) {
+      await ui.click('+ 添加自定义规则')
+      type = openType()
+      await delay(15)
+      field = type.closest('form').querySelector('input')
+    }
     ui.enter(field, value)
     await ui.click('添加')
     assert.equal(ui.state.routing.customRules[0].value, value)
@@ -481,6 +492,7 @@ test('08 展示正常连接，清空流量失败时保留统计与确认框', as
   assert.match(ui.text(), /fixture\.example\.test.*tcp.*test-rule/)
   assert.doesNotMatch(ui.text(), /暂无连接数据|连接数据不可用/)
   await ui.click('一键总览')
+  await ui.click('完整统计与趋势 ↗')
   await ui.click('全部流量')
   await ui.click('清空全部')
   const before = ui.text().match(/\d+(?:\.\d+)? MB/g)
@@ -508,7 +520,6 @@ test('M1 日志覆盖受限，悬停与手动暂停固定行，失败纠偏和 D
     ClearFailedConnections: async () => { failed=[] },
   })
   await ui.click('实时诊断')
-  await until(() => ui.text().includes('DNS 超时'), '没有日志失败原因')
   const list = ui.find('table').parentElement
   list.dispatchEvent(new ui.window.MouseEvent('mouseover', {bubbles:true}))
   await until(() => ui.text().includes('移开恢复'), '未暂停')
@@ -519,19 +530,20 @@ test('M1 日志覆盖受限，悬停与手动暂停固定行，失败纠偏和 D
   assert.doesNotMatch(ui.text(),/new\.test/)
   list.dispatchEvent(new ui.window.MouseEvent('mouseout', {bubbles:true}))
   await until(() => ui.text().includes('new.test'), '没有合并快照')
-  await ui.click('暂停')
+  await ui.click('暂停采样')
   rows=[row('last.test')]
   await ui.window.tick()
   await delay(20)
   assert.match(ui.text(),/new\.test/)
-  await ui.click('继续')
+  await ui.click('恢复采样')
   assert.match(ui.text(),/last\.test/)
-  await ui.click('失败 1')
+  await ui.click('失败记录 (1)')
+  await until(() => ui.text().includes('DNS 超时'), '没有日志失败原因')
   await ui.click('+黑名单')
   assert.deepEqual(quick,['failed.test','proxy'])
   await ui.click('清空失败记录')
   assert.equal(failed.length,0)
-  await ui.click('DNS 记录')
+  await ui.click('DNS 查询 (1)')
   assert.match(ui.text(),/dns.test.*AAAA.*::1/)
   await ui.click('清空 DNS 记录')
   assert.match(ui.text(),/暂无 DNS 记录/)
@@ -599,6 +611,7 @@ test('M1/M2 无效失败目标不能纠偏', async t => {
   })
   assert.doesNotMatch(ui.text(), /当前出口/)
   await ui.click('实时诊断')
+  await ui.click('失败记录 (1)')
   await ui.click('-')
   assert.equal(ui.button('+白名单'),undefined)
   assert.equal(ui.button('+黑名单'),undefined)
@@ -617,6 +630,7 @@ test('M4 历史降级、占比、其他、排行切换与刷新错误', async t 
       topApps:[item('app.exe'),item('其他')],topDomains:[item('sample.test')],topNodes:[item('Node-S')],
     }),
   })
+  await ui.click('完整统计与趋势 ↗')
   await until(() => ui.text().includes('仅保存了总流量'), '缺少旧历史提示')
   await ui.click('近 7 天')
   assert.match(ui.text(), /暂无代理排行明细/)
@@ -733,11 +747,11 @@ test('M7 强调色与减少动态效果持久化，Esc 只关顶层弹窗或搜�
   })
   const escape=()=>ui.window.dispatchEvent(new ui.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}))
   await ui.click('安全与设置')
-  await ui.click('靛紫')
-  await until(()=>ui.state.settings.accentColor==='indigo' && ui.doc.documentElement.dataset.accent==='indigo','强调色未保存或未渲染')
+  await ui.click('冰川极光')
+  await until(()=>ui.state.settings.accentColor==='glacier' && ui.doc.documentElement.dataset.accent==='glacier','强调色未保存或未渲染')
   await ui.click('开启')
   await until(()=>ui.state.settings.reducedMotion==='on' && ui.doc.documentElement.dataset.motion==='on','减少动态效果未保存或未渲染')
-  assert.equal(ui.doc.documentElement.dataset.accent,'indigo')
+  assert.equal(ui.doc.documentElement.dataset.accent,'glacier')
   assert.equal(ui.doc.documentElement.dataset.motion,'on')
   await ui.click('导出完整备份')
   pending={pendingId:'top',scheme:'elevenbox',maskedUrl:'https://test/•••'}
@@ -761,8 +775,10 @@ test('r3 首页断开隐藏技术信息并保留两种 TUN 授权操作', async 
   assert.equal(ui.find('main h1'), null)
   assert.ok(ui.button('一键总览'))
   assert.doesNotMatch(ui.text(), /期望接管方式|实际端口|运行内核/)
+  // Default Bento screen keeps TUN takeover clean; clicking unauthorized TUN opens auth guide
+  assert.equal(ui.button('授权安装'), undefined)
+  await ui.click('TUN 全局')
   assert.ok(ui.button('授权安装') && ui.button('提权重启'))
-  assert.equal(ui.find('.eb-dashboard.space-y-6 .gap-5 .gap-4.lg\\:col-span-7').children.length, 2)
 })
 
 test('r3 首页已连接不插入裸状态行，技术信息在设置查看', async t => {
@@ -966,6 +982,7 @@ test('代理范围联动汇总和双榜，节点与环图固定，偏好跨页�
   const pref = new Map()
   Object.defineProperty(ui.window,'localStorage',{value:{getItem:k=>pref.get(k),setItem:(k,v)=>pref.set(k,v)}})
   await until(()=>ui.text().includes('proxy.exe'),'未默认展示代理')
+  await ui.click('完整统计与趋势 ↗')
   const cards = () => ui.find('[aria-label="流量汇总"]').textContent
   assert.match(cards(),/60.0 B.*50.0 B.*10.0 B.*60.0 B/)
   const info = ui.find('[aria-label="流量统计说明"]')
@@ -984,6 +1001,7 @@ test('代理范围联动汇总和双榜，节点与环图固定，偏好跨页�
   await ui.click('全部流量')
   await ui.click('实时诊断')
   await ui.click('一键总览')
+  await ui.click('完整统计与趋势 ↗')
   await until(()=>ui.text().includes('direct.exe'),'未保留全部流量偏好')
 })
 
@@ -999,6 +1017,7 @@ test('近七天跨日与分组保留历史缺口，今日合计独立于统计�
     {date:key(-1),...known,byGroup:{1:known}},
     {date:key(0),upload:10,download:50,detailBytes:40,proxy:known.proxy,byGroup:{1:known,2:legacy}},
   ]})
+  await ui.click('完整统计与趋势 ↗')
   await ui.click('近 7 天')
   const cards = () => ui.find('[aria-label="流量汇总"]').textContent
   assert.match(cards(),/20.0 B.*16.0 B.*4.00 B.*10.0 B/)
@@ -1012,4 +1031,123 @@ test('近七天跨日与分组保留历史缺口，今日合计独立于统计�
   await ui.click('仅代理')
   await ui.click('上个月')
   assert.match(cards(),/今日合计10.0 B/)
+})
+
+test('v0.5.4 三套主题色收敛、默认瑞士墨白与旧值安全兼容映射', async t => {
+  const cases = [
+    [undefined, 'swiss'],
+    ['swiss', 'swiss'],
+    ['glacier', 'glacier'],
+    ['emerald', 'emerald'],
+    ['sky', 'glacier'],
+    ['indigo', 'glacier'],
+    ['amber', 'swiss'],
+    ['rose', 'swiss'],
+    ['unknown-color', 'swiss'],
+  ]
+  for (const [raw, expected] of cases) {
+    const ui = await mount(t, {
+      GetState: async () => ({
+        selectedNodeId: 'a',
+        nodes: [{ id: 'a', name: 'node', protocol: 'ss', subscriptionId: '1', port: 80 }],
+        subscriptions: [],
+        settings: { theme: 'light', accentColor: raw, mixedPort: 7890, clashApiPort: 9090, allowLan: false, corePath: '', logLevel: 'info' },
+        routing: { mode: 'rule', customRules: [] },
+        trafficHistory: [],
+      }),
+    })
+    await until(() => ui.doc.documentElement.dataset.accent === expected, `raw=${raw} expected=${expected}`)
+    assert.equal(ui.doc.documentElement.dataset.accent, expected, `raw=${raw}`)
+    if (raw === undefined) {
+      await ui.click('安全与设置')
+      assert.ok(ui.button('瑞士墨白'))
+      assert.ok(ui.button('冰川极光'))
+      assert.ok(ui.button('松雾青瓷'))
+      assert.equal(ui.button('晴空蓝'), undefined)
+      assert.equal(ui.button('靛紫'), undefined)
+      assert.equal(ui.button('琥珀橙'), undefined)
+      assert.equal(ui.button('珊瑚红'), undefined)
+    }
+  }
+})
+
+test('v0.5.4 左侧主控卡方案 1：无小字、无本次统计带，快捷换线筛选与点击热切换', async t => {
+  // 1) 单节点边界态：不渲染快捷换线行
+  const single = await mount(t, {
+    GetState: async () => ({
+      selectedNodeId: 'only',
+      nodes: [{ id: 'only', name: '唯一节点', protocol: 'vless', port: 443, latencyMs: 32, speedBps: 0 }],
+      subscriptions: [],
+      settings: { theme: 'light', accentColor: 'swiss', mixedPort: 7890, clashApiPort: 9090, allowLan: false, corePath: '', logLevel: 'info' },
+      routing: { mode: 'rule', customRules: [] },
+      trafficHistory: [],
+    }),
+  })
+  assert.equal(single.find('[aria-label="快捷换线"]'), null, '总节点数 <= 1 时不应渲染快捷换线')
+  assert.equal(single.find('[aria-label="本次会话流量"]'), null, '方案 1 不应渲染本次会话统计带')
+  assert.doesNotMatch(single.text(), /国内网站直连 · 海外服务自动加速|全部流量经由代理转发|所有流量直接访问本地网络/)
+
+  // 2) 多节点候选排序：排除当前节点 -> 优先已收藏 -> 按有效延迟升序补齐 -> 点击热切换
+  let activeId = 'n1'
+  const selectedCalls = []
+  const multi = await mount(t, {
+    GetState: async () => ({
+      selectedNodeId: activeId,
+      nodes: [
+        { id: 'n1', name: 'US · 洛杉矶专线', protocol: 'vless', port: 443, latencyMs: 46, speedBps: 18400000 },
+        { id: 'n2', name: 'SG · 新加坡备用', protocol: 'trojan', port: 443, latencyMs: 0, speedBps: 0 },
+        { id: 'n3', name: 'JP · 东京高延迟', protocol: 'ss', port: 443, pinned: true, latencyMs: 182, speedBps: 0 },
+        { id: 'n4', name: 'HK · 香港极速', protocol: 'vless', port: 443, latencyMs: 28, speedBps: 0 },
+        { id: 'n5', name: 'TW · 台北高速', protocol: 'vless', port: 443, latencyMs: 65, speedBps: 0 },
+      ],
+      subscriptions: [],
+      settings: { theme: 'light', accentColor: 'swiss', mixedPort: 7890, clashApiPort: 9090, allowLan: false, corePath: '', logLevel: 'info' },
+      routing: { mode: 'rule', customRules: [] },
+      trafficHistory: [],
+    }),
+    GetRuntimeStatus: async () => ({
+      connected: true,
+      healthStatus: 'healthy',
+      activeNodeId: activeId,
+      activeNodeName: activeId,
+      uptimeSeconds: 120,
+      downloadTotal: 1524713390,
+      uploadTotal: 195035136,
+    }),
+    SelectNode: async id => {
+      selectedCalls.push(id)
+      activeId = id
+    },
+  })
+  const seg = multi.find('[aria-label="分流模式"]')
+  assert.ok(seg && seg.className.includes('eb-seg-3'), '分流模式条缺少 eb-seg-3 撑满样式')
+  const quick = () => [...multi.find('[aria-label="快捷换线"]').querySelectorAll('button')]
+  assert.equal(quick().length, 2, '应最多展示 2 枚快捷换线胶囊')
+  // 第 1 枚应为已收藏的 JP (182 ms)，第 2 枚按有效延迟最小补齐为 HK (28 ms)
+  assert.match(quick()[0].textContent, /JP · 东京高延迟.*182 ms/)
+  assert.match(quick()[1].textContent, /HK · 香港极速.*28 ms/)
+
+  // 点击第 2 枚胶囊热切换至 HK，原 US (46 ms) 自动进入候选池（取代原 HK）
+  quick()[1].click()
+  await until(() => selectedCalls.includes('n4') && quick()[1].textContent.includes('US · 洛杉矶专线'), '点击快捷换线后未完成切换与候选回填')
+  assert.match(quick()[0].textContent, /JP · 东京高延迟.*182 ms/)
+  assert.match(quick()[1].textContent, /US · 洛杉矶专线.*46 ms/)
+
+  // 3) 仅 1 个备用节点且无延迟记录：仅渲染 1 枚且按原顺序展示，不渲染空占位
+  const twoNodes = await mount(t, {
+    GetState: async () => ({
+      selectedNodeId: 'a',
+      nodes: [
+        { id: 'a', name: '节点 A', protocol: 'vless', port: 443, latencyMs: 0, speedBps: 0 },
+        { id: 'b', name: '节点 B', protocol: 'vless', port: 443, latencyMs: 0, speedBps: 0 },
+      ],
+      subscriptions: [],
+      settings: { theme: 'light', accentColor: 'swiss', mixedPort: 7890, clashApiPort: 9090, allowLan: false, corePath: '', logLevel: 'info' },
+      routing: { mode: 'rule', customRules: [] },
+      trafficHistory: [],
+    }),
+  })
+  const oneChip = [...twoNodes.find('[aria-label="快捷换线"]').querySelectorAll('button')]
+  assert.equal(oneChip.length, 1, '仅 1 个备用节点时只应渲染 1 枚胶囊')
+  assert.equal(oneChip[0].textContent.trim(), '节点 B')
 })

@@ -16,7 +16,7 @@ import (
 func TestDesktopContract(t *testing.T) {
 	a := isolatedApp(t)
 	st := a.GetState().Settings
-	if st.AccentColor != "emerald" || st.ReducedMotion != "system" {
+	if st.AccentColor != "swiss" || st.ReducedMotion != "system" {
 		t.Fatal("missing defaults")
 	}
 	st.Hotkeys = &model.HotkeySettings{CycleRoutingMode: "Ctrl+Shift+R"}
@@ -40,6 +40,50 @@ func TestDesktopContract(t *testing.T) {
 		if _, ok := fields[key]; !ok {
 			t.Fatal(key)
 		}
+	}
+}
+
+func TestAccentColorNormalizationAndCompat(t *testing.T) {
+	a := isolatedApp(t)
+	cases := map[string]string{
+		"swiss":   "swiss",
+		"glacier": "glacier",
+		"emerald": "emerald",
+		"sky":     "glacier",
+		"indigo":  "glacier",
+		"amber":   "swiss",
+		"rose":    "swiss",
+		"unknown": "swiss",
+	}
+	for input, want := range cases {
+		st := a.GetState().Settings
+		st.AccentColor = input
+		if err := a.UpdateSettings(st); err != nil {
+			t.Fatalf("UpdateSettings(%q) failed: %v", input, err)
+		}
+		if got := a.GetState().Settings.AccentColor; got != want {
+			t.Fatalf("UpdateSettings(%q): expected %q, got %q", input, want, got)
+		}
+	}
+	// Verify legacy backup with "sky" restores cleanly as "glacier".
+	b := backupFixture(t)
+	if err := b.store.Update(func(s *model.AppState) {
+		s.Settings.AccentColor = "sky"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "legacy-sky"+backupSuffix)
+	if !b.exportTo(path, BackupExportOptions{"full", false}).Success {
+		t.Fatal("export legacy backup failed")
+	}
+	if !a.previewFile(path).Valid {
+		t.Fatal("legacy sky backup should pass preview validation")
+	}
+	if res := a.RestoreBackup(path, "full"); !res.Success {
+		t.Fatalf("restore legacy backup failed: %+v", res)
+	}
+	if got := a.GetState().Settings.AccentColor; got != "glacier" {
+		t.Fatalf("expected restored sky -> glacier, got %q", got)
 	}
 }
 func backupFixture(t *testing.T) *App {

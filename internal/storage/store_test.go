@@ -146,3 +146,42 @@ func TestResetGroupTraffic(t *testing.T) {
 		t.Fatalf("expected sub-2 traffic preserved, got %+v", rec.ByGroup["sub-2"])
 	}
 }
+
+func TestAccentColorLegacyMigration(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"", "swiss"},
+		{"swiss", "swiss"},
+		{"glacier", "glacier"},
+		{"emerald", "emerald"},
+		{"sky", "glacier"},
+		{"indigo", "glacier"},
+		{"amber", "swiss"},
+		{"rose", "swiss"},
+		{"neon-purple", "swiss"},
+	}
+	for _, tc := range cases {
+		dir := filepath.Join(t.TempDir(), "accent-"+tc.raw)
+		_ = os.MkdirAll(dir, 0o755)
+		filePath := filepath.Join(dir, "state.json")
+		rawJSON := fmt.Sprintf(`{"settings":{"accentColor":%q,"theme":"light","mixedPort":7890,"clashApiPort":9090}}`, tc.raw)
+		if err := os.WriteFile(filePath, []byte(rawJSON), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		s := &Store{
+			defaultDir:    dir,
+			bootstrapPath: filepath.Join(dir, "bootstrap.json"),
+			baseDir:       dir,
+			filePath:      filePath,
+			state:         DefaultState(),
+		}
+		if err := s.load(); err != nil {
+			t.Fatalf("load(%q) failed: %v", tc.raw, err)
+		}
+		if got := s.GetState().Settings.AccentColor; got != tc.want {
+			t.Fatalf("accent %q: expected %q, got %q", tc.raw, tc.want, got)
+		}
+	}
+}

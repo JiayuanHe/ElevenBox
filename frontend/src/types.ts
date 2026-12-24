@@ -57,7 +57,13 @@ export interface RoutingConfig {
   customRules: RoutingRule[]
 }
 
-export type AccentColor = 'emerald' | 'sky' | 'indigo' | 'amber' | 'rose'
+export type AccentColor = 'swiss' | 'glacier' | 'emerald'
+
+export function normalizeAccentColor(raw?: string): AccentColor {
+  if (raw === 'emerald') return 'emerald'
+  if (raw === 'glacier' || raw === 'sky' || raw === 'indigo') return 'glacier'
+  return 'swiss'
+}
 export type ReducedMotionMode = 'system' | 'on' | 'off'
 export interface HotkeySettings { toggleConnect?: string; cycleRoutingMode?: string }
 interface HotkeyActionStatus { accelerator: string; registered: boolean; error?: string }

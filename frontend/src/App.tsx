@@ -2,25 +2,26 @@ import { useEscape, useForeground } from './lib/desktop'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { displayError, serialQueue } from './lib/safety'
 import { Sidebar, NAV_ITEMS, type NavTab } from './components/Sidebar'
-import type {
-  AppSettings,
-  AppState,
-  ConnectionInfo,
-  DailyTrafficRecord,
-  DataDirInfo,
-  LogEntry,
-  ProxyTakeoverMode,
-  RoutingConfig,
-  RoutingMode,
-  RuntimeStatus,
-  UpdateProgress,
+import {
+  normalizeAccentColor,
+  type AppSettings,
+  type AppState,
+  type ConnectionInfo,
+  type DailyTrafficRecord,
+  type DataDirInfo,
+  type LogEntry,
+  type ProxyTakeoverMode,
+  type RoutingConfig,
+  type RoutingMode,
+  type RuntimeStatus,
+  type UpdateProgress,
 } from './types'
 import { bridge, getWailsApp } from './lib/bridge'
 import { DashboardView } from './components/DashboardView'
 import { NodesView } from './components/NodesView'
 import { RoutingView } from './components/RoutingView'
 import { MonitorView } from './components/MonitorView'
-import { DesktopSettings, PendingImport, useSpeedProgress } from './components/DesktopFeatures'
+import { PendingImport, useSpeedProgress } from './components/DesktopFeatures'
 import { SettingsView } from './components/SettingsView'
 
 const EMPTY_STATUS: RuntimeStatus = {
@@ -119,7 +120,7 @@ export default function App() {
   const foreground = useForeground()
   useEscape()
   useEffect(() => {
-    document.documentElement.dataset.accent = state?.settings.accentColor || 'emerald'
+    document.documentElement.dataset.accent = normalizeAccentColor(state?.settings.accentColor)
     document.documentElement.dataset.motion = state?.settings.reducedMotion || 'system'
   }, [state?.settings.accentColor, state?.settings.reducedMotion])
   const speed = useSpeedProgress(refreshState, testingMode !== 'idle', foreground)
@@ -193,6 +194,18 @@ export default function App() {
     notify(e.error ? 'err' : 'ok', e.error || e.result || '快捷键已触发')
     if (foreground) void Promise.all([refreshState(), pollTelemetry()])
   }), [foreground, notify, refreshState, pollTelemetry])
+
+  // Clear button focus on mouse clicks (detail > 0) so Win32 theme/focus changes never
+  // promote a clicked button to :focus-visible, while keeping keyboard Tab navigation intact.
+  useEffect(() => {
+    const onPointerClick = (e: MouseEvent) => {
+      if (e.detail <= 0 || !(e.target instanceof Element)) return
+      const btn = e.target.closest('button')
+      if (btn instanceof HTMLElement) btn.blur()
+    }
+    window.addEventListener('click', onPointerClick)
+    return () => window.removeEventListener('click', onPointerClick)
+  }, [])
 
   const handleToggleConnect = async () => {
     setBusy(true)
@@ -590,54 +603,129 @@ export default function App() {
 
   if (!state) {
     return (
-      <div className="flex h-screen items-center justify-center bg-slate-50 text-sm text-slate-500 dark:bg-slate-950 dark:text-slate-400">
+      <div
+        className="flex h-screen items-center justify-center text-sm"
+        style={{ background: 'var(--eb-shell)', color: 'var(--eb-ink-sub)' }}
+      >
         {loadError ? (
-          <div role="alert">无法加载配置：{loadError}
-            <button className="ml-3 underline" onClick={() => void refreshState()}>重试</button>
+          <div role="alert">
+            无法加载配置：{loadError}
+            <button className="ml-3 underline" onClick={() => void refreshState()}>
+              重试
+            </button>
           </div>
-        ) : '正在加载 ElevenBox...'}
+        ) : (
+          '正在加载 ElevenBox...'
+        )}
       </div>
     )
   }
 
   return (
-    <div className="eb-shell text-slate-900 dark:text-slate-100">
+    <div className="eb-shell">
       <Sidebar
         tab={tab}
-        navigate={next => { setShowLogs(false); setTab(next) }}
+        navigate={(next) => {
+          setShowLogs(false)
+          setTab(next)
+        }}
         status={status}
         statusError={statusError}
         hasUpdate={!!updateProgress.info?.hasUpdate}
         light={isLightTheme}
-        onTheme={theme => void handleUpdateSettings({ theme })}
+        onTheme={(theme) => void handleUpdateSettings({ theme })}
       />
 
-      <main className="relative min-w-0 flex-1 overflow-y-auto px-7 py-6">
-        <div className="mx-auto max-w-5xl">
-          {tab !== 'dashboard' && <h1 key={tab} className="eb-title">{NAV_ITEMS.find(item => item.id === tab)?.label}</h1>}
+      <main className="relative min-w-0 flex-1 overflow-y-auto px-6 py-5">
+        <div className="mx-auto flex min-h-full max-w-5xl flex-col">
+          {tab !== 'dashboard' && (
+            <h1 key={tab} className="eb-title">
+              {NAV_ITEMS.find((item) => item.id === tab)?.label}
+            </h1>
+          )}
           {(loadError || statusError || status.lastError) && (
-            <div role="alert" className="mb-3 break-all rounded-lg bg-amber-100 p-3 text-xs text-amber-900">
+            <div
+              role="alert"
+              className="mb-3 break-all rounded-xl px-3.5 py-2.5 text-xs"
+              style={{ background: 'var(--eb-warn-soft)', color: 'var(--eb-warn)' }}
+            >
               {[loadError, statusError, status.lastError].filter(Boolean).map(displayError).join(' · ')}
             </div>
           )}
           <PendingImport refresh={refreshState} />
-          {tab === 'dashboard' && !statusError && status.configWarnings?.map(w => (
-            <div role="alert" key={w.code} className={'mb-3 flex flex-wrap items-center gap-3 rounded-xl p-3 text-xs ' + (w.level === 'error' ? 'bg-rose-100 text-rose-900' : 'bg-amber-100 text-amber-900')}>
-              <strong>{w.title}</strong>{displayError(w.detail)}
-              {w.action === 'retry_takeover' && <>
-                <button disabled={busy} onClick={() => void runServiceAction(async () => {
-                  await bridge.setProxyTakeoverMode('system')
-                  if (!status.connected) await bridge.connect()
-                }, '已重新申请系统代理')}>一键重试</button>
-                <button disabled={busy} onClick={() => void handleEmergencyRecover()}>网络急救</button>
-              </>}
-              {w.action === 'switch_system_proxy' && <>
-                <button disabled={busy} onClick={() => void handleInstallTunHelper()}>重新授权</button>
-                <button disabled={busy} onClick={() => void handleChangeTakeoverMode('system')}>降级为系统代理</button>
-              </>}
-              {w.action === 'open_logs' && <button onClick={() => { setShowLogs(true); setTab('monitor') }}>查看日志</button>}
-            </div>
-          ))}
+          {tab === 'dashboard' &&
+            !statusError &&
+            status.configWarnings?.map((w) => (
+              <div
+                role="alert"
+                key={w.code}
+                className="mb-3 flex flex-wrap items-center gap-3 rounded-xl px-3.5 py-2.5 text-xs"
+                style={{
+                  background: w.level === 'error' ? 'var(--eb-danger-soft)' : 'var(--eb-warn-soft)',
+                  color: w.level === 'error' ? 'var(--eb-danger)' : 'var(--eb-warn)',
+                }}
+              >
+                <strong>{w.title}</strong>
+                {displayError(w.detail)}
+                {w.action === 'retry_takeover' && (
+                  <>
+                    <button
+                      disabled={busy}
+                      className="eb-btn-ghost"
+                      style={{ padding: '3px 9px' }}
+                      onClick={() =>
+                        void runServiceAction(async () => {
+                          await bridge.setProxyTakeoverMode('system')
+                          if (!status.connected) await bridge.connect()
+                        }, '已重新申请系统代理')
+                      }
+                    >
+                      一键重试
+                    </button>
+                    <button
+                      disabled={busy}
+                      className="eb-btn-danger"
+                      style={{ padding: '3px 9px' }}
+                      onClick={() => void handleEmergencyRecover()}
+                    >
+                      网络急救
+                    </button>
+                  </>
+                )}
+                {w.action === 'switch_system_proxy' && (
+                  <>
+                    <button
+                      disabled={busy}
+                      className="eb-btn-ghost"
+                      style={{ padding: '3px 9px' }}
+                      onClick={() => void handleInstallTunHelper()}
+                    >
+                      重新授权
+                    </button>
+                    <button
+                      disabled={busy}
+                      className="eb-btn-ghost"
+                      style={{ padding: '3px 9px' }}
+                      onClick={() => void handleChangeTakeoverMode('system')}
+                    >
+                      降级为系统代理
+                    </button>
+                  </>
+                )}
+                {w.action === 'open_logs' && (
+                  <button
+                    className="eb-btn-ghost"
+                    style={{ padding: '3px 9px' }}
+                    onClick={() => {
+                      setShowLogs(true)
+                      setTab('monitor')
+                    }}
+                  >
+                    查看日志
+                  </button>
+                )}
+              </div>
+            ))}
           {tab === 'dashboard' && (
             <DashboardView
               state={state}
@@ -653,6 +741,7 @@ export default function App() {
               onChangeTakeoverMode={handleChangeTakeoverMode}
               onInstallTunHelper={handleInstallTunHelper}
               onRelaunchAsAdmin={handleRelaunchAsAdmin}
+              onSelectNode={handleSelectNode}
               onSelectFastest={handleSelectFastest}
               onEmergencyRecover={handleEmergencyRecover}
               onRefreshHistory={handleRefreshTrafficHistory}
@@ -661,16 +750,41 @@ export default function App() {
               onGoNodes={() => setTab('nodes')}
             />
           )}
-          {(tab === 'nodes' || tab === 'dashboard') && (speed.task?.running || (testingMode !== 'idle' && getWailsApp()?.CancelSpeedTest)) && <div className="mb-4 flex items-center gap-3 rounded-xl border border-emerald-500/30 p-3 text-sm">
-            {speed.task?.running ? '测速中 ' + speed.task.completed + ' / ' + speed.task.total : '正在启动测速…'}
-            <progress className="flex-1 accent-emerald-600" value={speed.task?.running ? speed.task.completed : undefined} max={speed.task?.total || 1} />
-            <button disabled={speed.cancelling} onClick={() => void speed.cancel()}>{speed.cancelling ? '取消中…' : '取消'}</button>
-          </div>}
-          {speed.error && <div role="alert">{speed.error}</div>}
+          {(tab === 'nodes' || tab === 'dashboard') &&
+            (speed.task?.running || (testingMode !== 'idle' && getWailsApp()?.CancelSpeedTest)) && (
+              <div
+                className="mb-3 flex items-center gap-3 rounded-xl border px-3.5 py-2.5 text-xs"
+                style={{ background: 'var(--eb-surface-2)', borderColor: 'var(--eb-border-strong)' }}
+              >
+                <span>
+                  {speed.task?.running
+                    ? '测速中 ' + speed.task.completed + ' / ' + speed.task.total
+                    : '正在启动测速…'}
+                </span>
+                <progress
+                  className="flex-1"
+                  value={speed.task?.running ? speed.task.completed : undefined}
+                  max={speed.task?.total || 1}
+                />
+                <button
+                  disabled={speed.cancelling}
+                  className="eb-btn-ghost"
+                  style={{ padding: '3px 10px' }}
+                  onClick={() => void speed.cancel()}
+                >
+                  {speed.cancelling ? '取消中…' : '取消'}
+                </button>
+              </div>
+            )}
+          {speed.error && (
+            <div role="alert" className="mb-3 text-xs" style={{ color: 'var(--eb-danger)' }}>
+              {speed.error}
+            </div>
+          )}
           {tab === 'nodes' && (
             <NodesView
               refreshFailures={refreshFailures}
-              nodes={state.nodes.map(n => speed.metrics[n.id] ? { ...n, ...speed.metrics[n.id] } : n)}
+              nodes={state.nodes.map((n) => (speed.metrics[n.id] ? { ...n, ...speed.metrics[n.id] } : n))}
               subscriptions={state.subscriptions}
               selectedNodeId={state.selectedNodeId}
               testingMode={speed.task?.running ? speed.task.kind : testingMode}
@@ -713,16 +827,17 @@ export default function App() {
               onQuickAddRule={handleQuickAddRule}
             />
           )}
-          {tab === 'settings' && <DesktopSettings auto={state.settings.autoProbeExitInfo !== false} update={on => void handleUpdateSettings({autoProbeExitInfo:on})} refresh={refreshState} />}
           {tab === 'settings' && (
             <SettingsView
-              restore={(path, mode) => write(async () => {
-                const app = getWailsApp()
-                if (!app?.RestoreBackup) throw Error()
-                const result = await app.RestoreBackup(path, mode)
-                if (result.success) await Promise.all([refreshState(), pollTelemetry()])
-                return result
-              })}
+              restore={(path, mode) =>
+                write(async () => {
+                  const app = getWailsApp()
+                  if (!app?.RestoreBackup) throw Error()
+                  const result = await app.RestoreBackup(path, mode)
+                  if (result.success) await Promise.all([refreshState(), pollTelemetry()])
+                  return result
+                })
+              }
               busy={busy || !!statusError}
               directoryNotice={directoryNotice}
               settings={state.settings}
@@ -732,6 +847,7 @@ export default function App() {
               lanIp={lanIp}
               updateProgress={updateProgress}
               checkingUpdate={checkingUpdate}
+              onRefreshState={refreshState}
               onUpdateSettings={handleUpdateSettings}
               onInstallTunHelper={handleInstallTunHelper}
               onUninstallTunHelper={handleUninstallTunHelper}
@@ -740,7 +856,7 @@ export default function App() {
               onOpenDataDir={handleOpenDataDir}
               onBrowseDataDir={() => bridge.browseDataDir()}
               onSwitchDataDir={changeDirectory}
-              onResetDefaultDataDir={migrate => changeDirectory(null, migrate)}
+              onResetDefaultDataDir={(migrate) => changeDirectory(null, migrate)}
               onCheckForUpdate={handleCheckForUpdate}
               onDownloadAndInstallUpdate={handleDownloadAndInstallUpdate}
               onOpenReleasePage={handleOpenReleasePage}
@@ -752,11 +868,20 @@ export default function App() {
         {toast && (
           <div
             role="status"
-            className={`fixed bottom-5 right-5 z-[100] max-w-lg break-all rounded-xl border px-4 py-2.5 text-sm font-medium shadow-xl backdrop-blur-md ${
+            className="fixed bottom-5 right-5 z-[100] max-w-lg break-all rounded-xl border px-4 py-2.5 text-xs font-medium shadow-xl backdrop-blur-md"
+            style={
               toast.type === 'ok'
-                ? 'border-emerald-200 bg-white/95 text-emerald-700 dark:border-emerald-500/40 dark:bg-slate-900/95 dark:text-emerald-300'
-                : 'border-rose-200 bg-white/95 text-rose-600 dark:border-rose-500/40 dark:bg-slate-900/95 dark:text-rose-300'
-            }`}
+                ? {
+                    background: 'var(--eb-surface)',
+                    borderColor: 'var(--eb-border-strong)',
+                    color: 'var(--eb-ink)',
+                  }
+                : {
+                    background: 'var(--eb-surface)',
+                    borderColor: 'color-mix(in srgb, var(--eb-danger) 40%, transparent)',
+                    color: 'var(--eb-danger)',
+                  }
+            }
           >
             {toast.text}
           </div>

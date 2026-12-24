@@ -1,20 +1,28 @@
 import { getWailsApp } from '../lib/bridge'
-import type { DiagnosticList, DnsRecord } from '../types'
+import type { DiagnosticList, DnsRecord, ConnectionInfo, LogEntry } from '../types'
 import { useMemo, useState, useEffect, useRef } from 'react'
 import { copyText, displayError } from '../lib/safety'
-import { Activity, Check, Copy, Search, Terminal, X } from 'lucide-react'
-import type { ConnectionInfo, LogEntry } from '../types'
+import { Activity, Check, Copy, Search, X } from 'lucide-react'
 import { formatBytes } from '../lib/format'
 
 function validTarget(host: string) {
   if (!host || host.length > 253) return false
   if (host.includes(':')) {
     if (!/^[a-f0-9:]+$/i.test(host)) return false
-    try { return !!new URL('http://[' + host + ']').hostname } catch { return false }
+    try {
+      return !!new URL('http://[' + host + ']').hostname
+    } catch {
+      return false
+    }
   }
   const labels = host.split('.')
-  if (/^[0-9.]+$/.test(host)) return labels.length === 4 && labels.every(x => /^\d{1,3}$/.test(x) && Number(x) <= 255)
-  return labels.length > 1 && labels.every(x => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(x))
+  if (/^[0-9.]+$/.test(host)) {
+    return labels.length === 4 && labels.every((x) => /^\d{1,3}$/.test(x) && Number(x) <= 255)
+  }
+  return (
+    labels.length > 1 &&
+    labels.every((x) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(x))
+  )
 }
 
 interface Props {
@@ -28,73 +36,123 @@ interface Props {
   onQuickAddRule: (host: string, action: 'direct' | 'proxy' | 'block') => Promise<void>
 }
 
-export function MonitorView({ error, connections: live, logs, onQuickAddRule, initialLogs, connected, retry, lastOK }: Props) {
-  const [page, setPage] = useState(initialLogs ? '运行日志' : '请求与连接')
-  const [filter, setFilter] = useState('全部')
+type DiagTab = 'active' | 'failed' | 'dns' | 'logs'
+
+export function MonitorView({
+  error,
+  connections: live,
+  logs,
+  onQuickAddRule,
+  initialLogs,
+  connected,
+  retry,
+  lastOK,
+}: Props) {
+  const [tab, setTab] = useState<DiagTab>(initialLogs ? 'logs' : 'active')
   const [manual, setManual] = useState(false)
   const [hover, setHover] = useState(false)
   const [selected, setSelected] = useState<ConnectionInfo>()
   const [dns, setDns] = useState<DiagnosticList<DnsRecord>>()
   const [failed, setFailed] = useState<DiagnosticList<ConnectionInfo>>()
-  const [dnsSearch, setDnsSearch] = useState('')
+  const [search, setSearch] = useState('')
   const [loadError, setLoadError] = useState('')
+  const [copyFailed, setCopyFailed] = useState(false)
+  const [addingKey, setAddingKey] = useState<string | null>(null)
+  const [logLevelFilter, setLogLevelFilter] = useState<'all' | 'info' | 'warn' | 'error'>('all')
+  const [copiedLogs, setCopiedLogs] = useState(false)
+  const [frozen, setFrozen] = useState<ConnectionInfo[]>()
   const version = useRef(0)
   const app = getWailsApp()
+
   const refresh = async (clear?: 'dns' | 'failed') => {
     const seq = ++version.current
     try {
       if (clear === 'dns') await app?.ClearDnsRecords?.()
-      if (clear === 'failed') { await app?.ClearFailedConnections?.(); setSelected(undefined) }
+      if (clear === 'failed') {
+        await app?.ClearFailedConnections?.()
+        setSelected(undefined)
+      }
       const [d, f] = await Promise.all([app?.GetDnsRecords?.(), app?.GetFailedConnections?.()])
-      if (seq === version.current) { setDns(d); setFailed(f); setLoadError('') }
-    } catch (err) { if (seq === version.current) setLoadError(displayError(err)) }
+      if (seq === version.current) {
+        setDns(d)
+        setFailed(f)
+        setLoadError('')
+      }
+    } catch (err) {
+      if (seq === version.current) setLoadError(displayError(err))
+    }
   }
+
   useEffect(() => {
     void refresh()
-    return () => { version.current++ }
+    return () => {
+      version.current++
+    }
   }, [logs])
+
   useEffect(() => {
-    if (!connected) { setSelected(undefined); setFrozen(undefined); setManual(false); setHover(false) }
+    if (!connected) {
+      setSelected(undefined)
+      setFrozen(undefined)
+      setManual(false)
+      setHover(false)
+    }
   }, [connected])
-  const [frozen, setFrozen] = useState<ConnectionInfo[]>()
-  const latest = [...(error ? [] : live), ...(failed?.items ?? [])]
+
+  const liveRows = error ? [] : live
+  const failedRows = failed?.items ?? []
   const pause = (nextManual: boolean, nextHover: boolean) => {
-    setFrozen(prev => nextManual || nextHover ? prev ?? latest : undefined)
+    setFrozen((prev) => (nextManual || nextHover ? prev ?? liveRows : undefined))
     setManual(nextManual)
     setHover(nextHover)
   }
-  const connections = (frozen ?? latest).filter(c => filter === '全部' || (filter === '失败') === (c.status === 'failed'))
-  const matchingDns = dns?.items.filter(d => [d.domain,d.qtype,...d.answers,d.error].join(' ').toLowerCase().includes(dnsSearch.toLowerCase())) ?? []
-  const issue = loadError || (page === 'DNS 记录' ? dns?.error : failed?.error)
-  const button = 'rounded-lg px-3 py-1.5 text-xs bg-slate-100 aria-pressed:bg-emerald-100 aria-pressed:text-emerald-900 dark:bg-slate-800 dark:aria-pressed:bg-emerald-900 dark:aria-pressed:text-white'
 
-  const [copyFailed, setCopyFailed] = useState(false)
-  const [connSearch, setConnSearch] = useState('')
-  const [addingKey, setAddingKey] = useState<string | null>(null)
-  const [logLevelFilter, setLogLevelFilter] = useState<'all' | 'info' | 'warn' | 'error'>('all')
-  const [copiedLogs, setCopiedLogs] = useState(false)
+  const displayedLive = frozen ?? liveRows
+  const proxyCount = liveRows.filter((c) => c.chain !== 'direct').length
+  const directCount = liveRows.filter((c) => c.chain === 'direct').length
+  const issue = loadError || (tab === 'dns' ? dns?.error : tab === 'failed' ? failed?.error : '')
 
-  const trimmedConnSearch = connSearch.trim().toLowerCase()
+  const q = search.trim().toLowerCase()
 
-  const filteredConnections = useMemo(() => {
-    if (!trimmedConnSearch) return connections
-    return connections.filter((c) => {
-      return (
-        [c.processName,c.rulePayload,c.failReason].some(s => s?.toLowerCase().includes(trimmedConnSearch)) ||
-        c.host.toLowerCase().includes(trimmedConnSearch) ||
-        c.destination.toLowerCase().includes(trimmedConnSearch) ||
-        (c.rule || 'default').toLowerCase().includes(trimmedConnSearch) ||
-        c.chain.toLowerCase().includes(trimmedConnSearch) ||
-        c.network.toLowerCase().includes(trimmedConnSearch)
-      )
-    })
-  }, [connections, trimmedConnSearch])
+  const filteredActive = useMemo(() => {
+    if (!q) return displayedLive
+    return displayedLive.filter(
+      (c) =>
+        [c.processName, c.rulePayload, c.failReason].some((s) => s?.toLowerCase().includes(q)) ||
+        c.host.toLowerCase().includes(q) ||
+        c.destination.toLowerCase().includes(q) ||
+        (c.rule || 'default').toLowerCase().includes(q) ||
+        c.chain.toLowerCase().includes(q) ||
+        c.network.toLowerCase().includes(q),
+    )
+  }, [displayedLive, q])
+
+  const filteredFailed = useMemo(() => {
+    if (!q) return failedRows
+    return failedRows.filter(
+      (c) =>
+        [c.processName, c.failReason].some((s) => s?.toLowerCase().includes(q)) ||
+        c.host.toLowerCase().includes(q) ||
+        c.destination.toLowerCase().includes(q),
+    )
+  }, [failedRows, q])
+
+  const matchingDns = useMemo(() => {
+    const items = dns?.items ?? []
+    if (!q) return items
+    return items.filter((d) =>
+      [d.domain, d.qtype, ...d.answers, d.error].join(' ').toLowerCase().includes(q),
+    )
+  }, [dns, q])
 
   const filteredLogs = useMemo(() => {
     const rev = [...logs].reverse()
-    if (logLevelFilter === 'all') return rev
-    return rev.filter((l) => l.level === logLevelFilter)
-  }, [logs, logLevelFilter])
+    const byLevel = logLevelFilter === 'all' ? rev : rev.filter((l) => l.level === logLevelFilter)
+    if (!q) return byLevel
+    return byLevel.filter(
+      (l) => l.message.toLowerCase().includes(q) || l.source.toLowerCase().includes(q),
+    )
+  }, [logs, logLevelFilter, q])
 
   const handleQuickRule = async (host: string, action: 'direct' | 'proxy') => {
     const key = `${host}:${action}`
@@ -109,7 +167,9 @@ export function MonitorView({ error, connections: live, logs, onQuickAddRule, in
   const handleCopyLogs = async () => {
     setCopyFailed(false)
     setCopiedLogs(false)
-    const text = filteredLogs.map((l) => `${l.time} [${l.level.toUpperCase()}] [${l.source}] ${displayError(l.message)}`).join('\n')
+    const text = filteredLogs
+      .map((l) => `${l.time} [${l.level.toUpperCase()}] [${l.source}] ${displayError(l.message)}`)
+      .join('\n')
     try {
       await copyText(text)
       setCopiedLogs(true)
@@ -119,201 +179,168 @@ export function MonitorView({ error, connections: live, logs, onQuickAddRule, in
     }
   }
 
-  return (
-    <div className="space-y-6">
-      <nav className="flex gap-2">{['请求与连接','DNS 记录','运行日志'].map(name =>
-        <button key={name} className={button} aria-pressed={page === name} onClick={() => { setPage(name); pause(false, false); setSelected(undefined) }}>{name}</button>)}</nav>
-      {page !== '运行日志' && <div className="space-y-2 text-xs text-slate-500">
-        <p>基于内核日志采集，瞬时未落日志的连接可能未收录。DNS 记录仅含可识别的日志。</p>
-        {issue && <p role="alert">诊断数据读取失败 · {displayError(issue)} <button className={button} onClick={() => void refresh()}>重试</button></p>}
-        {!connected && <p>连接后即可实时透视请求与分流命中情况</p>}
-      </div>}
-      {page === 'DNS 记录' && <section className="space-y-3 text-sm">
-        <div className="flex gap-2"><input className="grow rounded-lg border p-2" placeholder="搜索域名、类型或解析结果" value={dnsSearch} onChange={e => setDnsSearch(e.target.value)} />
-        <button className={button} disabled={!app?.ClearDnsRecords} onClick={() => void refresh('dns')}>清空 DNS 记录</button></div>
-        {!issue && (!dns?.available ? (app?.GetDnsRecords && !dns ? '正在读取…' : 'DNS 日志采集不可用') :
-          !matchingDns.length ? '暂无 DNS 记录' : matchingDns.map(d =>
-          <div className="break-all rounded-xl border border-slate-400/30 p-3" key={d.id}><strong>{d.domain}</strong> · {d.qtype || '未知类型'} · {d.status === 'error' ? d.error : d.answers.join('、')}
-          <p className="mt-1 text-xs text-slate-500">{d.time} · 内核日志 {d.server} {d.latencyMs != null && d.latencyMs + ' ms'}</p></div>))}
-      </section>}
-      {page === '请求与连接' && <>
-      <div className="flex flex-wrap items-center gap-2">
-        {['全部','活跃','失败'].map((f,i) => <button className={button} key={f} aria-pressed={filter === f} onClick={() => setFilter(f)}>{f} {[latest.length,error ? 0 : live.length,failed?.items.length ?? 0][i]}</button>)}
-        <button className={button} onClick={() => pause(!manual,hover)}>{manual ? '继续' : '暂停'}</button>
-        <button className={button} disabled={!app?.ClearFailedConnections} onClick={() => { pause(false,false); void refresh('failed') }}>清空失败记录</button>
-        {hover && !manual && <small>已暂停刷新 · 移开恢复</small>}
-        {connected && !failed?.available && !issue && <small>{!failed && app?.GetFailedConnections ? '正在读取…' : '失败日志采集不可用'}</small>}
-      </div>
-      <div className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900/60 dark:shadow-none">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-            <Activity className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-            请求与连接 ({filteredConnections.length})
-          </div>
+  const switchTab = (next: DiagTab) => {
+    setTab(next)
+    pause(false, false)
+    setSelected(undefined)
+  }
 
-          <div className="relative flex w-full items-center sm:w-72">
-            <Search className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-slate-400" />
-            <input
-              type="text"
-              value={connSearch}
-              onChange={(e) => setConnSearch(e.target.value)}
-              placeholder="搜索主机 / IP / 进程 / 规则 / 失败原因"
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-950"
-            />
-            {connSearch && (
-              <button
-                type="button"
-                onClick={() => setConnSearch('')}
-                title="清除搜索"
-                className="absolute right-2 rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
+  return (
+    <div className="space-y-4">
+      {/* Top 4-Tile Monospace KPI Summary */}
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        <div className="eb-card" style={{ padding: '11px 14px' }}>
+          <div className="text-[11.5px]" style={{ color: 'var(--eb-ink-muted)' }}>
+            活跃连接
+          </div>
+          <div className="mt-0.5 font-mono text-[18px] font-bold tabular-nums" style={{ color: 'var(--eb-ink)' }}>
+            {liveRows.length}
           </div>
         </div>
-
-        {error && (
-          <div role="alert" className="py-4 text-xs text-amber-600">诊断数据读取失败 · 连接数据不可用：{displayError(error)} {lastOK && "上次成功 " + lastOK} <button className={button} onClick={() => void retry()}>重试</button></div>
-        )}
-        {connections.length === 0 && (error || (issue && filter !== '活跃')) ? null : connections.length === 0 ? (
-          <div className="p-8 text-center text-xs text-slate-500">
-            {filter === '失败' ? '暂无失败请求' : '暂无连接数据'}
+        <div className="eb-card" style={{ padding: '11px 14px' }}>
+          <div className="text-[11.5px]" style={{ color: 'var(--eb-ink-muted)' }}>
+            代理连接
           </div>
-        ) : filteredConnections.length === 0 ? (
-          <div className="p-8 text-center text-xs text-slate-500">
-            未找到匹配「{connSearch.trim()}」的记录
+          <div className="mt-0.5 font-mono text-[18px] font-bold tabular-nums" style={{ color: 'var(--eb-ink)' }}>
+            {proxyCount}
           </div>
-        ) : (
-          <div className="overflow-x-auto" data-live={!frozen} onMouseEnter={() => pause(manual,true)} onMouseLeave={() => pause(manual,false)}>
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800/80 dark:bg-slate-950/50 dark:text-slate-400">
-                <tr>
-                  <th className="px-4 py-2.5 font-medium">目标主机</th>
-                  <th className="px-4 py-2.5 font-medium">协议</th>
-                  <th className="px-4 py-2.5 font-medium">命中规则</th>
-                  <th className="px-4 py-2.5 font-medium">出站策略</th>
-                  <th className="px-4 py-2.5 text-right font-medium">流量 (下 / 上)</th>
-                  <th className="py-2">快捷分流（拦截请到可视化分流）</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
-                {filteredConnections.map((c) => {
-                  const targetHost = validTarget(c.host) ? c.host : ''
-                  return (
-                    <tr onClick={() => setSelected(c)} key={c.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
-                      <td className="px-4 py-2.5 font-mono text-slate-900 dark:text-slate-100">
-                        <button className="text-left" onClick={() => setSelected(c)}>{c.host || c.destination || '未知目标'}</button>
-                        <div className="flex items-center gap-1 text-slate-500">{c.appIcon?.startsWith('data:image/png;base64,') ? <img src={c.appIcon} width={16} height={16} alt="" /> : <Activity size={14} />}{c.processName || '未知'}</div>
-                        {c.status === 'failed' && <div className="text-rose-500">{c.failReason} · 日志 · {c.start}</div>}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                          {c.network}
-                        </span>
-                      </td>
-                      <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">
-                        {c.rule || 'default'}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <span
-                          className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
-                            c.chain === 'direct'
-                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
-                              : 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
-                          }`}
-                        >
-                          {c.chain}
-                        </span>
-                      </td>
-                      <td className="px-4 py-2.5 text-right font-mono text-slate-600 dark:text-slate-300">
-                        {formatBytes(c.download)} / {formatBytes(c.upload)}
-                      </td>
-                      <td className="px-4 py-2.5 text-right">
-                        {targetHost && (
-                          <div className="inline-flex items-center gap-1" onClick={e => e.stopPropagation()}>
-                            <button
-                              type="button"
-                              disabled={addingKey === `${targetHost}:direct`}
-                              onClick={() => void handleQuickRule(targetHost, 'direct')}
-                              title={`将 ${targetHost} 加入白名单（强制直连）`}
-                              className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25"
-                            >
-                              +白名单
-                            </button>
-                            <button
-                              type="button"
-                              disabled={addingKey === `${targetHost}:proxy`}
-                              onClick={() => void handleQuickRule(targetHost, 'proxy')}
-                              title={`将 ${targetHost} 加入黑名单（强制走代理）`}
-                              className="rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700 transition hover:bg-sky-100 disabled:opacity-50 dark:border-sky-500/30 dark:bg-sky-500/15 dark:text-sky-300 dark:hover:bg-sky-500/25"
-                            >
-                              +黑名单
-                            </button>
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
+        </div>
+        <div className="eb-card" style={{ padding: '11px 14px' }}>
+          <div className="text-[11.5px]" style={{ color: 'var(--eb-ink-muted)' }}>
+            直连连接
           </div>
-        )}
+          <div className="mt-0.5 font-mono text-[18px] font-bold tabular-nums" style={{ color: 'var(--eb-ink)' }}>
+            {directCount}
+          </div>
+        </div>
+        <div className="eb-card" style={{ padding: '11px 14px' }}>
+          <div className="text-[11.5px]" style={{ color: 'var(--eb-ink-muted)' }}>
+            近期失败
+          </div>
+          <div
+            className="mt-0.5 font-mono text-[18px] font-bold tabular-nums"
+            style={{ color: failedRows.length > 0 ? 'var(--eb-warn)' : 'var(--eb-ink)' }}
+          >
+            {failedRows.length}
+          </div>
+        </div>
       </div>
 
-      {selected && <aside className="fixed inset-y-0 right-0 z-40 w-96 space-y-4 overflow-auto break-all bg-white p-6 text-sm shadow-xl dark:bg-slate-900" role="dialog" aria-label="连接详情">
-        <button data-dismiss className={button} onClick={() => setSelected(undefined)}>关闭详情</button>
-        <h3 className="font-bold">{selected.host || '未知目标'}</h3>
-        <p>目标 {selected.destination} · {selected.network || '未知协议'}</p>
-        <p>规则 {selected.rule || '未知'} {selected.rulePayload}</p><p>出站链 {selected.chain || '未知'}</p>
-        <p>进程 {selected.processName || '未知'} {selected.processPath}</p><p>开始 {selected.start}</p>
-        <p>上传 {formatBytes(selected.upload)} · 下载 {formatBytes(selected.download)}</p>
-        <p>{selected.failReason} · {selected.source === 'log' ? '内核日志' : '连接快照'}</p>
-        {validTarget(selected.host) && <div className="flex gap-2">{(['direct','proxy'] as const).map(a => <button key={a} disabled={!!addingKey} className={button} onClick={() => void handleQuickRule(selected.host,a)}>{a === 'direct' ? '+白名单' : '+黑名单'}</button>)}</div>}
-      </aside>}
-      </>}
-      {page === '运行日志' && (
-      <div className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900/60 dark:shadow-none">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-            <Terminal className="h-4 w-4 text-sky-600 dark:text-sky-400" />
-            内核与防断网护航日志
-            <span className="text-xs font-normal text-slate-400">({filteredLogs.length})</span>
+      {/* Main Swiss Diagnostics Table Card */}
+      <div className="eb-card flex flex-col gap-3" style={{ padding: '14px 16px' }}>
+        {/* Segmented Tab Bar + Search + Pause/Clear Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="eb-seg flex-wrap" role="tablist" aria-label="诊断视图">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'active'}
+              aria-pressed={tab === 'active'}
+              onClick={() => switchTab('active')}
+            >
+              活跃连接 ({liveRows.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'failed'}
+              aria-pressed={tab === 'failed'}
+              onClick={() => switchTab('failed')}
+            >
+              失败记录 ({failedRows.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'dns'}
+              aria-pressed={tab === 'dns'}
+              onClick={() => switchTab('dns')}
+            >
+              DNS 查询 ({dns?.items.length ?? 0})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'logs'}
+              aria-pressed={tab === 'logs'}
+              onClick={() => switchTab('logs')}
+            >
+              运行日志 ({logs.length})
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            {(
-              [
-                { id: 'all', label: '全部' },
-                { id: 'info', label: 'INFO' },
-                { id: 'warn', label: 'WARN' },
-                { id: 'error', label: 'ERROR' },
-              ] as const
-            ).map((lv) => (
-              <button
-                key={lv.id}
-                type="button"
-                onClick={() => setLogLevelFilter(lv.id)}
-                className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
-                  logLevelFilter === lv.id
-                    ? 'eb-selected'
-                    : 'border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400 dark:hover:text-slate-100'
-                }`}
-              >
-                {lv.label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex w-48 items-center">
+              <Search
+                className="pointer-events-none absolute left-2.5 h-3.5 w-3.5"
+                style={{ color: 'var(--eb-ink-muted)' }}
+              />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="筛选应用或域名..."
+                className="eb-inp w-full"
+                style={{ height: '30px', paddingLeft: '28px', paddingRight: '24px', fontSize: '12px' }}
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  title="清除筛选"
+                  className="absolute right-1.5 rounded p-0.5"
+                  style={{ color: 'var(--eb-ink-muted)' }}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
 
-            {filteredLogs.length > 0 && (
+            {tab === 'active' && (
               <button
                 type="button"
+                className="eb-btn-ghost"
+                style={{ padding: '5px 10px' }}
+                onClick={() => pause(!manual, hover)}
+              >
+                {manual ? '恢复采样' : '暂停采样'}
+              </button>
+            )}
+            {tab === 'failed' && (
+              <button
+                type="button"
+                className="eb-btn-ghost"
+                style={{ padding: '5px 10px' }}
+                disabled={!app?.ClearFailedConnections}
+                onClick={() => {
+                  pause(false, false)
+                  void refresh('failed')
+                }}
+              >
+                清空失败记录
+              </button>
+            )}
+            {tab === 'dns' && (
+              <button
+                type="button"
+                className="eb-btn-ghost"
+                style={{ padding: '5px 10px' }}
+                disabled={!app?.ClearDnsRecords}
+                onClick={() => void refresh('dns')}
+              >
+                清空 DNS 记录
+              </button>
+            )}
+            {tab === 'logs' && filteredLogs.length > 0 && (
+              <button
+                type="button"
+                className="eb-btn-ghost"
+                style={{ padding: '5px 10px' }}
                 onClick={() => void handleCopyLogs()}
-                className="ml-1 inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:border-emerald-500/50 hover:text-emerald-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-emerald-300"
               >
                 {copiedLogs ? (
                   <>
-                    <Check className="h-3 w-3 text-emerald-500" />
+                    <Check className="h-3 w-3" style={{ color: 'var(--eb-live)' }} />
                     已复制
                   </>
                 ) : (
@@ -326,31 +353,379 @@ export function MonitorView({ error, connections: live, logs, onQuickAddRule, in
             )}
           </div>
         </div>
-        {copyFailed && <p role="alert" className="text-xs text-rose-600">复制失败，请手动选择日志内容。</p>}
-        <div className="max-h-72 select-text space-y-1.5 overflow-y-auto bg-slate-50 p-4 font-mono text-xs dark:bg-slate-950/70">
-          {filteredLogs.length === 0 ? (
-            <div className="text-slate-500">暂无匹配日志</div>
+
+        {/* Status / Coverage Hints */}
+        {hover && !manual && tab === 'active' && (
+          <div className="text-[11px]" style={{ color: 'var(--eb-ink-muted)' }}>
+            已暂停刷新 · 移开恢复
+          </div>
+        )}
+        {!connected && tab !== 'logs' && (
+          <div className="text-xs" style={{ color: 'var(--eb-ink-muted)' }}>
+            连接后即可实时透视请求与分流命中情况
+          </div>
+        )}
+        {issue && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center gap-2 rounded-lg px-3 py-2 text-xs"
+            style={{ background: 'var(--eb-danger-soft)', color: 'var(--eb-danger)' }}
+          >
+            <span>诊断数据读取失败 · {displayError(issue)}</span>
+            <button type="button" className="eb-btn-ghost" style={{ padding: '3px 9px' }} onClick={() => void refresh()}>
+              重试
+            </button>
+          </div>
+        )}
+        {tab === 'active' && error && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center gap-2 rounded-lg px-3 py-2 text-xs"
+            style={{ background: 'var(--eb-warn-soft)', color: 'var(--eb-warn)' }}
+          >
+            <span>
+              诊断数据读取失败 · 连接数据不可用：{displayError(error)} {lastOK && `上次成功 ${lastOK}`}
+            </span>
+            <button type="button" className="eb-btn-ghost" style={{ padding: '3px 9px' }} onClick={() => void retry()}>
+              重试
+            </button>
+          </div>
+        )}
+
+        {/* Tab 1: Active Connections Table */}
+        {tab === 'active' && !error && (
+          filteredActive.length === 0 ? (
+            <div className="py-10 text-center text-xs" style={{ color: 'var(--eb-ink-muted)' }}>
+              {displayedLive.length === 0
+                ? '暂无连接数据'
+                : `未找到匹配「${search.trim()}」的连接`}
+            </div>
           ) : (
-            filteredLogs.map((log, i) => (
-              <div key={`${log.time}-${i}`} className="flex gap-2.5 leading-relaxed">
-                <span className="shrink-0 text-slate-400 dark:text-slate-500">{log.time}</span>
-                <span
-                  className={`shrink-0 uppercase ${
-                    log.level === 'error'
-                      ? 'text-rose-600 dark:text-rose-400'
-                      : log.level === 'warn'
-                        ? 'text-amber-600 dark:text-amber-400'
-                        : 'text-emerald-600 dark:text-emerald-400'
-                  }`}
-                >
-                  [{log.source}]
-                </span>
-                <span className="break-all text-slate-800 dark:text-slate-200">{displayError(log.message)}</span>
+            <div
+              className="overflow-x-auto"
+              data-live={!frozen}
+              onMouseEnter={() => pause(manual, true)}
+              onMouseLeave={() => pause(manual, false)}
+            >
+              <table className="eb-table">
+                <thead>
+                  <tr>
+                    <th>应用</th>
+                    <th>目标地址</th>
+                    <th>规则</th>
+                    <th>去向</th>
+                    <th className="text-right">下载 / 上传</th>
+                    <th className="text-right">快捷分流</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredActive.map((c) => {
+                    const targetHost = validTarget(c.host) ? c.host : ''
+                    const isDirect = c.chain === 'direct'
+                    return (
+                      <tr key={c.id} onClick={() => setSelected(c)} className="cursor-pointer">
+                        <td className="font-semibold">
+                          <div className="flex items-center gap-1.5">
+                            {c.appIcon?.startsWith('data:image/png;base64,') ? (
+                              <img src={c.appIcon} width={15} height={15} alt="" className="shrink-0" />
+                            ) : (
+                              <Activity size={13} className="shrink-0 opacity-55" />
+                            )}
+                            <span className="max-w-[88px] truncate">{c.processName || '未知'}</span>
+                          </div>
+                        </td>
+                        <td className="max-w-[175px] truncate font-mono" title={c.host || c.destination}>
+                          <button type="button" className="max-w-[140px] truncate text-left align-bottom" onClick={() => setSelected(c)}>
+                            {c.host || c.destination || '未知目标'}
+                          </button>
+                          <span className="ml-1 text-[10px]" style={{ color: 'var(--eb-ink-muted)' }}>
+                            {c.network}
+                          </span>
+                        </td>
+                        <td className="max-w-[108px] truncate" title={c.rule || 'default'} style={{ color: 'var(--eb-ink-sub)' }}>{c.rule || 'default'}</td>
+                        <td className="whitespace-nowrap">
+                          <span className={isDirect ? 'eb-badge-direct' : 'eb-badge-proxy'} title={isDirect ? '直连' : `代理 · ${c.chain}`}>
+                            {isDirect ? '直连' : `代理 · ${c.chain}`}
+                          </span>
+                        </td>
+                        <td className="whitespace-nowrap text-right font-mono tabular-nums" style={{ color: 'var(--eb-ink-sub)' }}>
+                          {formatBytes(c.download)} / {formatBytes(c.upload)}
+                        </td>
+                        <td className="whitespace-nowrap text-right" onClick={(e) => e.stopPropagation()}>
+                          {targetHost && (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={addingKey === `${targetHost}:direct`}
+                                onClick={() => void handleQuickRule(targetHost, 'direct')}
+                                className="eb-btn-ghost"
+                                style={{ padding: '2px 7px', fontSize: '11px' }}
+                              >
+                                +白名单
+                              </button>
+                              <button
+                                type="button"
+                                disabled={addingKey === `${targetHost}:proxy`}
+                                onClick={() => void handleQuickRule(targetHost, 'proxy')}
+                                className="eb-btn-ghost"
+                                style={{ padding: '2px 7px', fontSize: '11px' }}
+                              >
+                                +黑名单
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )
+        )}
+
+        {/* Tab 2: Failed Connections Table */}
+        {tab === 'failed' && !issue && (
+          connected && !failed?.available ? (
+            <div className="py-10 text-center text-xs" style={{ color: 'var(--eb-ink-muted)' }}>
+              {!failed && app?.GetFailedConnections ? '正在读取…' : '失败日志采集不可用'}
+            </div>
+          ) : filteredFailed.length === 0 ? (
+            <div className="py-10 text-center text-xs" style={{ color: 'var(--eb-ink-muted)' }}>
+              暂无失败请求
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="eb-table">
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>目标地址</th>
+                    <th>状态</th>
+                    <th>原因说明</th>
+                    <th className="text-right">快捷分流</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredFailed.map((c) => {
+                    const targetHost = validTarget(c.host) ? c.host : ''
+                    return (
+                      <tr key={c.id} onClick={() => setSelected(c)} className="cursor-pointer">
+                        <td className="font-mono" style={{ color: 'var(--eb-ink-muted)' }}>
+                          {c.start || '—'}
+                        </td>
+                        <td className="font-mono">
+                          <button type="button" className="text-left" onClick={() => setSelected(c)}>
+                            {c.host || c.destination || '未知目标'}
+                          </button>
+                        </td>
+                        <td>
+                          <span className="eb-badge-err">连接失败</span>
+                        </td>
+                        <td style={{ color: 'var(--eb-ink-sub)' }}>{c.failReason || '未知原因'}</td>
+                        <td className="text-right" onClick={(e) => e.stopPropagation()}>
+                          {targetHost && (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={addingKey === `${targetHost}:direct`}
+                                onClick={() => void handleQuickRule(targetHost, 'direct')}
+                                className="eb-btn-ghost"
+                                style={{ padding: '2px 7px', fontSize: '11px' }}
+                              >
+                                +白名单
+                              </button>
+                              <button
+                                type="button"
+                                disabled={addingKey === `${targetHost}:proxy`}
+                                onClick={() => void handleQuickRule(targetHost, 'proxy')}
+                                className="eb-btn-ghost"
+                                style={{ padding: '2px 7px', fontSize: '11px' }}
+                              >
+                                +黑名单
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )
+        )}
+
+        {/* Tab 3: DNS Query Table */}
+        {tab === 'dns' && !issue && (
+          !dns?.available ? (
+            <div className="py-10 text-center text-xs" style={{ color: 'var(--eb-ink-muted)' }}>
+              {app?.GetDnsRecords && !dns ? '正在读取…' : 'DNS 日志采集不可用'}
+            </div>
+          ) : matchingDns.length === 0 ? (
+            <div className="py-10 text-center text-xs" style={{ color: 'var(--eb-ink-muted)' }}>
+              暂无 DNS 记录
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="eb-table">
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>域名</th>
+                    <th>类型</th>
+                    <th>解析结果</th>
+                    <th className="text-right">耗时</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {matchingDns.map((d) => (
+                    <tr key={d.id}>
+                      <td className="font-mono" style={{ color: 'var(--eb-ink-muted)' }}>
+                        {d.time}
+                      </td>
+                      <td className="font-mono font-semibold">{d.domain}</td>
+                      <td>
+                        <span className="eb-badge-direct">{d.qtype || '未知'}</span>
+                      </td>
+                      <td className="break-all font-mono" style={{ color: d.status === 'error' ? 'var(--eb-danger)' : 'var(--eb-ink-sub)' }}>
+                        {d.status === 'error' ? d.error : d.answers.join('、')}
+                      </td>
+                      <td className="text-right font-mono tabular-nums" style={{ color: 'var(--eb-ink-muted)' }}>
+                        {d.latencyMs != null ? `${d.latencyMs} ms` : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        )}
+
+        {/* Tab 4: Runtime Logs */}
+        {tab === 'logs' && (
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="eb-seg" role="group" aria-label="日志级别">
+                {(
+                  [
+                    { id: 'all', label: '全部' },
+                    { id: 'info', label: 'INFO' },
+                    { id: 'warn', label: 'WARN' },
+                    { id: 'error', label: 'ERROR' },
+                  ] as const
+                ).map((lv) => (
+                  <button
+                    key={lv.id}
+                    type="button"
+                    aria-pressed={logLevelFilter === lv.id}
+                    onClick={() => setLogLevelFilter(lv.id)}
+                  >
+                    {lv.label}
+                  </button>
+                ))}
               </div>
-            ))
+              {copyFailed && (
+                <p role="alert" className="text-xs" style={{ color: 'var(--eb-danger)' }}>
+                  复制失败，请手动选择日志内容。
+                </p>
+              )}
+            </div>
+
+            <div
+              className="max-h-80 select-text space-y-1.5 overflow-y-auto rounded-xl border p-3.5 font-mono text-xs"
+              style={{ background: 'var(--eb-surface)', borderColor: 'var(--eb-border)' }}
+            >
+              {filteredLogs.length === 0 ? (
+                <div style={{ color: 'var(--eb-ink-muted)' }}>暂无匹配日志</div>
+              ) : (
+                filteredLogs.map((log, i) => (
+                  <div key={`${log.time}-${i}`} className="flex gap-2.5 leading-relaxed">
+                    <span className="shrink-0" style={{ color: 'var(--eb-ink-muted)' }}>
+                      {log.time}
+                    </span>
+                    <span
+                      className="shrink-0 uppercase font-semibold"
+                      style={{
+                        color:
+                          log.level === 'error'
+                            ? 'var(--eb-danger)'
+                            : log.level === 'warn'
+                              ? 'var(--eb-warn)'
+                              : 'var(--eb-live)',
+                      }}
+                    >
+                      [{log.source}]
+                    </span>
+                    <span className="break-all" style={{ color: 'var(--eb-ink)' }}>
+                      {displayError(log.message)}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Connection Detail Slide-over Drawer */}
+      {selected && (
+        <aside
+          className="fixed inset-y-0 right-0 z-40 w-96 space-y-3 overflow-auto break-all border-l p-6 text-sm shadow-2xl"
+          style={{
+            background: 'var(--eb-surface)',
+            borderColor: 'var(--eb-border-strong)',
+            color: 'var(--eb-ink)',
+          }}
+          role="dialog"
+          aria-label="连接详情"
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="font-bold">{selected.host || '未知目标'}</h3>
+            <button data-dismiss className="eb-btn-ghost" onClick={() => setSelected(undefined)}>
+              关闭详情
+            </button>
+          </div>
+          <div className="space-y-1.5 text-xs" style={{ color: 'var(--eb-ink-sub)' }}>
+            <p>
+              目标 <span className="font-mono" style={{ color: 'var(--eb-ink)' }}>{selected.destination}</span> ·{' '}
+              {selected.network || '未知协议'}
+            </p>
+            <p>
+              规则 <span style={{ color: 'var(--eb-ink)' }}>{selected.rule || '未知'}</span> {selected.rulePayload}
+            </p>
+            <p>
+              出站链 <span style={{ color: 'var(--eb-ink)' }}>{selected.chain || '未知'}</span>
+            </p>
+            <p>
+              进程 <span style={{ color: 'var(--eb-ink)' }}>{selected.processName || '未知'}</span>{' '}
+              {selected.processPath}
+            </p>
+            <p>开始 {selected.start}</p>
+            <p className="font-mono">
+              上传 {formatBytes(selected.upload)} · 下载 {formatBytes(selected.download)}
+            </p>
+            <p>
+              {selected.failReason} · {selected.source === 'log' ? '内核日志' : '连接快照'}
+            </p>
+          </div>
+          {validTarget(selected.host) && (
+            <div className="flex gap-2 pt-2">
+              {(['direct', 'proxy'] as const).map((a) => (
+                <button
+                  key={a}
+                  type="button"
+                  disabled={!!addingKey}
+                  className="eb-btn-ghost"
+                  onClick={() => void handleQuickRule(selected.host, a)}
+                >
+                  {a === 'direct' ? '+白名单' : '+黑名单'}
+                </button>
+              ))}
+            </div>
           )}
-        </div>
-      </div>)}
+        </aside>
+      )}
     </div>
   )
 }

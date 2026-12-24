@@ -2,10 +2,8 @@ import { TrafficDestinations } from './TrafficDestinations'
 import { useMemo, useState } from 'react'
 import {
   AlertTriangle,
-  BarChart3,
-  Calendar,
+  ArrowLeft,
   Folder,
-  Info,
   RefreshCw,
   Trash2,
   X,
@@ -27,6 +25,7 @@ interface Props {
   onRefreshHistory: () => Promise<void>
   onResetHistory: () => Promise<boolean>
   onResetGroupHistory: (groupId: string, groupName: string) => Promise<boolean>
+  onBack?: () => void
 }
 
 type ClearTarget = { kind: 'all' } | { kind: 'group'; id: string; name: string } | null
@@ -83,18 +82,52 @@ const scopeKey = 'elevenbox.traffic.scope'
 
 function TrafficInfo({ partial, ranks }: { partial: boolean; ranks: boolean }) {
   const [open, setOpen] = useState(false)
-  return <div className="relative" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}
-    onBlur={() => setOpen(false)} onKeyDown={e => { if (e.key === 'Escape') setOpen(false) }}>
-    <button type="button" className="flex p-1 text-slate-500 dark:text-slate-400"
-      aria-label="流量统计说明" aria-expanded={open} aria-describedby={open ? 'traffic-help' : undefined}
-      onFocus={e => { if (e.target.matches(':focus-visible')) setOpen(true) }}
-      onClick={() => setOpen(true)}><Info size={16} /></button>
-    {open && <div id="traffic-help" role="tooltip" className="absolute -left-24 top-full z-30 w-72 rounded-xl border border-slate-200 bg-white p-3 text-xs leading-5 text-slate-700 shadow-lg dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
-      仅统计经过 sing-box 内核的流量，统计结果不等同于套餐账单。未归属流量不计入代理。
-      {partial && <p>部分历史仅有总量，代理统计与流量去向只包含有明细的记录。</p>}
-      {ranks && <p>所选时段缺少部分代理榜明细，应用和域名的代理排行仅统计升级后采集的数据。</p>}
-    </div>}
-  </div>
+  return (
+    <div
+      className="relative inline-flex"
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+      onBlur={() => setOpen(false)}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') setOpen(false)
+      }}
+    >
+      <button
+        type="button"
+        aria-label="流量统计说明"
+        aria-expanded={open}
+        aria-describedby={open ? 'traffic-help' : undefined}
+        onFocus={(e) => {
+          if (e.target.matches(':focus-visible')) setOpen(true)
+        }}
+        onClick={() => setOpen((v) => !v)}
+        className="flex size-[18px] items-center justify-center rounded-full border text-[11px] font-bold transition"
+        style={{
+          borderColor: 'var(--eb-border-strong)',
+          background: 'var(--eb-surface)',
+          color: 'var(--eb-ink-sub)',
+        }}
+      >
+        ?
+      </button>
+      {open && (
+        <div
+          id="traffic-help"
+          role="tooltip"
+          className="absolute left-0 top-full z-30 mt-1.5 w-72 rounded-xl border p-3 text-xs leading-5 shadow-xl"
+          style={{
+            background: 'var(--eb-surface)',
+            borderColor: 'var(--eb-border-strong)',
+            color: 'var(--eb-ink-sub)',
+          }}
+        >
+          仅统计经过 sing-box 内核的流量，统计结果不等同于套餐账单。未归属流量不计入代理。
+          {partial && <p className="mt-1">部分历史仅有总量，代理统计与流量去向只包含有明细的记录。</p>}
+          {ranks && <p className="mt-1">所选时段缺少部分代理榜明细，应用和域名的代理排行仅统计升级后采集的数据。</p>}
+        </div>
+      )}
+    </div>
+  )
 }
 
 export function DailyTrafficCard({
@@ -103,22 +136,31 @@ export function DailyTrafficCard({
   onRefreshHistory,
   onResetHistory,
   onResetGroupHistory,
+  onBack,
 }: Props) {
   const [proxyOnly, setProxyOnly] = useState(() => {
-    try { return localStorage.getItem(scopeKey) !== 'all' } catch { return true }
+    try {
+      return localStorage.getItem(scopeKey) !== 'all'
+    } catch {
+      return true
+    }
   })
   const [ranksIncomplete, setRanksIncomplete] = useState(false)
   function changeScope(proxy: boolean) {
     setProxyOnly(proxy)
-    try { localStorage.setItem(scopeKey, proxy ? 'proxy' : 'all') } catch { /* Session only */ }
+    try {
+      localStorage.setItem(scopeKey, proxy ? 'proxy' : 'all')
+    } catch {
+      /* Session only */
+    }
   }
   const [period, setPeriod] = useState<TrafficPeriod>('this_month')
   const [dimension, setDimension] = useState<string>('all')
   const [refreshing, setRefreshing] = useState(false)
   const [clearTarget, setClearTarget] = useState<ClearTarget>(null)
   const [clearing, setClearing] = useState(false)
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null)
 
-  // Always resolve latest group name from subscriptions first so group renames propagate immediately
   const subNameMap = useMemo(() => {
     const map = new Map<string, string>()
     subscriptions.forEach((s) => map.set(s.id, s.name))
@@ -130,9 +172,7 @@ export function DailyTrafficCard({
     history.forEach((rec) => {
       if (!rec.byGroup) return
       Object.entries(rec.byGroup).forEach(([id, b]) => {
-        if (b.upload > 0 || b.download > 0) {
-          set.add(id)
-        }
+        if (b.upload > 0 || b.download > 0) set.add(id)
       })
     })
     return set
@@ -156,7 +196,11 @@ export function DailyTrafficCard({
     dimension === 'all' || groupOptions.some((g) => g.id === dimension) ? dimension : 'all'
 
   const {
-    fullTotal, partial, unavailable, todayUnavailable, todayPartial,
+    fullTotal,
+    partial,
+    unavailable,
+    todayUnavailable,
+    todayPartial,
     bars,
     periodLabel,
     periodSubtitle,
@@ -168,15 +212,14 @@ export function DailyTrafficCard({
   } = useMemo(() => {
     const now = new Date()
     const curYear = now.getFullYear()
-    const curMonth = now.getMonth() // 0-11
-    const curQuarter = Math.floor(curMonth / 3) // 0-3
+    const curMonth = now.getMonth()
+    const curQuarter = Math.floor(curMonth / 3)
     const todayKey = formatDateKey(now)
     const curMonthPrefix = `${curYear}-${pad2(curMonth + 1)}`
 
     const byDate = new Map<string, DailyTrafficRecord>()
     history.forEach((r) => byDate.set(r.date, r))
 
-    // Today's total for active dimension
     const todayStats = getRecordTrafficForDim(byDate.get(todayKey), effectiveDim, proxyOnly)
     const todaySum = todayStats.up + todayStats.down
 
@@ -194,7 +237,7 @@ export function DailyTrafficCard({
         const { up, down } = getRecordTrafficForDim(rec, effectiveDim, proxyOnly)
         series.push({
           key,
-          label: offset === 0 ? '今天' : key.slice(5),
+          label: offset === 0 ? '今日' : key.slice(5),
           tooltipTitle: key,
           isCurrent: offset === 0,
           upload: up,
@@ -232,7 +275,7 @@ export function DailyTrafficCard({
         period === 'this_quarter' ? curYear : curQuarter === 0 ? curYear - 1 : curYear
       const targetQuarter =
         period === 'this_quarter' ? curQuarter : curQuarter === 0 ? 3 : curQuarter - 1
-      const startMonth = targetQuarter * 3 // 0, 3, 6, 9
+      const startMonth = targetQuarter * 3
       subtitle = `${targetYear}年 Q${targetQuarter + 1}（${startMonth + 1}月~${startMonth + 3}月）`
 
       for (let m = startMonth; m < startMonth + 3; m++) {
@@ -259,7 +302,6 @@ export function DailyTrafficCard({
         })
       }
     } else {
-      // this_year: 12 monthly buckets
       subtitle = `${curYear}年 全年`
       for (let m = 0; m < 12; m++) {
         const prefix = `${curYear}-${pad2(m + 1)}`
@@ -289,7 +331,6 @@ export function DailyTrafficCard({
     const pUpload = series.reduce((acc, b) => acc + b.upload, 0)
     const pDownload = series.reduce((acc, b) => acc + b.download, 0)
 
-    // Aggregate per-group distribution over the selected period
     const groupTotals = new Map<string, { name: string; total: number }>()
     matchingRecords.forEach((rec) => {
       if (!rec.byGroup) return
@@ -360,10 +401,10 @@ export function DailyTrafficCard({
     setClearing(true)
     try {
       if (clearTarget.kind === 'all') {
-        if (!await onResetHistory()) return
+        if (!(await onResetHistory())) return
         setDimension('all')
       } else {
-        if (!await onResetGroupHistory(clearTarget.id, clearTarget.name)) return
+        if (!(await onResetGroupHistory(clearTarget.id, clearTarget.name))) return
         if (dimension === clearTarget.id && !subNameMap.has(clearTarget.id)) {
           setDimension('all')
         }
@@ -374,37 +415,47 @@ export function DailyTrafficCard({
     }
   }
 
+  const isMonthly = period === 'this_quarter' || period === 'last_quarter' || period === 'this_year'
+
   return (
-    <div className="space-y-4 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/60 dark:shadow-none">
-      {/* Header Row: Title + Local Persistence Hint + Separate Refresh & Clear Actions */}
+    <div className="eb-enter flex flex-col gap-3.5">
+      {/* Header Row */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <BarChart3 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-          <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h2 className="text-[18px] font-bold tracking-tight" style={{ color: 'var(--eb-ink)' }}>
             流量使用统计
-          </span>
+          </h2>
           <TrafficInfo partial={partial || todayPartial} ranks={ranksIncomplete} />
-          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+          <span
+            className="rounded-md px-2 py-0.5 text-[11px] font-medium"
+            style={{ background: 'var(--eb-surface-3)', color: 'var(--eb-ink-sub)' }}
+          >
             {periodSubtitle}
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div role="group" aria-label="统计范围" className="flex rounded-xl border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-950">
-            {[true, false].map(proxy => <button type="button" key={String(proxy)} aria-pressed={proxyOnly === proxy}
-              onClick={() => changeScope(proxy)}
-              className="rounded-lg px-4 py-1.5 text-sm font-medium text-slate-600 aria-pressed:bg-[var(--eb-accent)] aria-pressed:text-white dark:text-slate-300 dark:aria-pressed:text-slate-950">
-              {proxy ? '仅代理' : '全部流量'}
-            </button>)}
+          <div role="group" aria-label="统计范围" className="eb-seg">
+            {[true, false].map((proxy) => (
+              <button
+                type="button"
+                key={String(proxy)}
+                aria-pressed={proxyOnly === proxy}
+                onClick={() => changeScope(proxy)}
+              >
+                {proxy ? '仅代理' : '全部流量'}
+              </button>
+            ))}
           </div>
+
           <button
             type="button"
             disabled={refreshing}
             onClick={() => void handleRefreshClick()}
-            title="立即刷新本地保存的流量统计数据（不会清空任何记录）"
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-emerald-500/50 hover:text-emerald-700 disabled:opacity-60 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300 dark:hover:text-emerald-300"
+            title="立即刷新本地保存的流量统计数据"
+            className="eb-btn-ghost"
           >
-            <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin text-emerald-500' : ''}`} />
+            <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} />
             刷新
           </button>
 
@@ -419,7 +470,7 @@ export function DailyTrafficCard({
                 })
               }
               title={`单独清空分组「${activeGroupOption.name}」的流量统计`}
-              className="inline-flex items-center gap-1 rounded-lg border border-amber-300/80 bg-amber-50/80 px-2.5 py-1 text-xs font-medium text-amber-700 transition hover:bg-amber-100 dark:border-amber-500/35 dark:bg-amber-500/10 dark:text-amber-300 dark:hover:bg-amber-500/20"
+              className="eb-btn-ghost"
             >
               <Trash2 className="h-3 w-3" />
               清空本组
@@ -431,63 +482,77 @@ export function DailyTrafficCard({
               type="button"
               onClick={() => setClearTarget({ kind: 'all' })}
               title="清空本地保存的全部历史流量统计"
-              className="inline-flex items-center gap-1 rounded-lg border border-rose-200/80 bg-rose-50/70 px-2.5 py-1 text-xs font-medium text-rose-600 transition hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:bg-rose-500/20"
+              className="eb-btn-danger"
+              style={{ padding: '5px 11px' }}
             >
               <Trash2 className="h-3 w-3" />
               清空全部
             </button>
           )}
+
+          {onBack && (
+            <button type="button" onClick={onBack} className="eb-btn-ghost">
+              <ArrowLeft className="h-3.5 w-3.5" />
+              返回总览
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Period Selector + Group Dimension Filter */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-100 pb-3 dark:border-slate-800/80">
-        {/* Time Period Switcher */}
-        <div className="flex flex-wrap items-center gap-1">
-          <Calendar className="mr-1 h-3.5 w-3.5 text-slate-400" />
-          {PERIOD_OPTIONS.map((opt) => {
-            const active = period === opt.id
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setPeriod(opt.id)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                  active
-                    ? 'eb-selected'
-                    : 'bg-slate-100/80 text-slate-600 hover:bg-slate-200/80 hover:text-slate-900 dark:bg-slate-800/70 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
-                }`}
-              >
-                {opt.label}
-              </button>
-            )
-          })}
+      {/* Period & Group Filter Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="eb-seg flex-wrap" role="group" aria-label="统计周期">
+          {PERIOD_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              aria-pressed={period === opt.id}
+              onClick={() => setPeriod(opt.id)}
+            >
+              {opt.label}
+            </button>
+          ))}
         </div>
 
-        {/* Group Dimension Switcher */}
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => setDimension('all')}
-            className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-              effectiveDim === 'all'
-                ? 'eb-selected'
-                : 'border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400 dark:hover:text-slate-100'
+            aria-pressed={effectiveDim === 'all'}
+            className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+              effectiveDim === 'all' ? 'eb-selected' : ''
             }`}
+            style={
+              effectiveDim === 'all'
+                ? undefined
+                : {
+                    background: 'var(--eb-surface-2)',
+                    borderColor: 'var(--eb-border)',
+                    color: 'var(--eb-ink-sub)',
+                  }
+            }
           >
             全部维度
           </button>
           {groupOptions.map((g) => {
             const hasTraffic = groupIdsWithTraffic.has(g.id)
+            const active = effectiveDim === g.id
             return (
               <div
                 key={g.id}
                 onClick={() => setDimension(g.id)}
-                className={`group inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-                  effectiveDim === g.id
-                    ? 'eb-selected'
-                    : 'border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400 dark:hover:text-slate-100'
+                className={`group inline-flex cursor-pointer items-center gap-1 rounded-full border px-3 py-1 text-xs font-medium transition ${
+                  active ? 'eb-selected' : ''
                 }`}
+                style={
+                  active
+                    ? undefined
+                    : {
+                        background: 'var(--eb-surface-2)',
+                        borderColor: 'var(--eb-border)',
+                        color: 'var(--eb-ink-sub)',
+                      }
+                }
               >
                 <Folder className="h-3 w-3 opacity-75" />
                 <span>{g.name}</span>
@@ -499,7 +564,7 @@ export function DailyTrafficCard({
                       setClearTarget({ kind: 'group', id: g.id, name: g.name })
                     }}
                     title={`删除分组「${g.name}」的流量统计`}
-                    className="ml-0.5 rounded p-0.5 text-slate-400 transition hover:bg-rose-100 hover:text-rose-600 dark:hover:bg-rose-500/20 dark:hover:text-rose-300"
+                    className="ml-0.5 rounded-full p-0.5 opacity-65 transition hover:opacity-100"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -510,95 +575,137 @@ export function DailyTrafficCard({
         </div>
       </div>
 
-      {/* Summary KPI Row */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4" aria-label="流量汇总">
-        <div className="rounded-xl bg-[var(--eb-card)] px-3.5 py-2.5">
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">{periodLabel}合计</div>
-          <div className="mt-0.5 font-mono text-lg font-semibold text-slate-900 dark:text-slate-100">
+      {/* 4 KPI Summary Tiles */}
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4" aria-label="流量汇总">
+        <div className="eb-card" style={{ padding: '12px 15px' }}>
+          <div className="text-[11.5px]" style={{ color: 'var(--eb-ink-muted)' }}>
+            {periodLabel}合计
+          </div>
+          <div className="mt-0.5 font-mono text-[18px] font-bold tabular-nums" style={{ color: 'var(--eb-ink)' }}>
             {proxyOnly && unavailable ? '—' : formatBytes(periodTotal)}
           </div>
         </div>
-        <div className="rounded-xl bg-slate-50 px-3.5 py-2.5 dark:bg-slate-950/60">
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">{periodLabel}下载</div>
-          <div className="mt-0.5 font-mono text-lg font-semibold text-emerald-600 dark:text-emerald-400">
+        <div className="eb-card" style={{ padding: '12px 15px' }}>
+          <div className="text-[11.5px]" style={{ color: 'var(--eb-ink-muted)' }}>
+            {periodLabel}下载
+          </div>
+          <div className="mt-0.5 font-mono text-[18px] font-bold tabular-nums eb-down">
             {proxyOnly && unavailable ? '—' : formatBytes(periodDownload)}
           </div>
         </div>
-        <div className="rounded-xl bg-slate-50 px-3.5 py-2.5 dark:bg-slate-950/60">
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">{periodLabel}上传</div>
-          <div className="mt-0.5 font-mono text-lg font-semibold text-sky-600 dark:text-sky-400">
+        <div className="eb-card" style={{ padding: '12px 15px' }}>
+          <div className="text-[11.5px]" style={{ color: 'var(--eb-ink-muted)' }}>
+            {periodLabel}上传
+          </div>
+          <div className="mt-0.5 font-mono text-[18px] font-bold tabular-nums eb-up">
             {proxyOnly && unavailable ? '—' : formatBytes(periodUpload)}
           </div>
         </div>
-        <div className="rounded-xl bg-slate-50 px-3.5 py-2.5 dark:bg-slate-950/60">
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">今日合计</div>
-          <div className="mt-0.5 font-mono text-lg font-semibold text-slate-900 dark:text-slate-100">
+        <div className="eb-card" style={{ padding: '12px 15px' }}>
+          <div className="text-[11.5px]" style={{ color: 'var(--eb-ink-muted)' }}>
+            今日合计
+          </div>
+          <div className="mt-0.5 font-mono text-[18px] font-bold tabular-nums" style={{ color: 'var(--eb-ink)' }}>
             {proxyOnly && todayUnavailable ? '—' : formatBytes(todayTotal)}
           </div>
         </div>
       </div>
 
-      {/* Adaptive Stacked Bar Chart */}
-      <div key={period + effectiveDim} className="eb-enter space-y-1.5">
+      {/* Stacked Trend Bar Chart + Group Distribution */}
+      <div key={period + effectiveDim} className="eb-card eb-enter flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="text-[13px] font-semibold" style={{ color: 'var(--eb-ink)' }}>
+              {isMonthly ? `月度流量分析（${periodLabel}）` : `每日流量分析（${periodLabel}）`}
+            </span>
+            <span className="text-[11.5px]" style={{ color: 'var(--eb-ink-muted)' }}>
+              悬停柱条查看下载 / 上传明细
+            </span>
+          </div>
+          <div className="flex items-center gap-3.5 text-[11.5px]" style={{ color: 'var(--eb-ink-sub)' }}>
+            <span className="inline-flex items-center gap-1.5">
+              <i className="inline-block size-2 rounded-[2px]" style={{ background: 'var(--eb-down)' }} />
+              下载
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <i className="inline-block size-2 rounded-[2px]" style={{ background: 'var(--eb-up)', opacity: 0.65 }} />
+              上传
+            </span>
+          </div>
+        </div>
+
         <div
-          className={`flex items-end pt-2 ${
-            isDenseDaily ? 'gap-1' : bars.length <= 3 ? 'justify-around gap-6 px-6' : 'gap-2'
+          className={`flex h-[132px] items-end border-b pb-1 pt-5 ${
+            isDenseDaily ? 'gap-1' : bars.length <= 3 ? 'justify-around gap-8 px-10' : 'gap-2.5'
           }`}
+          style={{ borderColor: 'var(--eb-border)' }}
         >
           {bars.map((b) => {
-            const totalPct =
-              b.total > 0 ? Math.max(8, Math.round((b.total / maxBarTotal) * 100)) : 4
+            const totalPct = b.total > 0 ? Math.max(8, Math.round((b.total / maxBarTotal) * 100)) : 4
             const downShare = b.total > 0 ? (b.download / b.total) * 100 : 100
             const upShare = 100 - downShare
+            const isHovered = hoveredKey === b.key
 
             return (
               <div
                 key={b.key}
+                onMouseEnter={() => setHoveredKey(b.key)}
+                onMouseLeave={() => setHoveredKey((prev) => (prev === b.key ? null : prev))}
                 title={`${b.tooltipTitle}\n合计：${formatBytes(b.total)}\n下载：${formatBytes(b.download)}\n上传：${formatBytes(b.upload)}`}
-                className="group flex min-w-0 flex-1 flex-col items-center gap-1.5"
+                className="relative flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1.5"
               >
-                {!isDenseDaily && (
-                  <div className="h-4 truncate font-mono text-[10px] text-slate-500 opacity-85 transition group-hover:font-semibold group-hover:text-slate-900 dark:text-slate-400 dark:group-hover:text-slate-100">
-                    {b.total > 0 ? formatBytes(b.total) : '0 B'}
+                {isHovered && (
+                  <div
+                    className="pointer-events-none absolute -top-2 left-1/2 z-20 -translate-x-1/2 -translate-y-full whitespace-nowrap rounded-lg px-2.5 py-1 font-mono text-[11px] font-medium shadow-lg"
+                    style={{ background: 'var(--eb-act-bg)', color: 'var(--eb-act-ink)' }}
+                  >
+                    {b.tooltipTitle} · ↓ {formatBytes(b.download)} / ↑ {formatBytes(b.upload)}
                   </div>
                 )}
 
                 <div
-                  className={`flex h-24 w-full items-end rounded-lg bg-slate-100/90 dark:bg-slate-950/80 ${
+                  className={`flex w-full flex-1 items-end justify-center ${
                     isDenseDaily
-                      ? 'max-w-[20px] p-0.5'
+                      ? 'max-w-[18px]'
                       : bars.length <= 3
-                        ? 'max-w-[56px] p-1'
-                        : 'max-w-[38px] p-1'
+                        ? 'max-w-[44px]'
+                        : 'max-w-[28px]'
                   }`}
                 >
                   <div
-                    style={{ height: `${totalPct}%` }}
-                    className="flex w-full flex-col overflow-hidden rounded-sm transition-all duration-300"
+                    style={{
+                      height: `${totalPct}%`,
+                      background: 'var(--eb-surface-3)',
+                    }}
+                    className="flex w-full flex-col justify-end overflow-hidden rounded-t-[5px] rounded-b-[2px] transition-transform duration-150"
                   >
                     {b.total > 0 ? (
                       <>
                         <div
-                          style={{ height: `${upShare}%` }}
-                          className="w-full bg-sky-400/90 dark:bg-sky-400"
+                          style={{ height: `${upShare}%`, background: 'var(--eb-up)', opacity: 0.55 }}
+                          className="w-full"
                         />
                         <div
-                          style={{ height: `${downShare}%` }}
-                          className="w-full bg-emerald-500 dark:bg-emerald-400"
+                          style={{
+                            height: `${downShare}%`,
+                            background: 'var(--eb-down)',
+                            opacity: b.isCurrent ? 1 : 0.86,
+                          }}
+                          className="w-full"
                         />
                       </>
                     ) : (
-                      <div className="h-full w-full bg-slate-200 dark:bg-slate-800" />
+                      <div className="h-full w-full" style={{ background: 'var(--eb-surface-3)' }} />
                     )}
                   </div>
                 </div>
 
                 <div
-                  className={`h-4 text-[10px] sm:text-[11px] ${
-                    b.isCurrent
-                      ? 'font-semibold text-emerald-600 dark:text-emerald-400'
-                      : 'text-slate-500 dark:text-slate-400'
-                  }`}
+                  className="h-4 font-mono text-[10.5px] whitespace-nowrap"
+                  style={{
+                    color: b.isCurrent ? 'var(--eb-ink)' : 'var(--eb-ink-muted)',
+                    fontWeight: b.isCurrent ? 700 : 400,
+                  }}
                 >
                   {b.showAxisLabel ? b.label : ''}
                 </div>
@@ -607,44 +714,29 @@ export function DailyTrafficCard({
           })}
         </div>
 
-        <div className="flex items-center justify-between text-[11px] text-slate-400">
-          <span>悬停柱状图可查看精确上传/下载明细</span>
-          <span className="flex items-center gap-3">
-            <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full bg-emerald-500" />
-              下载
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full bg-sky-400" />
-              上传
-            </span>
-          </span>
-        </div>
-      </div>
-
-      {/* Period Group Distribution Breakdown (when viewing All dimension) */}
-      {effectiveDim === 'all' && groupBreakdown.length > 0 && periodTotal > 0 && (
-        <div className="space-y-2 border-t border-slate-100 pt-3 dark:border-slate-800/80">
-          <div className="text-xs font-medium text-slate-600 dark:text-slate-400">
-            {periodLabel}各分组流量占比
-          </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        {/* Group Distribution Bars */}
+        {effectiveDim === 'all' && groupBreakdown.length > 0 && periodTotal > 0 && (
+          <div className="grid grid-cols-1 gap-2.5 pt-1 sm:grid-cols-2">
             {groupBreakdown.map((g) => {
               const pct = Math.max(1, Math.round((g.total / periodTotal) * 100))
               return (
                 <div
                   key={g.id}
                   onClick={() => setDimension(g.id)}
-                  className="group flex cursor-pointer flex-col gap-1 rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2 text-left transition hover:border-emerald-500/40 dark:border-slate-800/80 dark:bg-slate-950/50"
+                  className="flex cursor-pointer flex-col gap-1.5 rounded-[10px] border px-3 py-2.5 text-xs transition"
+                  style={{
+                    background: 'var(--eb-surface)',
+                    borderColor: 'var(--eb-border)',
+                  }}
                 >
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="flex min-w-0 items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
-                      <Folder className="h-3 w-3 shrink-0 text-emerald-500" />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex min-w-0 items-center gap-1.5 font-semibold" style={{ color: 'var(--eb-ink)' }}>
+                      <Folder className="h-3 w-3 shrink-0 opacity-65" />
                       <span className="truncate">{g.name}</span>
                     </span>
                     <div className="flex shrink-0 items-center gap-1.5">
-                      <span className="font-mono text-slate-600 dark:text-slate-300">
-                        {formatBytes(g.total)} ({pct}%)
+                      <span className="font-mono text-[11.5px] tabular-nums" style={{ color: 'var(--eb-ink-sub)' }}>
+                        {formatBytes(g.total)} · {pct}%
                       </span>
                       <button
                         type="button"
@@ -653,43 +745,64 @@ export function DailyTrafficCard({
                           setClearTarget({ kind: 'group', id: g.id, name: g.name })
                         }}
                         title={`单独删除分组「${g.name}」的流量统计`}
-                        className="rounded p-1 text-slate-400 transition hover:bg-rose-100 hover:text-rose-600 dark:hover:bg-rose-500/20 dark:hover:text-rose-300"
+                        className="rounded p-0.5 opacity-60 transition hover:opacity-100"
+                        style={{ color: 'var(--eb-ink-sub)' }}
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
                     </div>
                   </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                  <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ background: 'var(--eb-surface-3)' }}>
                     <div
-                      style={{ width: `${pct}%` }}
-                      className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-sky-400"
+                      style={{ width: `${pct}%`, background: 'var(--eb-down)', opacity: 0.85 }}
+                      className="h-full rounded-full"
                     />
                   </div>
                 </div>
               )
             })}
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
-      <TrafficDestinations key={period + ':' + effectiveDim} period={period} group={effectiveDim} history={history} total={fullTotal} proxyOnly={proxyOnly} onIncomplete={setRanksIncomplete} />
+      {/* Bottom Split: Destinations Donut + Top 10 */}
+      <TrafficDestinations
+        key={period + ':' + effectiveDim}
+        period={period}
+        group={effectiveDim}
+        history={history}
+        total={fullTotal}
+        proxyOnly={proxyOnly}
+        partial={partial || todayPartial}
+        onIncomplete={setRanksIncomplete}
+      />
 
-      {/* Confirmation Modal for Clearing All or Single Group Traffic History */}
+      {/* Confirmation Modal */}
       {clearTarget && (
-        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-6 backdrop-blur-sm dark:bg-slate-950/80">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-6 backdrop-blur-xs"
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border p-5 shadow-2xl"
+            style={{ background: 'var(--eb-surface)', borderColor: 'var(--eb-border-strong)' }}
+          >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400">
+                <div
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
+                  style={{ background: 'var(--eb-danger-soft)', color: 'var(--eb-danger)' }}
+                >
                   <AlertTriangle className="h-5 w-5" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  <h3 className="text-sm font-semibold" style={{ color: 'var(--eb-ink)' }}>
                     {clearTarget.kind === 'group'
                       ? `确认删除分组「${clearTarget.name}」的流量统计？`
                       : '确认清空所有流量统计数据？'}
                   </h3>
-                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  <p className="mt-0.5 text-xs" style={{ color: 'var(--eb-ink-muted)' }}>
                     此操作无法撤销
                   </p>
                 </div>
@@ -697,25 +810,35 @@ export function DailyTrafficCard({
               <button
                 type="button"
                 disabled={clearing}
-                data-dismiss onClick={() => setClearTarget(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                data-dismiss
+                onClick={() => setClearTarget(null)}
+                className="rounded-lg p-1"
+                style={{ color: 'var(--eb-ink-muted)' }}
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <p className="mt-3 rounded-xl border border-rose-200/70 bg-rose-50/60 p-3 text-xs leading-relaxed text-rose-700 dark:border-rose-500/25 dark:bg-rose-500/10 dark:text-rose-200">
+            <p
+              className="mt-3 rounded-xl border p-3 text-xs leading-relaxed"
+              style={{
+                background: 'var(--eb-danger-soft)',
+                borderColor: 'color-mix(in srgb, var(--eb-danger) 25%, transparent)',
+                color: 'var(--eb-danger)',
+              }}
+            >
               {clearTarget.kind === 'group'
                 ? `删除后将仅清空分组「${clearTarget.name}」在本地保存的全部历史流量记录，并同步从总流量中扣除；其他分组的数据不受影响，也不会删除分组本身及节点。`
                 : '清空后将永久删除本地保存的全部历史流量统计记录（包含近 7 天、本月、上个月、季度及年度数据与各分组明细）。若仅需更新当前数值，请点击「刷新」按钮即可。'}
             </p>
 
-            <div className="mt-5 flex items-center justify-end gap-2.5">
+            <div className="mt-5 flex items-center justify-end gap-2">
               <button
                 type="button"
                 disabled={clearing}
-                data-dismiss onClick={() => setClearTarget(null)}
-                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                data-dismiss
+                onClick={() => setClearTarget(null)}
+                className="eb-btn-ghost"
               >
                 取消
               </button>
@@ -723,7 +846,7 @@ export function DailyTrafficCard({
                 type="button"
                 disabled={clearing}
                 onClick={() => void handleConfirmClear()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500 px-4 py-2 text-xs font-semibold text-white transition hover:bg-rose-600 disabled:opacity-50"
+                className="eb-btn-danger"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 {clearing

@@ -1,8 +1,12 @@
 # ElevenBox v0.5.0 前后端接口与事件契约（`docs/api.md`）
 
-- **版本**：`v0.5.3`（在 `v0.5.0` r3 基础上追加 `v0.5.3` 仅代理统计兼容扩展）
+- **版本**：`v0.5.4`（在 `v0.5.3` 基础上追加瑞士墨白三套主题色收敛契约修订）
 - **状态**：已与老码对齐定稿，作为编码与验收唯一契约（后续任何变更须留痕并双方确认）
 - **兼容性原则**：所有新增字段均为可选或带安全默认值；不删除、不破坏 v0.4.9 已有 Wails 方法签名；旧版 `state.json` 必须无损迁移读取；**新增 UI/前端设置字段严禁透传至严格解码的 Helper 请求**（`internal/helper/server.go:152`）。
+
+### 变更记录（v0.5.4 · 2026-12-24）
+- `AppSettings.accentColor` 枚举收敛为 3 套高定主题色：`'swiss' | 'glacier' | 'emerald'`（展示名依次为「瑞士墨白」「冰川极光」「松雾青瓷」），默认值调整为 `'swiss'`；
+- 向后兼容读取规则：历史配置中旧值 `'sky'` / `'indigo'` 安全映射为 `'glacier'`，`'amber'` / `'rose'` 或未知值安全回退为 `'swiss'`，保留既有 `'emerald'` 键值无损兼容；严禁透传进 Helper。
 
 ### 变更记录（v0.5.3 · 2026-12-22）
 - 首页流量统计支持「仅代理 / 全部」范围切换，向后兼容扩展流量查询契约（既有方法签名与全量返回字段不变，不改 Helper）：
@@ -273,7 +277,9 @@ export interface TrafficProxyExtension {
 ### 5.1 `AppSettings`（向后兼容新增可选字段）
 
 ```ts
-export type AccentColor = 'emerald' | 'sky' | 'indigo' | 'amber' | 'rose'
+export type AccentColor = 'swiss' | 'glacier' | 'emerald'
+// 展示名：'swiss' = 瑞士墨白（默认）、'glacier' = 冰川极光、'emerald' = 松雾青瓷（沿用原淡雅鼠尾草色值）
+// 旧配置向后兼容映射：'sky' | 'indigo' -> 'glacier'；'amber' | 'rose' 或未知值 -> 'swiss'；'emerald' 保持不变
 export type ReducedMotionMode = 'system' | 'on' | 'off'
 
 export interface HotkeySettings {
@@ -284,7 +290,7 @@ export interface HotkeySettings {
 export interface AppSettings {
   // ...保留 v0.4.9 全部已有字段...
   autoProbeExitInfo?: boolean         // 默认 true：仅已连接时自动经当前代理探测出口 IP
-  accentColor?: AccentColor           // 默认 'emerald'
+  accentColor?: AccentColor           // 默认 'swiss'（瑞士墨白）
   reducedMotion?: ReducedMotionMode   // 默认 'system'
   associateClashScheme?: boolean      // 默认 false
   hotkeys?: HotkeySettings

@@ -102,3 +102,26 @@ func TestFlowDeltasOnlyConsumeSharedSample(t *testing.T) {
 		t.Fatal("duplicate sample")
 	}
 }
+
+func TestProcessPathParsing(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"uploadTotal":10,"downloadTotal":20,"connections":[
+			{"id":"c1","metadata":{"host":"a.test","processPath":"C:\\Program Files (x86)\\Foo\\foo.exe"}},
+			{"id":"c2","metadata":{"host":"b.test","processPath":"C:\\Program Files (x86)\\Foo\\bar.exe (Administrator)"}},
+			{"id":"c3","metadata":{"host":"c.test","processPath":"C:\\Users\\Alice\\chrome.exe (alice)"}},
+			{"id":"c4","metadata":{"host":"d.test","processPath":"/Applications/My (App).app/Contents/MacOS/myapp (bob)"}}
+		]}`)
+	}))
+	defer server.Close()
+	r := &Runner{running: true, clashAPIPort: server.Listener.Addr().(*net.TCPAddr).Port, lastSampleAt: time.Now()}
+	snap, _, _ := r.Sample()
+	if len(snap.Connections) != 4 {
+		t.Fatalf("expected 4 connections, got %d", len(snap.Connections))
+	}
+	want := []string{"foo.exe", "bar.exe", "chrome.exe", "myapp"}
+	for i, w := range want {
+		if got := snap.Connections[i].ProcessName; got != w {
+			t.Fatalf("conn %d: expected ProcessName %q, got %q", i, w, got)
+		}
+	}
+}

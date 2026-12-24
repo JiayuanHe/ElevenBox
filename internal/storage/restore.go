@@ -57,6 +57,7 @@ func (s *Store) Restore(next model.AppState, rulesOnly bool, expectedPath string
 		// A portable backup is not authority to select an executable or register URL schemes.
 		next.Settings.CorePath = s.state.Settings.CorePath
 		next.Settings.AssociateClashScheme = s.state.Settings.AssociateClashScheme
+		next.Settings.AccentColor = model.NormalizeAccentColor(next.Settings.AccentColor)
 	}
 	data, err := json.Marshal(next)
 	if err != nil {

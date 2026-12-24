@@ -80,8 +80,8 @@ func (r *Runner) Sample() (Telemetry, int64, int64) {
 			Upload: c.Upload, Download: c.Download, Start: Redact(c.Start),
 			Status: "active", Source: "snapshot",
 		}
-		if path, _, _ := strings.Cut(strings.TrimSpace(m.ProcessPath), " ("); path != "" && Redact(path) == path && !strings.ContainsAny(path, "?\r\n") {
-			conn.ProcessName = filepath.Base(path)
+		if path := parseProcessPath(m.ProcessPath); path != "" && Redact(path) == path && !strings.ContainsAny(path, "?\r\n") {
+			conn.ProcessName = processBaseName(path)
 			conn.ProcessPath = "…" + string(filepath.Separator) + conn.ProcessName
 			conn.AppIcon = processIcon(path)
 		}
@@ -127,4 +127,26 @@ func (r *Runner) Snapshot() Telemetry {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.telemetry
+}
+
+// parseProcessPath strips only a trailing " (username)" suffix after the final
+// path separator so directory segments like "Program Files (x86)" stay intact.
+func parseProcessPath(raw string) string {
+	s := strings.TrimSpace(raw)
+	if strings.HasSuffix(s, ")") {
+		if idx := strings.LastIndex(s, " ("); idx > 0 {
+			if idx > strings.LastIndexAny(s, `\/`) {
+				s = strings.TrimSpace(s[:idx])
+			}
+		}
+	}
+	return s
+}
+
+func processBaseName(p string) string {
+	p = strings.TrimRight(p, `\/`)
+	if i := strings.LastIndexAny(p, `\/`); i >= 0 {
+		return p[i+1:]
+	}
+	return p
 }

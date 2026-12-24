@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // RoutingMode defines the high-level traffic routing preset.
 type RoutingMode string
@@ -102,6 +105,19 @@ type HotkeySettings struct {
 	ToggleConnect    string `json:"toggleConnect,omitempty"`
 	CycleRoutingMode string `json:"cycleRoutingMode,omitempty"`
 }
+// NormalizeAccentColor converges accentColor to the 3 supported palettes
+// ("swiss" | "glacier" | "emerald"), mapping legacy values safely.
+func NormalizeAccentColor(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "emerald":
+		return "emerald"
+	case "glacier", "sky", "indigo":
+		return "glacier"
+	default:
+		return "swiss"
+	}
+}
+
 type AppSettings struct {
 	AccentColor          string          `json:"accentColor,omitempty"`
 	ReducedMotion        string          `json:"reducedMotion,omitempty"`
