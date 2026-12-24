@@ -106,7 +106,7 @@ export function TrafficSparkline({ downHistory, upHistory, connected = true }: P
     <svg
       viewBox={`0 0 ${width} ${height}`}
       preserveAspectRatio="none"
-      className="h-[136px] min-h-[126px] w-full flex-1 overflow-visible"
+      className="h-[118px] min-h-[100px] w-full flex-1 overflow-visible"
       aria-hidden="true"
     >
       <defs>

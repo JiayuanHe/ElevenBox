@@ -674,113 +674,182 @@ export default function App() {
               {NAV_ITEMS.find((item) => item.id === tab)?.label}
             </h1>
           )}
-          {(loadError || statusError || status.lastError) && (
-            <div
-              role="alert"
-              className="mb-3 break-all rounded-xl px-3.5 py-2.5 text-xs"
-              style={{ background: 'var(--eb-warn-soft)', color: 'var(--eb-warn)' }}
-            >
-              {[loadError, statusError, status.lastError].filter(Boolean).map(displayError).join(' · ')}
-            </div>
-          )}
-          <PendingImport refresh={refreshState} />
-          {tab === 'dashboard' &&
-            !statusError &&
-            status.configWarnings?.map((w) => (
-              <div
-                role="alert"
-                key={w.code}
-                className="mb-3 flex flex-wrap items-center gap-3 rounded-xl px-3.5 py-2.5 text-xs"
-                style={{
-                  background: w.level === 'error' ? 'var(--eb-danger-soft)' : 'var(--eb-warn-soft)',
-                  color: w.level === 'error' ? 'var(--eb-danger)' : 'var(--eb-warn)',
-                }}
-              >
-                <strong>{w.title}</strong>
-                {displayError(w.detail)}
-                {w.action === 'retry_takeover' && (
-                  <>
-                    <button
-                      disabled={busy}
-                      className="eb-btn-ghost"
-                      style={{ padding: '3px 9px' }}
-                      onClick={() =>
-                        void runServiceAction(async () => {
-                          await bridge.setProxyTakeoverMode('system')
-                          if (!status.connected) await bridge.connect()
-                        }, '已重新申请系统代理')
-                      }
-                    >
-                      一键重试
-                    </button>
-                    <button
-                      disabled={busy}
-                      className="eb-btn-danger"
-                      style={{ padding: '3px 9px' }}
-                      onClick={() => void handleEmergencyRecover()}
-                    >
-                      网络急救
-                    </button>
-                  </>
+          {(() => {
+            const dashboardWarnings =
+              tab === 'dashboard' && !statusError ? (status.configWarnings ?? []) : []
+            const hasSysProxyWarning = dashboardWarnings.some((w) => w.code === 'SYSPROXY_FAILED')
+            const hasTunWarning = dashboardWarnings.some((w) => w.code === 'TUN_AUTH_FAILED')
+            const isRedundantLastError = (err: string | undefined) => {
+              if (!err) return false
+              const text = displayError(err)
+              if (
+                hasSysProxyWarning &&
+                (/启用系统代理失败|系统代理/.test(text) ||
+                  (!!status.systemProxyError && text.includes(displayError(status.systemProxyError))) ||
+                  dashboardWarnings.some(
+                    (w) => w.code === 'SYSPROXY_FAILED' && !!w.detail && text.includes(displayError(w.detail)),
+                  ))
+              ) {
+                return true
+              }
+              if (
+                hasTunWarning &&
+                (/TUN/i.test(text) ||
+                  (!!status.tunError && text.includes(displayError(status.tunError))) ||
+                  dashboardWarnings.some(
+                    (w) => w.code === 'TUN_AUTH_FAILED' && !!w.detail && text.includes(displayError(w.detail)),
+                  ))
+              ) {
+                return true
+              }
+              return false
+            }
+            const topAlertParts =
+              tab === 'dashboard'
+                ? [loadError, statusError].filter(Boolean)
+                : [loadError, statusError, status.lastError].filter(Boolean)
+            const dashboardLastError = isRedundantLastError(status.lastError) ? '' : status.lastError
+            const dashboardSysProxyError = hasSysProxyWarning ? '' : status.systemProxyError
+            const dashboardTunError = hasTunWarning ? '' : status.tunError
+            const hasActionableTakeoverWarning = hasSysProxyWarning || hasTunWarning
+            const hasDashboardHealthIssue =
+              status.healthStatus === 'rolled_back' ||
+              (status.healthStatus === 'degraded' && !hasActionableTakeoverWarning)
+            const hideDashboardAnomaly =
+              !statusError &&
+              !dashboardLastError &&
+              !dashboardSysProxyError &&
+              !dashboardTunError &&
+              !hasDashboardHealthIssue
+            const dashboardStatus =
+              tab === 'dashboard'
+                ? {
+                    ...status,
+                    lastError: dashboardLastError,
+                    systemProxyError: dashboardSysProxyError,
+                    tunError: dashboardTunError,
+                  }
+                : status
+
+            return (
+              <>
+                {topAlertParts.length > 0 && (
+                  <div
+                    role="alert"
+                    className="mb-3 break-all rounded-xl px-3.5 py-2.5 text-xs"
+                    style={{ background: 'var(--eb-warn-soft)', color: 'var(--eb-warn)' }}
+                  >
+                    {topAlertParts.map(displayError).join(' · ')}
+                  </div>
                 )}
-                {w.action === 'switch_system_proxy' && (
-                  <>
-                    <button
-                      disabled={busy}
-                      className="eb-btn-ghost"
-                      style={{ padding: '3px 9px' }}
-                      onClick={() => void handleInstallTunHelper()}
-                    >
-                      重新授权
-                    </button>
-                    <button
-                      disabled={busy}
-                      className="eb-btn-ghost"
-                      style={{ padding: '3px 9px' }}
-                      onClick={() => void handleChangeTakeoverMode('system')}
-                    >
-                      降级为系统代理
-                    </button>
-                  </>
-                )}
-                {w.action === 'open_logs' && (
-                  <button
-                    className="eb-btn-ghost"
-                    style={{ padding: '3px 9px' }}
-                    onClick={() => {
-                      setShowLogs(true)
-                      setTab('monitor')
+                <PendingImport refresh={refreshState} />
+                {dashboardWarnings.map((w) => (
+                  <div
+                    role="alert"
+                    key={w.code}
+                    className="mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs"
+                    style={{
+                      background: w.level === 'error' ? 'var(--eb-danger-soft)' : 'var(--eb-warn-soft)',
+                      borderColor:
+                        w.level === 'error'
+                          ? 'color-mix(in srgb, var(--eb-danger) 26%, transparent)'
+                          : 'color-mix(in srgb, var(--eb-warn) 26%, transparent)',
+                      color: w.level === 'error' ? 'var(--eb-danger)' : 'var(--eb-warn)',
                     }}
                   >
-                    查看日志
-                  </button>
+                    <div className="min-w-0 flex-1 break-words leading-relaxed">
+                      <strong className="mr-1.5 font-semibold">{w.title}</strong>
+                      <span>{displayError(w.detail)}</span>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      {w.action === 'retry_takeover' && (
+                        <>
+                          <button
+                            disabled={busy}
+                            className="eb-btn-ghost"
+                            style={{ padding: '4px 10px' }}
+                            onClick={() =>
+                              void runServiceAction(async () => {
+                                await bridge.setProxyTakeoverMode('system')
+                                if (!status.connected) await bridge.connect()
+                              }, '已重新申请系统代理')
+                            }
+                          >
+                            一键重试
+                          </button>
+                          <button
+                            disabled={busy}
+                            className="eb-btn-danger"
+                            style={{ padding: '4px 10px' }}
+                            onClick={() => void handleEmergencyRecover()}
+                          >
+                            网络急救
+                          </button>
+                        </>
+                      )}
+                      {w.action === 'switch_system_proxy' && (
+                        <>
+                          <button
+                            disabled={busy}
+                            className="eb-btn-ghost"
+                            style={{ padding: '4px 10px' }}
+                            onClick={() => void handleInstallTunHelper()}
+                          >
+                            重新授权
+                          </button>
+                          <button
+                            disabled={busy}
+                            className="eb-btn-ghost"
+                            style={{ padding: '4px 10px' }}
+                            onClick={() => void handleChangeTakeoverMode('system')}
+                          >
+                            降级为系统代理
+                          </button>
+                        </>
+                      )}
+                      {w.action === 'open_logs' && (
+                        <button
+                          className="eb-btn-ghost"
+                          style={{ padding: '4px 10px' }}
+                          onClick={() => {
+                            setShowLogs(true)
+                            setTab('monitor')
+                          }}
+                        >
+                          查看日志
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                {tab === 'dashboard' && (
+                  <DashboardView
+                    state={state}
+                    status={dashboardStatus}
+                    trafficHistory={trafficHistory}
+                    downHistory={downHistory}
+                    upHistory={upHistory}
+                    busy={busy}
+                    statusUnknown={!!statusError}
+                    hideAnomalyBanner={hideDashboardAnomaly}
+                    testing={testing}
+                    onToggleConnect={handleToggleConnect}
+                    onChangeMode={handleChangeMode}
+                    onChangeTakeoverMode={handleChangeTakeoverMode}
+                    onInstallTunHelper={handleInstallTunHelper}
+                    onRelaunchAsAdmin={handleRelaunchAsAdmin}
+                    onSelectNode={handleSelectNode}
+                    onSelectFastest={handleSelectFastest}
+                    onEmergencyRecover={handleEmergencyRecover}
+                    onRefreshHistory={handleRefreshTrafficHistory}
+                    onResetTrafficHistory={handleResetTrafficHistory}
+                    onResetGroupTrafficHistory={handleResetGroupTrafficHistory}
+                    onGoNodes={() => setTab('nodes')}
+                  />
                 )}
-              </div>
-            ))}
-          {tab === 'dashboard' && (
-            <DashboardView
-              state={state}
-              status={status}
-              trafficHistory={trafficHistory}
-              downHistory={downHistory}
-              upHistory={upHistory}
-              busy={busy}
-              statusUnknown={!!statusError}
-              testing={testing}
-              onToggleConnect={handleToggleConnect}
-              onChangeMode={handleChangeMode}
-              onChangeTakeoverMode={handleChangeTakeoverMode}
-              onInstallTunHelper={handleInstallTunHelper}
-              onRelaunchAsAdmin={handleRelaunchAsAdmin}
-              onSelectNode={handleSelectNode}
-              onSelectFastest={handleSelectFastest}
-              onEmergencyRecover={handleEmergencyRecover}
-              onRefreshHistory={handleRefreshTrafficHistory}
-              onResetTrafficHistory={handleResetTrafficHistory}
-              onResetGroupTrafficHistory={handleResetGroupTrafficHistory}
-              onGoNodes={() => setTab('nodes')}
-            />
-          )}
+              </>
+            )
+          })()}
           {(tab === 'nodes' || tab === 'dashboard') &&
             (speed.task?.running || (testingMode !== 'idle' && getWailsApp()?.CancelSpeedTest)) && (
               <div

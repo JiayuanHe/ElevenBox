@@ -88,24 +88,53 @@ func captureProxy() (proxySnapshot, error) {
 	return snap, nil
 }
 
-func setProxyEntry(svc, kind string, v proxyEntry) error {
-	if v.Host != "" {
-		if err := exec.Command("networksetup", "-set"+kind, svc, v.Host, v.Port).Run(); err != nil {
+func runNetworkSetup(args ...string) error {
+	out, err := exec.Command("networksetup", args...).CombinedOutput()
+	return formatNetworkSetupError(args, out, err)
+}
+
+func runNetworkSetupWithAdmin(commands [][]string) error {
+	script := buildAdminOsascriptCommand(commands)
+	if script == "" {
+		return nil
+	}
+	out, err := exec.Command("osascript", "-e", script).CombinedOutput()
+	return formatAdminOsascriptError(out, err)
+}
+
+func runNetworkSetupBatch(commands [][]string) error {
+	for _, args := range commands {
+		if len(args) == 0 {
+			continue
+		}
+		if err := runNetworkSetup(args...); err != nil {
+			if errors.Is(err, errNetworkSetupPermission) {
+				return runNetworkSetupWithAdmin(commands)
+			}
 			return err
 		}
+	}
+	return nil
+}
+
+func proxyEntryCommands(svc, kind string, v proxyEntry) [][]string {
+	var cmds [][]string
+	if v.Host != "" {
+		cmds = append(cmds, []string{"-set" + kind, svc, v.Host, v.Port})
 	}
 	mode := "off"
 	if v.Enabled {
 		mode = "on"
 	}
-	return exec.Command("networksetup", "-set"+kind+"state", svc, mode).Run()
+	cmds = append(cmds, []string{"-set" + kind + "state", svc, mode})
+	return cmds
 }
 
-func setBypass(svc string, entries []string) error {
+func bypassCommand(svc string, entries []string) []string {
 	if len(entries) == 0 {
 		entries = []string{"Empty"}
 	}
-	return exec.Command("networksetup", append([]string{"-setproxybypassdomains", svc}, entries...)...).Run()
+	return append([]string{"-setproxybypassdomains", svc}, entries...)
 }
 
 func (snap proxySnapshot) apply(server string) error {
@@ -113,17 +142,14 @@ func (snap proxySnapshot) apply(server string) error {
 	if err != nil {
 		return err
 	}
+	var cmds [][]string
 	for _, svc := range snap.Services {
 		for _, kind := range proxyKinds {
-			if err := setProxyEntry(svc.Service, kind, proxyEntry{true, host, port}); err != nil {
-				return err
-			}
+			cmds = append(cmds, proxyEntryCommands(svc.Service, kind, proxyEntry{true, host, port})...)
 		}
-		if err := setBypass(svc.Service, darwinBypassDomains); err != nil {
-			return err
-		}
+		cmds = append(cmds, bypassCommand(svc.Service, darwinBypassDomains))
 	}
-	return nil
+	return runNetworkSetupBatch(cmds)
 }
 
 func sameBypass(a, b []string) bool {
@@ -139,8 +165,8 @@ func (snap proxySnapshot) restore(server string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	changed := false
 	var failures []error
+	var restoreCmds [][]string
 	for _, svc := range snap.Services {
 		owned := []string{}
 		for _, kind := range proxyKinds {
@@ -156,19 +182,22 @@ func (snap proxySnapshot) restore(server string) (bool, error) {
 		if len(owned) > 0 {
 			bypass, err := getBypass(svc.Service)
 			if err == nil && sameBypass(bypass, darwinBypassDomains) {
-				err = setBypass(svc.Service, svc.Bypass)
-			}
-			if err != nil {
+				restoreCmds = append(restoreCmds, bypassCommand(svc.Service, svc.Bypass))
+			} else if err != nil {
 				failures = append(failures, err)
 				continue
 			}
 		}
 		for _, kind := range owned {
-			if err := setProxyEntry(svc.Service, kind, svc.Entries[kind]); err != nil {
-				failures = append(failures, err)
-			} else {
-				changed = true
-			}
+			restoreCmds = append(restoreCmds, proxyEntryCommands(svc.Service, kind, svc.Entries[kind])...)
+		}
+	}
+	changed := false
+	if len(restoreCmds) > 0 {
+		if err := runNetworkSetupBatch(restoreCmds); err != nil {
+			failures = append(failures, err)
+		} else {
+			changed = true
 		}
 	}
 	return changed, errors.Join(failures...)
@@ -259,15 +288,13 @@ func forceDisableSystemProxy() error {
 	if err != nil {
 		return err
 	}
-	var errs []error
+	var cmds [][]string
 	for _, svc := range services {
 		for _, kind := range proxyKinds {
-			if err := setProxyEntry(svc, kind, proxyEntry{}); err != nil {
-				errs = append(errs, err)
-			}
+			cmds = append(cmds, proxyEntryCommands(svc, kind, proxyEntry{})...)
 		}
 	}
-	return errors.Join(errs...)
+	return runNetworkSetupBatch(cmds)
 }
 
 func parseNetworkSetupProxy(output string) (enabled bool, server string, port string) {

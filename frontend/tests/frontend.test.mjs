@@ -1415,3 +1415,48 @@ test('v0.5.5 刷新订阅存在孤儿覆写时提供克制的非阻塞提示', a
   assert.match(ui.text(), /共更新 2 个节点/)
   assert.equal(ui.find('[role="dialog"]'), null)
 })
+
+test('v0.5.7 同源 SYSPROXY_FAILED 错误仅渲染 1 条横幅且保留重试与急救按钮', async t => {
+  const ui = await mount(t)
+  // 正常态零横幅
+  assert.equal(ui.doc.querySelectorAll('[role="alert"]').length, 0)
+  assert.equal(ui.button('一键重试'), undefined)
+  assert.equal(ui.button('网络急救'), undefined)
+
+  // 同源 systemProxyError + configWarnings[SYSPROXY_FAILED] + 重复 lastError
+  ui.runtime.systemProxyError = '修改 macOS 系统代理需要管理员权限（建议开启 TUN 全局模式或使用管理员账户）（exit status 14）'
+  ui.runtime.lastError = '启用系统代理失败: ' + ui.runtime.systemProxyError
+  ui.runtime.configWarnings = [{
+    code: 'SYSPROXY_FAILED',
+    title: '系统代理异常',
+    detail: ui.runtime.systemProxyError,
+    level: 'error',
+    action: 'retry_takeover',
+  }]
+  await ui.window.tick()
+  await until(() => ui.text().includes('系统代理异常'), '缺少系统代理异常横幅')
+
+  const alerts = ui.doc.querySelectorAll('[role="alert"]')
+  assert.equal(alerts.length, 1, '同源 SYSPROXY_FAILED 不得渲染多条重复 alert 横幅')
+  assert.equal([...ui.doc.querySelectorAll('button')].filter(b => b.textContent.trim() === '一键重试').length, 1)
+  assert.equal([...ui.doc.querySelectorAll('button')].filter(b => b.textContent.trim() === '网络急救').length, 1)
+  assert.match(alerts[0].textContent, /修改 macOS 系统代理需要管理员权限/)
+  assert.doesNotMatch(ui.text(), /网络异常 · 启用系统代理失败/)
+})
+
+test('v0.5.7 存在独立非同源错误时与 SYSPROXY_FAILED 并存不丢信息', async t => {
+  const ui = await mount(t)
+  ui.runtime.systemProxyError = 'exit status 14'
+  ui.runtime.lastError = '节点握手超时，请更换节点'
+  ui.runtime.configWarnings = [{
+    code: 'SYSPROXY_FAILED',
+    title: '系统代理异常',
+    detail: 'exit status 14',
+    level: 'error',
+    action: 'retry_takeover',
+  }]
+  await ui.window.tick()
+  await until(() => ui.text().includes('系统代理异常') && ui.text().includes('节点握手超时，请更换节点'), '独立错误不应丢失')
+  assert.equal([...ui.doc.querySelectorAll('button')].filter(b => b.textContent.trim() === '一键重试').length, 1)
+  assert.ok([...ui.doc.querySelectorAll('button')].filter(b => b.textContent.trim() === '网络急救').length >= 1)
+})

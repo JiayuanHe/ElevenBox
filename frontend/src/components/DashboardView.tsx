@@ -28,6 +28,7 @@ interface Props {
   busy: boolean
   testing: boolean
   statusUnknown: boolean
+  hideAnomalyBanner?: boolean
   onToggleConnect: () => void
   onChangeMode: (mode: RoutingMode) => void
   onChangeTakeoverMode: (mode: ProxyTakeoverMode) => void
@@ -61,6 +62,7 @@ export function DashboardView({
   busy,
   testing,
   statusUnknown,
+  hideAnomalyBanner = false,
   onToggleConnect,
   onChangeMode,
   onChangeTakeoverMode,
@@ -134,10 +136,11 @@ export function DashboardView({
           : 'local'
 
   const hasAnomaly =
-    statusUnknown ||
-    status.healthStatus === 'degraded' ||
-    status.healthStatus === 'rolled_back' ||
-    Boolean(status.lastError || status.systemProxyError || status.tunError)
+    !hideAnomalyBanner &&
+    (statusUnknown ||
+      status.healthStatus === 'degraded' ||
+      status.healthStatus === 'rolled_back' ||
+      Boolean(status.lastError || status.systemProxyError || status.tunError))
 
   const anomalyBadgeText =
     status.healthStatus === 'rolled_back'
@@ -249,10 +252,10 @@ export function DashboardView({
       )}
 
       {/* Main 1-Screen Swiss Bento Grid */}
-      <div className="grid flex-1 min-h-0 grid-cols-1 gap-3.5 lg:grid-cols-[0.92fr_1.22fr]">
+      <div className="grid flex-1 min-h-0 grid-cols-1 gap-3.5 md:grid-cols-[minmax(0,0.88fr)_minmax(0,1.26fr)]">
         {/* Left Hero Control Card (Plan 1: Precision Dial + Quick-Switch Capsules) */}
         <div
-          className="eb-card flex flex-col items-center justify-between gap-3"
+          className="eb-card flex min-w-0 flex-col items-center justify-between gap-3"
           style={{ padding: '16px' }}
         >
           {/* Top Full-Width 3-Segment Routing Mode Switcher */}
@@ -317,10 +320,10 @@ export function DashboardView({
           </div>
 
           {/* Bottom Current Node Card + Quick-Switch Capsules */}
-          <div className="w-full">
+          <div className="w-full min-w-0">
             {/* Minimal Current Node Strip */}
             <div
-              className="flex w-full items-center justify-between gap-2.5 rounded-[11px] border px-3 py-2.5"
+              className="flex w-full min-w-0 items-center justify-between gap-2.5 rounded-[11px] border px-3 py-2.5"
               style={{ background: 'var(--eb-surface)', borderColor: 'var(--eb-border)' }}
             >
               <button
@@ -338,11 +341,11 @@ export function DashboardView({
                   >
                     {activeNode ? activeNode.name : '尚未导入节点'}
                   </div>
-                  <div className="mt-0.5 flex items-center gap-1.5 text-[11.5px]" style={{ color: 'var(--eb-ink-sub)' }}>
+                  <div className="mt-0.5 flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap text-[11px]" style={{ color: 'var(--eb-ink-sub)' }}>
                     {activeNode ? (
                       <>
                         <span
-                          className="font-mono font-semibold tabular-nums"
+                          className="shrink-0 whitespace-nowrap font-mono font-semibold tabular-nums"
                           style={{
                             color:
                               activeNode.latencyMs > 0 && activeNode.latencyMs < 150
@@ -354,13 +357,13 @@ export function DashboardView({
                         >
                           {activeNode.latencyMs > 0 ? `${activeNode.latencyMs} ms` : '待测速'}
                         </span>
-                        <span>·</span>
-                        <span className="font-mono uppercase text-[11px]">
+                        <span className="shrink-0">·</span>
+                        <span className="min-w-0 truncate whitespace-nowrap font-mono uppercase text-[10.5px]">
                           {activeNode.speedBps > 0 ? formatSpeed(activeNode.speedBps) : activeNode.protocol}
                         </span>
                       </>
                     ) : (
-                      <span>点击导入订阅或节点</span>
+                      <span className="truncate">点击导入订阅或节点</span>
                     )}
                   </div>
                 </div>
@@ -400,7 +403,7 @@ export function DashboardView({
                     onClick={() => onSelectNode(node.id)}
                     className="eb-q-chip"
                   >
-                    <span className="min-w-0 truncate">{node.name}</span>
+                    <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">{node.name}</span>
                     {node.latencyMs > 0 && (
                       <span
                         className="shrink-0 font-mono text-[11px] font-semibold tabular-nums"
@@ -419,14 +422,14 @@ export function DashboardView({
         </div>
 
         {/* Right Column: Live Wave + 2-Col Compact Row + Top 3 Preview */}
-        <div className="grid min-h-0 grid-rows-[minmax(168px,1fr)_auto_auto] gap-3">
+        <div className="grid min-h-0 min-w-0 grid-rows-[minmax(132px,1fr)_auto_auto] gap-3">
           {/* Top Right: Pure Smooth Bezier Dual-Wave Live Network Traffic */}
-          <div className="eb-card flex flex-col justify-start gap-2.5" style={{ padding: '14px 16px' }}>
+          <div className="eb-card flex min-w-0 flex-col justify-start gap-2" style={{ padding: '13px 15px' }}>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[13px] font-semibold" style={{ color: 'var(--eb-ink)' }}>
+              <span className="whitespace-nowrap text-[13px] font-semibold" style={{ color: 'var(--eb-ink)' }}>
                 实时网络流量
               </span>
-              <div className="inline-flex items-center gap-3.5 font-mono text-xs font-semibold tabular-nums">
+              <div className="inline-flex shrink-0 items-center gap-3 font-mono text-xs font-semibold tabular-nums whitespace-nowrap">
                 <span className="eb-down">↓ {formatSpeed(status.downloadSpeed)}</span>
                 <span className="eb-up">↑ {formatSpeed(status.uploadSpeed)}</span>
               </div>
@@ -439,10 +442,10 @@ export function DashboardView({
           </div>
 
           {/* Middle Right: 2-Column Compact Strip (Takeover Toggle + Monthly Proxy Traffic) */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="grid min-w-0 grid-cols-2 gap-3">
             {/* Compact Takeover Mode Switcher */}
-            <div className="eb-card flex flex-col justify-between gap-2.5" style={{ padding: '13px 15px' }}>
-              <span className="text-[11.5px]" style={{ color: 'var(--eb-ink-muted)' }}>
+            <div className="eb-card flex min-w-0 flex-col justify-between gap-2" style={{ padding: '12px 11px' }}>
+              <span className="whitespace-nowrap text-[11.5px]" style={{ color: 'var(--eb-ink-muted)' }}>
                 代理接管方式
               </span>
               <div className="eb-seg eb-seg-2" role="group" aria-label="代理接管方式">
@@ -466,28 +469,31 @@ export function DashboardView({
             </div>
 
             {/* Monthly Proxy Traffic + Ratio + Today */}
-            <div className="eb-card flex flex-col justify-between gap-2" style={{ padding: '13px 15px' }}>
+            <div className="eb-card flex min-w-0 flex-col justify-between gap-1.5" style={{ padding: '12px 12px' }}>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11.5px]" style={{ color: 'var(--eb-ink-muted)' }}>
+                <span className="whitespace-nowrap text-[11.5px]" style={{ color: 'var(--eb-ink-muted)' }}>
                   本月代理
                 </span>
                 {monthRatio !== null && (
                   <span
-                    className="font-mono text-[11px] font-semibold tabular-nums"
+                    className="shrink-0 whitespace-nowrap font-mono text-[11px] font-semibold tabular-nums"
                     style={{ color: 'var(--eb-live)' }}
                   >
                     {monthRatio}%
                   </span>
                 )}
               </div>
-              <div className="flex items-baseline gap-2.5">
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
                 <span
-                  className="font-mono text-[20px] font-bold leading-none tabular-nums"
+                  className="shrink-0 whitespace-nowrap font-mono text-[18px] font-bold leading-tight tabular-nums"
                   style={{ color: 'var(--eb-ink)' }}
                 >
                   {formatBytes(monthProxy)}
                 </span>
-                <span className="font-mono text-[11.5px] tabular-nums" style={{ color: 'var(--eb-ink-muted)' }}>
+                <span
+                  className="shrink-0 whitespace-nowrap font-mono text-[11px] leading-tight tabular-nums"
+                  style={{ color: 'var(--eb-ink-muted)' }}
+                >
                   今日 {formatBytes(todayProxy)}
                 </span>
               </div>
@@ -495,7 +501,7 @@ export function DashboardView({
           </div>
 
           {/* Bottom Right: Top 3 Proxy Apps Preview + Expand Full Stats Link */}
-          <div className="eb-card flex flex-col justify-start gap-3" style={{ padding: '14px 16px' }}>
+          <div className="eb-card flex min-w-0 flex-col justify-start gap-2.5" style={{ padding: '13px 15px' }}>
             <div className="flex items-center justify-between gap-2">
               <span className="text-[13px] font-semibold" style={{ color: 'var(--eb-ink)' }}>
                 代理应用 Top 3

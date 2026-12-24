@@ -590,7 +590,10 @@ func (a *App) connect(interactive bool) (result error) {
 			a.recordProxy(err)
 			_ = a.runner.Stop()
 			msg := fmt.Sprintf("启用系统代理失败: %v", err)
-			a.setError(msg)
+			a.mu.Lock()
+			a.lastError = ""
+			a.mu.Unlock()
+			a.runner.AddLog("error", "guard", msg)
 			return errors.New(msg)
 		} else {
 			sysProxyOn = true
