@@ -82,7 +82,7 @@ jobs:
             dist/SHA256SUMS-windows.txt
 
   build-macos:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     # Both architectures can be built by the same Xcode runner.
     steps:
       - name: Checkout repository
