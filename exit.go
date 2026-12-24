@@ -73,7 +73,7 @@ func runtimeWarnings(installed bool, port, configured int, proxy, tun, telemetry
 		add("CORE_MISSING", "未找到内核", "请检查内核路径", "error", "open_logs")
 	}
 	if port > 0 && port != configured {
-		add("PORT_CONFLICT", "端口已自动避让", fmt.Sprintf("实际端口 %d", port), "warn", "open_logs")
+		add("PORT_CONFLICT", "端口已自动避让", fmt.Sprintf("原端口 %d 暂被占用，已临时切换至 %d（不影响正常使用）", configured, port), "warn", "open_logs")
 	}
 	add("SYSPROXY_FAILED", "系统代理异常", proxy, "error", "retry_takeover")
 	add("TUN_AUTH_FAILED", "TUN 接管异常", tun, "error", "switch_system_proxy")

@@ -534,15 +534,15 @@ func (a *App) connect(interactive bool) (result error) {
 
 	// Auto-fallback to nearby free port if another third-party app is occupying MixedPort or ClashAPIPort
 	effectiveState := state
-	if !isLocalPortFree(effectiveState.Settings.MixedPort) {
+	if !isLocalPortFreeWithRetry(effectiveState.Settings.MixedPort) {
 		if alt := findNearbyFreePort(effectiveState.Settings.MixedPort + 1); alt > 0 {
-			a.runner.AddLog("warn", "guard", fmt.Sprintf("端口 %d 被其他程序占用，已自动避让到端口 %d", effectiveState.Settings.MixedPort, alt))
+			a.runner.AddLog("warn", "guard", fmt.Sprintf("混合端口 %d 暂被占用，已自动避让到端口 %d", effectiveState.Settings.MixedPort, alt))
 			effectiveState.Settings.MixedPort = alt
 		}
 	}
-	if effectiveState.Settings.ClashAPIPort > 0 && (effectiveState.Settings.ClashAPIPort == effectiveState.Settings.MixedPort || !isLocalPortFree(effectiveState.Settings.ClashAPIPort)) {
+	if effectiveState.Settings.ClashAPIPort > 0 && (effectiveState.Settings.ClashAPIPort == effectiveState.Settings.MixedPort || !isLocalPortFreeWithRetry(effectiveState.Settings.ClashAPIPort)) {
 		if alt := findNearbyFreePort(effectiveState.Settings.ClashAPIPort+1, effectiveState.Settings.MixedPort); alt > 0 {
-			a.runner.AddLog("warn", "guard", fmt.Sprintf("监控端口 %d 被其他程序占用，已自动避让到端口 %d", effectiveState.Settings.ClashAPIPort, alt))
+			a.runner.AddLog("warn", "guard", fmt.Sprintf("Clash API 端口 %d 暂被占用或与混合端口冲突，已自动避让到端口 %d", effectiveState.Settings.ClashAPIPort, alt))
 			effectiveState.Settings.ClashAPIPort = alt
 		}
 	}
@@ -2124,19 +2124,72 @@ func isLocalPortFree(port int) bool {
 	return true
 }
 
+const (
+	portProbeRetries  = 3
+	portProbeInterval = 150 * time.Millisecond
+)
+
+// isLocalPortFreeWithRetry retries briefly so a just-stopped core can release
+// its listener before we decide the port needs to be avoided.
+func isLocalPortFreeWithRetry(port int) bool {
+	return portFreeAfterRetries(port, isLocalPortFree, portProbeRetries, portProbeInterval)
+}
+
+func portFreeAfterRetries(port int, check func(int) bool, retries int, interval time.Duration) bool {
+	if check(port) {
+		return true
+	}
+	for i := 0; i < retries; i++ {
+		if interval > 0 {
+			time.Sleep(interval)
+		}
+		if check(port) {
+			return true
+		}
+	}
+	return false
+}
+
+func portSkipped(port int, skip []int) bool {
+	for _, s := range skip {
+		if s == port {
+			return true
+		}
+	}
+	return false
+}
+
 func findNearbyFreePort(startPort int, skip ...int) int {
+	return findNearbyFreePortWith(startPort, skip, isLocalPortFree, func() (int, error) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return 0, err
+		}
+		defer ln.Close()
+		if addr, ok := ln.Addr().(*net.TCPAddr); ok {
+			return addr.Port, nil
+		}
+		return 0, errors.New("unexpected listener address")
+	})
+}
+
+func findNearbyFreePortWith(startPort int, skip []int, isFree func(int) bool, fallback func() (int, error)) int {
 	for p := startPort; p < startPort+50 && p <= 65535; p++ {
-		if (len(skip) == 0 || skip[0] != p) && isLocalPortFree(p) {
+		if !portSkipped(p, skip) && isFree(p) {
 			return p
 		}
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
+	if fallback == nil {
 		return 0
 	}
-	defer ln.Close()
-	if addr, ok := ln.Addr().(*net.TCPAddr); ok {
-		return addr.Port
+	for i := 0; i < 8; i++ {
+		p, err := fallback()
+		if err != nil {
+			return 0
+		}
+		if p > 0 && p <= 65535 && !portSkipped(p, skip) {
+			return p
+		}
 	}
 	return 0
 }

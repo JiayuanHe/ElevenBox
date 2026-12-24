@@ -25,17 +25,6 @@
     }
 }
 
-- (void)onStatusClick:(NSStatusBarButton *)button {
-    NSEvent *event = [NSApp currentEvent];
-    if (event.type == NSEventTypeRightMouseUp || (event.modifierFlags & NSEventModifierFlagControl)) {
-        [self.actions popUpMenuPositioningItem:nil
-                                   atLocation:NSMakePoint(0, NSMaxY(button.bounds))
-                                       inView:button];
-        return;
-    }
-    ebTrayOnAction(EB_TRAY_TOGGLE);
-}
-
 - (void)onShow:(id)sender {
     (void)sender;
     ebTrayOnAction(EB_TRAY_SHOW);
@@ -90,7 +79,7 @@ void ebTrayStart(const void *iconBytes, int iconLen) {
             gStatusItem = item;
 
             if (item.button != nil) {
-                [item.button setToolTip:@"ElevenBox · 单击开启代理，右键显示菜单"];
+                [item.button setToolTip:@"ElevenBox · 单击显示菜单"];
                 NSImage *img = ebCreateTrayImage(iconData);
                 if (img != nil) {
                     [item.button setImage:img];
@@ -137,11 +126,9 @@ void ebTrayStart(const void *iconBytes, int iconLen) {
             [menu addItem:quitItem];
             [quitItem release];
 
-            // A directly attached menu consumes the primary click.
+            // Attach the menu natively so every click gesture only opens the menu.
             delegate.actions = menu;
-            [item.button setTarget:delegate];
-            [item.button setAction:@selector(onStatusClick:)];
-            [item.button sendActionOn:(NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp)];
+            [item setMenu:menu];
             [menu release];
         });
     }
@@ -163,8 +150,8 @@ void ebTraySetBackground(int background) {
 void ebTraySetConnected(int connected) {
     dispatch_async(dispatch_get_main_queue(), ^{
         NSStatusBarButton *button = gStatusItem.button;
-        [button setToolTip:connected ? @"ElevenBox · 已连接，单击断开，右键显示菜单"
-                                     : @"ElevenBox · 单击开启代理，右键显示菜单"];
+        [button setToolTip:connected ? @"ElevenBox · 已连接，单击显示菜单"
+                                     : @"ElevenBox · 未连接，单击显示菜单"];
         [button setAppearsDisabled:!connected];
     });
 }
