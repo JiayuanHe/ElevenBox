@@ -17,14 +17,64 @@ export interface NodeItem {
   uuid?: string
   password?: string
   method?: string
+  alterId?: number
+  flow?: string
   network?: string
+  path?: string
+  host?: string
+  serviceName?: string
   tls: boolean
   sni?: string
+  fingerprint?: string
+  realityPubKey?: string
+  realityShortId?: string
+  allowInsecure?: boolean
+  alpn?: string[]
+  obfs?: string
+  obfsPassword?: string
+  extra?: Record<string, string>
   subscriptionId?: string
   groupName?: string
   pinned?: boolean
   latencyMs: number
   speedBps: number
+}
+
+export interface NodeOverride {
+  name?: string
+  server?: string
+  port?: number
+  sni?: string
+  host?: string
+}
+
+export interface NodeOverridePatch {
+  name?: string | null
+  server?: string | null
+  port?: number | null
+  sni?: string | null
+  host?: string | null
+}
+
+export interface NodeOverrideResult {
+  ok: boolean
+  reconnected: boolean
+  node?: NodeItem
+  hasOverride?: boolean
+  error?: string
+}
+
+export interface NodeBaseValues {
+  name: string
+  server: string
+  port: number
+  sni?: string
+  host?: string
+}
+
+export interface SubscriptionRefreshResult {
+  count: number
+  unmatchedOverrideCount: number
 }
 
 export interface SubscriptionItem {
@@ -190,6 +240,8 @@ export interface AppState {
   routing: RoutingConfig
   settings: AppSettings
   trafficHistory: DailyTrafficRecord[]
+  nodeOverrides?: Record<string, Record<string, NodeOverride>>
+  baseValues?: Record<string, NodeBaseValues>
 }
 
 export interface ExitInfo {

@@ -39,12 +39,16 @@
   --eb-act-bg: #18181B;
   --eb-act-ink: #FFFFFF;
   --eb-act-border: rgba(24, 24, 27, 0.15);
+  --eb-act-hover-bg: #27272A;
+  --eb-act-hover-ink: #FFFFFF;
 
   --eb-accent: #18181B;
   --eb-accent-fg: #FFFFFF;
   --eb-accent-soft: #EFEFF1;
   --eb-select: #18181B;
   --eb-selected-text: #FFFFFF;
+  --eb-select-hover-bg: #27272A;
+  --eb-select-hover-ink: #FFFFFF;
   --eb-ring: none;
   --eb-card: #FFFFFF;
   --eb-edge: #18181B;
@@ -61,6 +65,7 @@
   --eb-warn-soft: rgba(217, 119, 6, 0.12);
   --eb-danger: #DC2626;
   --eb-danger-soft: rgba(220, 38, 38, 0.10);
+  --eb-danger-ink: #B91C1C;
 
   --eb-down: #18181B;
   --eb-up: #94949E;
@@ -115,12 +120,16 @@
   --eb-act-bg: #F4F4F5;
   --eb-act-ink: #09090B;
   --eb-act-border: rgba(255, 255, 255, 0.16);
+  --eb-act-hover-bg: #E4E4E7;
+  --eb-act-hover-ink: #09090B;
 
   --eb-accent: #F4F4F5;
   --eb-accent-fg: #09090B;
   --eb-accent-soft: #1A1A1F;
   --eb-select: #F4F4F5;
   --eb-selected-text: #09090B;
+  --eb-select-hover-bg: #E4E4E7;
+  --eb-select-hover-ink: #09090B;
   --eb-ring: none;
   --eb-card: #121215;
   --eb-edge: #F4F4F5;
@@ -137,6 +146,7 @@
   --eb-warn-soft: rgba(251, 191, 36, 0.14);
   --eb-danger: #F87171;
   --eb-danger-soft: rgba(248, 113, 113, 0.14);
+  --eb-danger-ink: #FCA5A5;
 
   --eb-down: #F4F4F5;
   --eb-up: #71717A;
@@ -173,12 +183,16 @@
   --eb-act-bg: #EBF1FF;
   --eb-act-ink: #2753D1;
   --eb-act-border: rgba(59, 110, 245, 0.24);
+  --eb-act-hover-bg: #DCE7FF;
+  --eb-act-hover-ink: #2753D1;
 
   --eb-accent: #2753D1;
   --eb-accent-fg: #FFFFFF;
   --eb-accent-soft: #EBF1FF;
   --eb-select: #EBF1FF;
   --eb-selected-text: #2753D1;
+  --eb-select-hover-bg: #DCE7FF;
+  --eb-select-hover-ink: #2753D1;
   --eb-ring: inset 0 0 0 1px rgba(59, 110, 245, 0.24);
   --eb-card: #F5F8FF;
   --eb-edge: #3B6EF5;
@@ -223,12 +237,16 @@
   --eb-act-bg: rgba(96, 145, 255, 0.16);
   --eb-act-ink: #8FB4FF;
   --eb-act-border: rgba(143, 180, 255, 0.28);
+  --eb-act-hover-bg: rgba(96, 145, 255, 0.24);
+  --eb-act-hover-ink: #B9D0FF;
 
   --eb-accent: #8FB4FF;
   --eb-accent-fg: #090C14;
   --eb-accent-soft: rgba(96, 145, 255, 0.16);
   --eb-select: rgba(96, 145, 255, 0.16);
   --eb-selected-text: #8FB4FF;
+  --eb-select-hover-bg: rgba(96, 145, 255, 0.24);
+  --eb-select-hover-ink: #B9D0FF;
   --eb-ring: inset 0 0 0 1px rgba(143, 180, 255, 0.28);
   --eb-card: rgba(96, 145, 255, 0.10);
   --eb-edge: #74A2FF;
@@ -274,12 +292,16 @@
   --eb-act-bg: #E6F3EE;
   --eb-act-ink: #1B5E49;
   --eb-act-border: rgba(46, 139, 110, 0.22);
+  --eb-act-hover-bg: #D8ECE3;
+  --eb-act-hover-ink: #1B5E49;
 
   --eb-accent: #1B5E49;
   --eb-accent-fg: #FFFFFF;
   --eb-accent-soft: #E6F3EE;
   --eb-select: #E6F3EE;
   --eb-selected-text: #1B5E49;
+  --eb-select-hover-bg: #D8ECE3;
+  --eb-select-hover-ink: #1B5E49;
   --eb-ring: inset 0 0 0 1px rgb(46 139 110 / 22%);
   --eb-card: #F2F9F6;
   --eb-edge: #67B39A;
@@ -324,12 +346,16 @@
   --eb-act-bg: rgba(74, 168, 136, 0.16);
   --eb-act-ink: #82D4B9;
   --eb-act-border: rgba(102, 194, 163, 0.28);
+  --eb-act-hover-bg: rgba(74, 168, 136, 0.24);
+  --eb-act-hover-ink: #9BE2CA;
 
   --eb-accent: #82D4B9;
   --eb-accent-fg: #09090B;
   --eb-accent-soft: rgba(74, 168, 136, 0.16);
   --eb-select: rgb(74 168 136 / 16%);
   --eb-selected-text: #82D4B9;
+  --eb-select-hover-bg: rgba(74, 168, 136, 0.24);
+  --eb-select-hover-ink: #9BE2CA;
   --eb-ring: inset 0 0 0 1px rgb(102 194 163 / 28%);
   --eb-card: rgb(74 168 136 / 11%);
   --eb-edge: #4A9E82;
@@ -443,13 +469,21 @@
   white-space: nowrap;
   transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
 }
-.eb-seg > button:hover:not(:disabled) { color: var(--eb-ink); }
+.eb-seg > button:hover:not(:disabled):not(.is-active):not([aria-pressed="true"]):not(.eb-selected) {
+  background: var(--eb-surface-hover);
+  color: var(--eb-ink);
+}
 .eb-seg > button.is-active,
 .eb-seg > button[aria-pressed="true"] {
   background: var(--eb-act-bg);
   color: var(--eb-act-ink);
   font-weight: 600;
   box-shadow: var(--eb-ring);
+}
+.eb-seg > button.is-active:hover:not(:disabled),
+.eb-seg > button[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--eb-act-hover-bg);
+  color: var(--eb-act-hover-ink);
 }
 
 .eb-btn-solid,
@@ -487,15 +521,17 @@
   gap: 5px;
   transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
-.eb-btn-ghost:hover:not(:disabled),
-.eb-choice:hover:not(:disabled) {
+.eb-btn-ghost:hover:not(:disabled) {
+  background: var(--eb-surface-hover);
+}
+.eb-choice:hover:not(:disabled):not(.is-active):not([aria-pressed="true"]):not(.eb-selected) {
   background: var(--eb-surface-hover);
 }
 
 .eb-btn-danger {
-  border: 1px solid color-mix(in srgb, var(--eb-danger) 28%, transparent);
+  border: 1px solid color-mix(in srgb, var(--eb-danger-ink, var(--eb-danger)) 32%, transparent);
   background: var(--eb-danger-soft);
-  color: var(--eb-danger);
+  color: var(--eb-danger-ink, var(--eb-danger));
   font-size: 12px;
   font-weight: 600;
   padding: 7px 13px;
@@ -703,7 +739,10 @@
   color: var(--eb-ink);
 }
 .eb-table tbody tr:last-child td { border-bottom: none; }
-.eb-table tbody tr:hover { background: var(--eb-surface-hover); }
+.eb-table tbody tr:hover {
+  background: var(--eb-surface-hover);
+  --eb-ink-muted: var(--eb-ink-sub);
+}
 
 .eb-badge-proxy {
   font-size: 11px;
@@ -750,14 +789,26 @@ main .eb-choice[aria-pressed="true"] {
   border-color: transparent;
   box-shadow: var(--eb-ring);
 }
+main .eb-selected:hover,
+main .eb-choice[aria-pressed="true"]:hover,
+main .eb-choice.eb-selected:hover {
+  background: var(--eb-select-hover-bg);
+  color: var(--eb-select-hover-ink);
+}
 
 .eb-selected-card {
   border: 1.5px solid var(--eb-edge) !important;
   background: var(--eb-surface) !important;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.05);
 }
+.eb-selected-card:hover:not(:disabled) {
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.09);
+}
 .dark .eb-selected-card {
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+}
+.dark .eb-selected-card:hover:not(:disabled) {
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
 }
 .eb-badge {
   background: var(--eb-surface-3);

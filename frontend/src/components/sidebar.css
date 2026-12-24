@@ -78,15 +78,19 @@
   font-weight: 500;
   transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
 }
-.eb-sidebar :is(header, nav) button:enabled:hover, .eb-status-switch:hover {
+.eb-sidebar :is(header, nav) button:enabled:hover:not([aria-current]), .eb-status-switch:hover {
   background: var(--eb-surface-2);
   color: var(--eb-ink);
 }
-.eb-sidebar nav button[aria-current], .eb-sidebar nav button[aria-current]:hover {
+.eb-sidebar nav button[aria-current] {
   background: var(--eb-act-bg);
   color: var(--eb-act-ink);
   font-weight: 600;
   box-shadow: var(--eb-ring);
+}
+.eb-sidebar nav button[aria-current]:hover {
+  background: var(--eb-act-hover-bg);
+  color: var(--eb-act-hover-ink);
 }
 .eb-update-dot {
   position: absolute;
@@ -183,6 +187,9 @@
 .eb-theme [aria-pressed="true"] {
   color: var(--eb-act-ink);
   font-weight: 600;
+}
+.eb-theme button[aria-pressed="true"]:hover {
+  color: var(--eb-act-hover-ink);
 }
 .eb-theme-mini {
   color: var(--eb-ink-sub);

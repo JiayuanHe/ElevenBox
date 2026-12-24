@@ -105,6 +105,7 @@ type HotkeySettings struct {
 	ToggleConnect    string `json:"toggleConnect,omitempty"`
 	CycleRoutingMode string `json:"cycleRoutingMode,omitempty"`
 }
+
 // NormalizeAccentColor converges accentColor to the 3 supported palettes
 // ("swiss" | "glacier" | "emerald"), mapping legacy values safely.
 func NormalizeAccentColor(raw string) string {
@@ -201,12 +202,16 @@ type SwitchDataDirResult struct {
 
 // AppState is the persisted application configuration state.
 type AppState struct {
-	SelectedNodeID string               `json:"selectedNodeId"`
-	Nodes          []Node               `json:"nodes"`
-	Subscriptions  []Subscription       `json:"subscriptions"`
-	Routing        RoutingConfig        `json:"routing"`
-	Settings       AppSettings          `json:"settings"`
-	TrafficHistory []DailyTrafficRecord `json:"trafficHistory"`
+	SelectedNodeID string                             `json:"selectedNodeId"`
+	Nodes          []Node                             `json:"nodes"`
+	Subscriptions  []Subscription                     `json:"subscriptions"`
+	Routing        RoutingConfig                      `json:"routing"`
+	Settings       AppSettings                        `json:"settings"`
+	TrafficHistory []DailyTrafficRecord               `json:"trafficHistory"`
+	NodeOverrides  map[string]map[string]NodeOverride `json:"nodeOverrides,omitempty"`
+	// BaseValues is populated only in GetState responses for the node edit UI.
+	// It is never persisted to state.json or backups.
+	BaseValues map[string]NodeBaseValues `json:"baseValues,omitempty"`
 }
 
 // ConfigWarning describes a recoverable runtime issue.

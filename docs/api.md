@@ -1,8 +1,14 @@
 # ElevenBox v0.5.0 前后端接口与事件契约（`docs/api.md`）
 
-- **版本**：`v0.5.4`（在 `v0.5.3` 基础上追加瑞士墨白三套主题色收敛契约修订）
+- **版本**：`v0.5.5`（在 `v0.5.4` 基础上追加订阅节点覆写编辑兼容扩展）
 - **状态**：已与老码对齐定稿，作为编码与验收唯一契约（后续任何变更须留痕并双方确认）
 - **兼容性原则**：所有新增字段均为可选或带安全默认值；不删除、不破坏 v0.4.9 已有 Wails 方法签名；旧版 `state.json` 必须无损迁移读取；**新增 UI/前端设置字段严禁透传至严格解码的 Helper 请求**（`internal/helper/server.go:152`）。
+
+### 变更记录（v0.5.5 · 2026-12-24）
+- 支持编辑所有节点（含订阅分组与手动导入节点）的优选域名/服务器地址、端口、名称、TLS SNI、传输 Host，采用 `AppState.nodeOverrides` 独立覆写层 + 有效节点投影向后兼容架构，不修改 `model.Node` 核心持久结构，不触碰 Helper 严格解码边界：
+  - `GetState()` 签名不变，返回投影后的有效 `nodes` 及 `nodeOverrides`（并提供原订阅值对照供编辑弹窗展示）；
+  - 新增 `UpdateNodeOverride(nodeId, patch)` 与 `ResetNodeOverride(nodeId)`，支持字段级清除回退原值、整节点一键恢复原值，以及编辑当前激活节点连接字段时自动重编译热重连；
+  - `RefreshSubscription` 按 `(subscriptionId, baseNodeId)` 重放覆写并保留未匹配孤儿覆写，返回值带出未匹配计数提示；`DeleteNode` / `DeleteSubscription` 同步清理对应覆写；本地备份保持 `SchemaVersion = 1` 与 `omitempty` 向后兼容。
 
 ### 变更记录（v0.5.4 · 2026-12-24）
 - `AppSettings.accentColor` 枚举收敛为 3 套高定主题色：`'swiss' | 'glacier' | 'emerald'`（展示名依次为「瑞士墨白」「冰川极光」「松雾青瓷」），默认值调整为 `'swiss'`；
@@ -366,6 +372,53 @@ export interface BackupOperationResult {
   message: string
 }
 ```
+
+### 5.5 节点覆写编辑（v0.5.5 向后兼容扩展）
+
+面向所有节点（含订阅分组节点与手动导入节点）支持修改优选域名/服务器地址、端口、名称、TLS SNI 与传输 Host，不暴露密码/UUID/私钥等敏感凭据。
+
+- **持久化与投影契约**：
+  - `AppState` 顶层新增可选字段 `nodeOverrides?: Record<string, Record<string, NodeOverride>>`（键为 `[subscriptionId][baseNodeId]`，`omitempty`）；
+  - `AppState.Nodes` 始终保留订阅/导入原值，严禁测速或自动优选写回逻辑将投影覆写值反向污染原值；
+  - 在 `GetState()`、sing-box 编译（含 `buildProxyOutbound` 与 TUN 旁路 `collectNodeEndpoints`）、单测/批量测速及导出时统一投影为有效节点（不改 `Node.ID`）。
+  - **Helper 红线**：`nodeOverrides` 仅存 `AppState` 并在编译/投影前合入既有节点字段，严禁透传至 `internal/helper/server.go` 严格解码请求。
+
+| 方法签名 | 说明 |
+| --- | --- |
+| `UpdateNodeOverride(nodeId: string, patch: NodeOverridePatch): Promise<NodeOverrideResult>` | 字段级覆写或回退单个字段（`undefined`=不改，`null`=恢复订阅原值，非空值=覆写）；校验 `server` 非空且 `port` 在 `1..65535`；若所有字段覆写均清空则自动删除空 override 条目 |
+| `ResetNodeOverride(nodeId: string): Promise<NodeOverrideResult>` | 一键清除指定节点全部覆写并恢复订阅原值 |
+
+```ts
+export interface NodeOverride {
+  name?: string
+  server?: string    // 优选域名或 IP
+  port?: number      // 1..65535
+  sni?: string       // TLS 伪装域名
+  host?: string      // 传输层 Host（ws / http / httpupgrade / grpc）
+}
+
+export interface NodeOverridePatch {
+  name?: string | null
+  server?: string | null
+  port?: number | null
+  sni?: string | null
+  host?: string | null
+}
+
+export interface NodeOverrideResult {
+  ok: boolean
+  reconnected: boolean   // 命中当前激活节点且修改连接字段（server/port/sni/host）并触发重连时为 true；仅改 name 免重连
+  node?: NodeItem        // 投影后的最新有效节点
+  hasOverride?: boolean
+  error?: string
+}
+```
+
+- **订阅更新、删除与备份兼容**：
+  - `GetState()` 同步返回投影后的有效 `nodes`、`nodeOverrides` 与不落盘的 `baseValues`（原订阅值摘要，供前端编辑弹窗展示对照）；
+  - 为保持既有 `RefreshSubscription(subId)` 返回节点数 `int` 的向后兼容签名，新增 `RefreshSubscriptionDetailed(subId)` 与 `RefreshAllSubscriptionsDetailed()`，刷新后按 `(subscriptionId, baseNodeId)` 自动重放 `nodeOverrides` 保留用户修改；因节点 ID 漂移未匹配的覆写作为孤儿保留并在返回结果带出 `unmatchedOverrideCount` 提示前端，不做名称模糊匹配；
+  - `DeleteNode` 与 `DeleteSubscription` 同步清理对应 `nodeOverrides`；
+  - 本地备份维持 `SchemaVersion = 1` 且 `nodeOverrides` 仅非空时序列化（`omitempty`），旧备份无此字段时平滑按空 map 恢复。
 
 ---
 

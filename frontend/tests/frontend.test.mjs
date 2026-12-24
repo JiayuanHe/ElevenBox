@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { readFileSync } from 'node:fs'
 import { JSDOM } from 'jsdom'
 import { build } from 'vite'
 
@@ -1150,4 +1151,267 @@ test('v0.5.4 左侧主控卡方案 1：无小字、无本次统计带，快捷�
   const oneChip = [...twoNodes.find('[aria-label="快捷换线"]').querySelectorAll('button')]
   assert.equal(oneChip.length, 1, '仅 1 个备用节点时只应渲染 1 枚胶囊')
   assert.equal(oneChip[0].textContent.trim(), '节点 B')
+})
+
+function parseThemeBlock(css, marker) {
+  const start = css.indexOf(marker)
+  assert.ok(start >= 0, '缺少主题块 ' + marker)
+  const open = css.indexOf('{', start)
+  let depth = 0
+  for (let i = open; i < css.length; i++) {
+    if (css[i] === '{') depth++
+    else if (css[i] === '}') {
+      depth--
+      if (depth === 0) return css.slice(open + 1, i)
+    }
+  }
+  assert.fail('主题块未闭合 ' + marker)
+}
+
+function parseCustomProps(block) {
+  const props = {}
+  for (const match of block.matchAll(/--([a-zA-Z0-9-]+)\s*:\s*([^;]+);/g)) props['--' + match[1]] = match[2].trim()
+  return props
+}
+
+function parseColor(raw) {
+  const value = String(raw).trim()
+  if (value.startsWith('#')) {
+    const hex = value.slice(1)
+    if (hex.length === 3) return [0, 1, 2].map(i => parseInt(hex[i] + hex[i], 16)).concat(1)
+    return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16), 1]
+  }
+  const match = value.match(/^rgba?\(([^)]+)\)$/i)
+  assert.ok(match, '无法解析颜色 ' + raw)
+  const parts = match[1].replace(/\//g, ' ').split(/[,\s]+/).filter(Boolean)
+  const alpha = parts.length > 3 ? (parts[3].endsWith('%') ? Number(parts[3].slice(0, -1)) / 100 : Number(parts[3])) : 1
+  return [Number(parts[0]), Number(parts[1]), Number(parts[2]), alpha]
+}
+
+function compositeOver(fg, bg) {
+  const a = fg[3]
+  return [0, 1, 2].map(i => fg[i] * a + bg[i] * (1 - a)).concat(1)
+}
+
+function luminance(rgb) {
+  const channel = value => {
+    const c = value / 255
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  }
+  return 0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2])
+}
+
+function contrastRatio(a, b) {
+  const l1 = luminance(a)
+  const l2 = luminance(b)
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+}
+
+test('v0.5.5 全站悬浮态守卫、主题 hover 令牌与对比度达标', () => {
+  const css = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+  const sidebar = readFileSync(new URL('../src/components/sidebar.css', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+  assert.match(css, /\.eb-seg > button:hover:not\(:disabled\):not\(\.is-active\):not\(\[aria-pressed="true"\]\):not\(\.eb-selected\)/)
+  assert.match(css, /\.eb-choice:hover:not\(:disabled\):not\(\.is-active\):not\(\[aria-pressed="true"\]\):not\(\.eb-selected\)/)
+  assert.doesNotMatch(css, /\.eb-seg > button:hover:not\(:disabled\)\s*\{/)
+  assert.doesNotMatch(css, /\.eb-choice:hover:not\(:disabled\)\s*\{/)
+  assert.match(css, /\.eb-seg > button\[aria-pressed="true"\]:hover:not\(:disabled\)/)
+  assert.match(css, /main \.eb-choice\[aria-pressed="true"\]:hover/)
+  assert.match(css, /\.eb-table tbody tr:hover[\s\S]*?--eb-ink-muted:\s*var\(--eb-ink-sub\)/)
+  assert.match(css, /color:\s*var\(--eb-danger-ink,\s*var\(--eb-danger\)\)/)
+  assert.match(sidebar, /button:enabled:hover:not\(\[aria-current\]\)/)
+  assert.match(sidebar, /nav button\[aria-current\]:hover[\s\S]*?var\(--eb-act-hover-bg\)/)
+
+  const themes = [
+    ['swiss-light', ':root,\n:root[data-accent="swiss"]', null],
+    ['swiss-dark', ':root.dark,\n:root.dark[data-accent="swiss"]', null],
+    ['glacier-light', ':root[data-accent="glacier"]', null],
+    ['glacier-dark', ':root.dark[data-accent="glacier"]', null],
+    ['emerald-light', ':root[data-accent="emerald"]', null],
+    ['emerald-dark', ':root.dark[data-accent="emerald"]', null],
+  ]
+  for (const [name, marker] of themes) {
+    const props = parseCustomProps(parseThemeBlock(css, marker))
+    for (const token of ['--eb-act-hover-bg', '--eb-act-hover-ink', '--eb-select-hover-bg', '--eb-select-hover-ink']) {
+      assert.ok(props[token], `${name} 缺少 ${token}`)
+    }
+    const surface = parseColor(props['--eb-surface-2'])
+    for (const [bgToken, inkToken] of [
+      ['--eb-act-hover-bg', '--eb-act-hover-ink'],
+      ['--eb-select-hover-bg', '--eb-select-hover-ink'],
+    ]) {
+      const bg = parseColor(props[bgToken])
+      const ink = parseColor(props[inkToken])
+      const bgSolid = bg[3] < 1 ? compositeOver(bg, surface) : bg
+      const inkSolid = ink[3] < 1 ? compositeOver(ink, bgSolid) : ink
+      const ratio = contrastRatio(bgSolid, inkSolid)
+      assert.ok(ratio >= 4.5, `${name} ${bgToken}/${inkToken} 对比度不足: ${ratio.toFixed(2)}`)
+    }
+    if (name === 'swiss-light') {
+      assert.equal(props['--eb-act-hover-bg'].toUpperCase(), '#27272A')
+      assert.equal(props['--eb-act-hover-ink'].toUpperCase(), '#FFFFFF')
+      assert.equal(props['--eb-select-hover-bg'].toUpperCase(), '#27272A')
+      assert.equal(props['--eb-select-hover-ink'].toUpperCase(), '#FFFFFF')
+    }
+    if (name === 'swiss-dark') {
+      assert.equal(props['--eb-act-hover-bg'].toUpperCase(), '#E4E4E7')
+      assert.equal(props['--eb-act-hover-ink'].toUpperCase(), '#09090B')
+      assert.equal(props['--eb-select-hover-bg'].toUpperCase(), '#E4E4E7')
+      assert.equal(props['--eb-select-hover-ink'].toUpperCase(), '#09090B')
+    }
+  }
+  // 危险按钮文字在三套浅色主题继承的 root token 上达到 AA 对比度
+  const rootProps = parseCustomProps(parseThemeBlock(css, ':root,\n:root[data-accent="swiss"]'))
+  const dangerInk = parseColor(rootProps['--eb-danger-ink'])
+  const dangerSoft = compositeOver(parseColor(rootProps['--eb-danger-soft']), parseColor(rootProps['--eb-surface']))
+  assert.ok(contrastRatio(dangerInk, dangerSoft) >= 4.5, '浅色危险按钮对比度不足')
+})
+
+test('v0.5.5 节点编辑入口、原值提示、覆写保存与一键恢复', async t => {
+  const ui = await mount(t)
+  ui.state.nodes = [{
+    id: 'a',
+    name: '当前名称',
+    protocol: 'trojan',
+    server: 'preferred.example.com',
+    port: 8443,
+    tls: true,
+    network: 'ws',
+    sni: 'cdn.example.com',
+    host: 'edge.example.com',
+    subscriptionId: '1',
+    groupName: 'group1',
+    latencyMs: 28,
+    speedBps: 1000,
+  }]
+  ui.state.baseValues = {
+    a: { name: '原名称', server: 'origin.example.com', port: 443, sni: 'sni.origin.example.com', host: 'origin.example.com' },
+  }
+  ui.state.nodeOverrides = {
+    '1': { a: { name: '当前名称', server: 'preferred.example.com', port: 8443, sni: 'cdn.example.com', host: 'edge.example.com' } },
+  }
+  const calls = []
+  let resets = 0
+  ui.app.UpdateNodeOverride = async (id, patch) => {
+    calls.push([id, patch])
+    const base = ui.state.baseValues[id]
+    const node = ui.state.nodes.find(item => item.id === id)
+    const scope = ui.state.nodeOverrides?.['1'] ?? {}
+    const ov = { ...(scope[id] ?? {}) }
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === null) delete ov[key]
+      else ov[key] = value
+    }
+    if (Object.keys(ov).length) ui.state.nodeOverrides = { ...ui.state.nodeOverrides, '1': { ...scope, [id]: ov } }
+    else ui.state.nodeOverrides = undefined
+    Object.assign(node, {
+      name: ov.name ?? base.name,
+      server: ov.server ?? base.server,
+      port: ov.port ?? base.port,
+      sni: ov.sni ?? base.sni,
+      host: ov.host ?? base.host,
+    })
+    return { ok: true, reconnected: false, node: structuredClone(node) }
+  }
+  ui.app.ResetNodeOverride = async id => {
+    resets++
+    const base = ui.state.baseValues[id]
+    const node = ui.state.nodes.find(item => item.id === id)
+    Object.assign(node, { name: base.name, server: base.server, port: base.port, sni: base.sni, host: base.host })
+    ui.state.nodeOverrides = undefined
+    return { ok: true, reconnected: false, node: structuredClone(node) }
+  }
+  await ui.click('节点与订阅')
+  await ui.window.tick()
+  await until(() => ui.text().includes('已改'), '节点卡片未显示已改微标')
+  const edit = ui.find('button[title="编辑节点配置"]')
+  assert.ok(edit, '缺少节点编辑入口')
+  edit.click()
+  await until(() => ui.find('[role="dialog"][aria-label="编辑节点配置"]'), '未打开编辑节点配置弹窗')
+  let dialog = ui.find('[role="dialog"][aria-label="编辑节点配置"]')
+  assert.match(dialog.textContent, /编辑节点配置/)
+  assert.match(dialog.textContent, /trojan/)
+  assert.match(dialog.textContent, /group1/)
+  assert.match(dialog.textContent, /原订阅值：原名称/)
+  assert.match(dialog.textContent, /原订阅值：origin\.example\.com/)
+  assert.match(dialog.textContent, /原订阅值：sni\.origin\.example\.com/)
+  assert.match(dialog.textContent, /原订阅值：origin\.example\.com/)
+  assert.match(dialog.textContent, /修改地址\/端口\/SNI\/Host 保存后将自动重连生效/)
+  assert.equal(ui.find('#node-edit-name').value, '当前名称')
+  assert.equal(ui.find('#node-edit-server').value, 'preferred.example.com')
+  assert.equal(ui.find('#node-edit-port').value, '8443')
+  assert.equal(ui.find('#node-edit-sni').value, 'cdn.example.com')
+  assert.equal(ui.find('#node-edit-host').value, 'edge.example.com')
+  assert.ok(ui.button('恢复订阅原值'))
+
+  // Client validation blocks save and does not call backend.
+  ui.enter(ui.find('#node-edit-port'), '70000')
+  ui.button('保存').click()
+  await until(() => dialog.textContent.includes('端口必须在 1-65535 之间'), '端口校验错误不可见')
+  assert.equal(calls.length, 0)
+
+  // Save server + port changes only.
+  ui.enter(ui.find('#node-edit-port'), '9443')
+  ui.enter(ui.find('#node-edit-server'), 'better.example.com')
+  ui.button('保存').click()
+  await until(() => calls.length === 1, '节点覆写未提交')
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), ['a', { server: 'better.example.com', port: 9443 }])
+  await until(() => !ui.find('[role="dialog"][aria-label="编辑节点配置"]'), '保存后弹窗未关闭')
+
+  // Per-field restore then save sends null for server.
+  ui.find('button[title="编辑节点配置"]').click()
+  await until(() => ui.find('[role="dialog"][aria-label="编辑节点配置"]'), '未重新打开弹窗')
+  dialog = ui.find('[role="dialog"][aria-label="编辑节点配置"]')
+  assert.equal(ui.find('#node-edit-server').value, 'better.example.com')
+  ui.find('button[title="恢复服务器地址原值"]').click()
+  await until(() => ui.find('#node-edit-server').value === 'origin.example.com', '单字段还原未更新草稿')
+  ui.button('保存').click()
+  await until(() => calls.length === 2, '单字段还原未提交')
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), ['a', { server: null }])
+  await until(() => !ui.find('[role="dialog"][aria-label="编辑节点配置"]'), '单字段还原后弹窗未关闭')
+
+  // Reset all overrides restores source values and hides the badge.
+  ui.find('button[title="编辑节点配置"]').click()
+  await until(() => ui.find('[role="dialog"][aria-label="编辑节点配置"]'), '未打开重置弹窗')
+  ui.button('恢复订阅原值').click()
+  await until(() => resets === 1 && !ui.find('[role="dialog"][aria-label="编辑节点配置"]'), '一键恢复未生效')
+  await until(() => !ui.text().includes('已改'), '恢复后仍显示已改微标')
+  assert.equal(ui.state.nodes[0].server, 'origin.example.com')
+  assert.equal(ui.state.nodes[0].name, '原名称')
+})
+
+test('v0.5.5 无 TLS 或非传输节点隐藏 SNI 与 Host 字段', async t => {
+  const ui = await mount(t)
+  ui.state.nodes = [{
+    id: 'a', name: 'SS 节点', protocol: 'ss', server: 'ss.example.com', port: 8388,
+    tls: false, subscriptionId: '1', groupName: 'group1', latencyMs: 20, speedBps: 0,
+  }]
+  await ui.click('节点与订阅')
+  await ui.window.tick()
+  await until(() => ui.find('button[title="编辑节点配置"]'), '缺少编辑入口')
+  ui.find('button[title="编辑节点配置"]').click()
+  await until(() => ui.find('[role="dialog"][aria-label="编辑节点配置"]'), '未打开编辑弹窗')
+  assert.ok(ui.find('#node-edit-name'))
+  assert.ok(ui.find('#node-edit-server'))
+  assert.ok(ui.find('#node-edit-port'))
+  assert.equal(ui.find('#node-edit-sni'), null)
+  assert.equal(ui.find('#node-edit-host'), null)
+  assert.equal(ui.button('恢复订阅原值'), undefined)
+})
+
+test('v0.5.5 刷新订阅存在孤儿覆写时提供克制的非阻塞提示', async t => {
+  const ui = await mount(t)
+  const refreshed = []
+  ui.app.RefreshSubscriptionDetailed = async id => {
+    refreshed.push(id)
+    return { count: 2, unmatchedOverrideCount: 1 }
+  }
+  await ui.click('节点与订阅')
+  const refresh = [...ui.doc.querySelectorAll('button[title]')]
+    .find(button => button.title === '刷新「group1」分组的订阅节点')
+  assert.ok(refresh, '缺少单组刷新按钮')
+  refresh.click()
+  await until(() => ui.text().includes('1 条自定义修改暂未匹配新节点，已保留'), '缺少孤儿覆写提示')
+  assert.deepEqual(refreshed, ['1'])
+  assert.match(ui.text(), /共更新 2 个节点/)
+  assert.equal(ui.find('[role="dialog"]'), null)
 })

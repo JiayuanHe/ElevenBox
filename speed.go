@@ -105,7 +105,11 @@ func (a *App) runBatchWith(group, kind string, selectBest bool, run batchRunner)
 		err = a.store.Update(func(s *model.AppState) {
 			for i := range s.Nodes {
 				n := &s.Nodes[i]
-				if result, ok := completed[n.ID]; ok && result.Server == n.Server && result.Port == n.Port && result.SubscriptionID == n.SubscriptionID {
+				if result, ok := completed[n.ID]; ok {
+					effective := s.EffectiveNode(*n)
+					if result.Server != effective.Server || result.Port != effective.Port || result.SubscriptionID != n.SubscriptionID {
+						continue
+					}
 					n.LatencyMs = result.LatencyMs
 					if kind == "speed" {
 						n.SpeedBps = result.SpeedBps

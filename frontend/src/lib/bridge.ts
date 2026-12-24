@@ -10,12 +10,17 @@ import type {
   DataDirInfo,
   EmergencyResult,
   LogEntry,
+  NodeBaseValues,
   NodeItem,
+  NodeOverride,
+  NodeOverridePatch,
+  NodeOverrideResult,
   ProxyTakeoverMode,
   RouteTestResult,
   RoutingConfig,
   RoutingMode,
   RuntimeStatus,
+  SubscriptionRefreshResult,
   SwitchDataDirResult,
   UpdateInfo,
   UpdateProgress,
@@ -48,14 +53,17 @@ interface WailsAppBinding {
   Disconnect: () => Promise<void>
   ImportContent: (name: string, content: string) => Promise<number>
   RefreshSubscription: (subId: string) => Promise<number>
+  RefreshSubscriptionDetailed?: (subId: string) => Promise<SubscriptionRefreshResult>
   RefreshAllSubscriptions: () => Promise<number>
-  RefreshAllSubscriptionsDetailed?: () => Promise<{ count: number; failures: string[] | null }>
+  RefreshAllSubscriptionsDetailed?: () => Promise<{ count: number; failures: string[] | null; unmatchedOverrideCount?: number }>
   RenameSubscription: (subId: string, newName: string) => Promise<void>
   UpdateSubscription: (subId: string, newName: string, newUrl: string) => Promise<void>
   DeleteSubscription: (subId: string) => Promise<void>
   SelectNode: (nodeId: string) => Promise<void>
   TogglePinNode: (nodeId: string) => Promise<void>
   DeleteNode: (nodeId: string) => Promise<void>
+  UpdateNodeOverride?: (nodeId: string, patch: NodeOverridePatch) => Promise<NodeOverrideResult>
+  ResetNodeOverride?: (nodeId: string) => Promise<NodeOverrideResult>
   TestLatencyAll: () => Promise<NodeItem[]>
   TestLatencyGroup: (subId: string) => Promise<NodeItem[]>
   TestAllNodes: () => Promise<NodeItem[]>
@@ -530,7 +538,13 @@ export const bridge = {
 
   async refreshSubscription(subId: string): Promise<number> {
     const app = getWailsApp()
-    if (app) return app.RefreshSubscription(subId)
+    if (app) {
+      if (app.RefreshSubscriptionDetailed) {
+        const result = await app.RefreshSubscriptionDetailed(subId)
+        return Number(result?.count ?? 0)
+      }
+      return app.RefreshSubscription(subId)
+    }
     await new Promise((r) => setTimeout(r, 350))
     const sub = mockState.subscriptions.find((s) => s.id === subId)
     if (!sub) throw new Error('未找到该分组')
@@ -538,11 +552,30 @@ export const bridge = {
     return sub.nodeCount
   },
 
-  async refreshAllSubscriptions(): Promise<{ count: number; failures?: string[] }> {
+  async refreshSubscriptionDetailed(subId: string): Promise<SubscriptionRefreshResult> {
+    const app = getWailsApp()
+    if (app) {
+      if (app.RefreshSubscriptionDetailed) {
+        const result = await app.RefreshSubscriptionDetailed(subId)
+        return {
+          count: Number(result?.count ?? 0),
+          unmatchedOverrideCount: Number(result?.unmatchedOverrideCount ?? 0),
+        }
+      }
+      return { count: await app.RefreshSubscription(subId), unmatchedOverrideCount: 0 }
+    }
+    await new Promise((r) => setTimeout(r, 350))
+    const sub = mockState.subscriptions.find((s) => s.id === subId)
+    if (!sub) throw new Error('未找到该分组')
+    sub.updatedAt = new Date().toISOString()
+    return { count: sub.nodeCount, unmatchedOverrideCount: 0 }
+  },
+
+  async refreshAllSubscriptions(): Promise<{ count: number; failures?: string[]; unmatchedOverrideCount?: number }> {
     const app = getWailsApp()
     if (app?.RefreshAllSubscriptionsDetailed) {
-      const { count, failures } = await app.RefreshAllSubscriptionsDetailed()
-      return { count, failures: failures ?? [] }
+      const { count, failures, unmatchedOverrideCount } = await app.RefreshAllSubscriptionsDetailed()
+      return { count, failures: failures ?? [], unmatchedOverrideCount: Number(unmatchedOverrideCount ?? 0) }
     }
     if (app) return { count: await app.RefreshAllSubscriptions() }
     return { count: mockState.nodes.length, failures: [] }
@@ -613,6 +646,83 @@ export const bridge = {
     if (mockState.selectedNodeId === nodeId) {
       mockState.selectedNodeId = mockState.nodes[0]?.id ?? ''
     }
+  },
+
+  async updateNodeOverride(nodeId: string, patch: NodeOverridePatch): Promise<NodeOverrideResult> {
+    const app = getWailsApp()
+    if (app) {
+      if (!app.UpdateNodeOverride) throw new Error('当前桌面版本不支持节点配置编辑')
+      return app.UpdateNodeOverride(nodeId, patch)
+    }
+    const node = mockState.nodes.find((n) => n.id === nodeId)
+    if (!node) throw new Error('未找到该节点')
+    const subId = node.subscriptionId ?? ''
+    const base: NodeBaseValues = mockState.baseValues?.[nodeId] ?? {
+      name: node.name,
+      server: node.server,
+      port: node.port,
+      sni: node.sni ?? '',
+      host: node.host ?? '',
+    }
+    if (!mockState.baseValues) mockState.baseValues = {}
+    mockState.baseValues[nodeId] = base
+    const overrides: Record<string, Record<string, NodeOverride>> = mockState.nodeOverrides ?? {}
+    const scope = { ...(overrides[subId] ?? {}) }
+    let current: NodeOverride = { ...(scope[nodeId] ?? {}) }
+    const has = (key: keyof NodeOverridePatch) => Object.prototype.hasOwnProperty.call(patch, key)
+    const assign = <K extends keyof NodeOverride>(key: K, value: NodeOverride[K] | undefined | null) => {
+      if (!has(key as keyof NodeOverridePatch)) return
+      if (value === null || value === undefined) delete current[key]
+      else current[key] = value as NodeOverride[K]
+    }
+    assign('name', patch.name)
+    assign('server', patch.server)
+    assign('port', patch.port)
+    assign('sni', patch.sni)
+    assign('host', patch.host)
+    if (Object.keys(current).length === 0) {
+      delete scope[nodeId]
+    } else {
+      scope[nodeId] = current
+    }
+    if (Object.keys(scope).length === 0) delete overrides[subId]
+    else overrides[subId] = scope
+    mockState.nodeOverrides = Object.keys(overrides).length ? overrides : undefined
+    Object.assign(node, {
+      name: current.name ?? base.name,
+      server: current.server ?? base.server,
+      port: current.port ?? base.port,
+      sni: current.sni !== undefined ? current.sni : base.sni,
+      host: current.host !== undefined ? current.host : base.host,
+    })
+    return { ok: true, reconnected: false, node: structuredClone(node) }
+  },
+
+  async resetNodeOverride(nodeId: string): Promise<NodeOverrideResult> {
+    const app = getWailsApp()
+    if (app) {
+      if (!app.ResetNodeOverride) throw new Error('当前桌面版本不支持节点配置编辑')
+      return app.ResetNodeOverride(nodeId)
+    }
+    const node = mockState.nodes.find((n) => n.id === nodeId)
+    if (!node) throw new Error('未找到该节点')
+    const subId = node.subscriptionId ?? ''
+    const base = mockState.baseValues?.[nodeId]
+    if (mockState.nodeOverrides?.[subId]) {
+      delete mockState.nodeOverrides[subId][nodeId]
+      if (Object.keys(mockState.nodeOverrides[subId]).length === 0) delete mockState.nodeOverrides[subId]
+      if (Object.keys(mockState.nodeOverrides).length === 0) mockState.nodeOverrides = undefined
+    }
+    if (base) {
+      Object.assign(node, {
+        name: base.name,
+        server: base.server,
+        port: base.port,
+        sni: base.sni ?? '',
+        host: base.host ?? '',
+      })
+    }
+    return { ok: true, reconnected: false, node: structuredClone(node) }
   },
 
   async testLatencyGroup(subId: string): Promise<NodeItem[]> {
@@ -928,7 +1038,7 @@ export const bridge = {
   async getAppVersion(): Promise<string> {
     const app = getWailsApp()
     if (app) return app.GetAppVersion()
-    return 'v0.5.4'
+    return 'v0.5.5'
   },
 
   async getUpdateProgress(): Promise<UpdateProgress> {

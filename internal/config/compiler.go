@@ -181,6 +181,10 @@ func CompileSingBoxWithRuleSets(state model.AppState, activeNode model.Node, rul
 // CompileSingBoxWithOptions compiles ElevenBox state into a sing-box 1.11+ JSON config with hot-switchable
 // node selector and clash_mode routing plus optional Clash API secret authentication.
 func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts CompileOptions) ([]byte, error) {
+	// Project node overrides before compiling so outbound fields and TUN endpoint bypass
+	// always use effective values, even when a caller passes raw state.Nodes.
+	state.Nodes = state.EffectiveNodes()
+	activeNode = state.EffectiveNode(activeNode)
 	if activeNode.Server == "" || activeNode.Port <= 0 {
 		return nil, errors.New("未选择有效的代理节点")
 	}

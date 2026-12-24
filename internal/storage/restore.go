@@ -59,6 +59,8 @@ func (s *Store) Restore(next model.AppState, rulesOnly bool, expectedPath string
 		next.Settings.AssociateClashScheme = s.state.Settings.AssociateClashScheme
 		next.Settings.AccentColor = model.NormalizeAccentColor(next.Settings.AccentColor)
 	}
+	next.BaseValues = nil
+	next.NodeOverrides = model.NormalizeNodeOverrides(next.NodeOverrides)
 	data, err := json.Marshal(next)
 	if err != nil {
 		return "", err

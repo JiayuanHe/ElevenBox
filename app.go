@@ -318,7 +318,9 @@ func (a *App) shutdown(_ context.Context) {
 
 // GetState returns the persisted nodes, subscriptions, routing rules, and settings.
 func (a *App) GetState() model.AppState {
-	return a.store.GetState()
+	state := a.store.GetState()
+	state.BaseValues = a.store.BaseValues()
+	return state
 }
 
 // GetRuntimeStatus returns real-time status, traffic speeds, and health state.
@@ -456,8 +458,7 @@ func (a *App) connect(interactive bool) (result error) {
 				bestID = tested[0].ID
 			}
 			_ = a.store.Update(func(s *model.AppState) {
-				s.Nodes = tested
-				s.SelectedNodeID = bestID
+				applySelectedBestNode(s, tested, bestID)
 			})
 			state = a.store.GetState()
 		} else {
@@ -691,11 +692,16 @@ func (a *App) ImportContent(name string, content string) (int, error) {
 }
 
 func (a *App) importContent(name, content string, fromLink bool) (int, error) {
+	count, _, err := a.importContentDetailed(name, content, fromLink)
+	return count, err
+}
+
+func (a *App) importContentDetailed(name, content string, fromLink bool) (int, int, error) {
 	a.importMu.Lock()
 	defer a.importMu.Unlock()
 	trimmed := strings.TrimSpace(content)
 	if trimmed == "" {
-		return 0, errors.New("请输入订阅链接或节点分享内容")
+		return 0, 0, errors.New("请输入订阅链接或节点分享内容")
 	}
 
 	isRemote := strings.HasPrefix(strings.ToLower(trimmed), "http://") || strings.HasPrefix(strings.ToLower(trimmed), "https://")
@@ -712,7 +718,7 @@ func (a *App) importContent(name, content string, fromLink bool) (int, error) {
 		for _, sub := range existingState.Subscriptions {
 			if strings.EqualFold(strings.TrimSpace(sub.URL), subURL) {
 				if fromLink {
-					return 0, errors.New("重复订阅")
+					return 0, 0, errors.New("重复订阅")
 				}
 				subID = sub.ID
 				existingName = sub.Name
@@ -733,7 +739,7 @@ func (a *App) importContent(name, content string, fromLink bool) (int, error) {
 		nodes, err = subscription.ParseContent(trimmed, subID)
 	}
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 
 	groupName := strings.TrimSpace(name)
@@ -766,6 +772,7 @@ func (a *App) importContent(name, content string, fromLink bool) (int, error) {
 		}
 	}
 
+	var unmatched int
 	err = a.store.Update(func(s *model.AppState) {
 		// Update or append group/subscription entry (for both remote subscriptions and manual named imports)
 		updatedSub := false
@@ -820,6 +827,7 @@ func (a *App) importContent(name, content string, fromLink bool) (int, error) {
 			}
 		}
 		s.Nodes = kept
+		unmatched = countUnmatchedOverrides(s, subID)
 
 		// Sync group name into historical traffic buckets when re-importing an existing subscription with a new name
 		for i := range s.TrafficHistory {
@@ -834,15 +842,29 @@ func (a *App) importContent(name, content string, fromLink bool) (int, error) {
 		}
 	})
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 
 	a.runner.AddLog("info", "sub", fmt.Sprintf("成功导入 %d 个节点到分组「%s」", len(nodes), groupName))
-	return len(nodes), nil
+	return len(nodes), unmatched, nil
 }
 
 // RefreshSubscription re-fetches a remote subscription group and updates its nodes.
 func (a *App) RefreshSubscription(subID string) (int, error) {
+	res, err := a.RefreshSubscriptionDetailed(subID)
+	return res.Count, err
+}
+
+// SubscriptionRefreshResult reports refresh count plus retained unmatched override entries.
+type SubscriptionRefreshResult struct {
+	Count                  int `json:"count"`
+	UnmatchedOverrideCount int `json:"unmatchedOverrideCount"`
+}
+
+// RefreshSubscriptionDetailed re-fetches a remote subscription group, replays matching node
+// overrides by (subscriptionId, baseNodeId), and reports orphaned override entries instead of
+// silently dropping them.
+func (a *App) RefreshSubscriptionDetailed(subID string) (SubscriptionRefreshResult, error) {
 	state := a.store.GetState()
 	var target *model.Subscription
 	for i := range state.Subscriptions {
@@ -853,40 +875,68 @@ func (a *App) RefreshSubscription(subID string) (int, error) {
 		}
 	}
 	if target == nil {
-		return 0, errors.New("未找到该订阅分组")
+		return SubscriptionRefreshResult{}, errors.New("未找到该订阅分组")
 	}
 	if strings.TrimSpace(target.URL) == "" {
-		return 0, errors.New("该分组为本地手动导入，无远程订阅地址可刷新")
+		return SubscriptionRefreshResult{}, errors.New("该分组为本地手动导入，无远程订阅地址可刷新")
 	}
-	return a.ImportContent(target.Name, target.URL)
+	count, unmatched, err := a.importContentDetailed(target.Name, target.URL, false)
+	if err != nil {
+		return SubscriptionRefreshResult{}, err
+	}
+	if unmatched > 0 {
+		a.runner.AddLog("warn", "sub", fmt.Sprintf("订阅「%s」刷新后保留 %d 条未匹配的自定义节点覆写（原节点可能已改名或变更地址）", target.Name, unmatched))
+	}
+	return SubscriptionRefreshResult{Count: count, UnmatchedOverrideCount: unmatched}, nil
 }
 
 // RefreshAllSubscriptions refreshes every saved remote subscription group.
 func (a *App) RefreshAllSubscriptions() (int, error) {
+	res, err := a.RefreshAllSubscriptionsDetailed()
+	return res.Count, err
+}
+
+// SubscriptionRefreshAllResult reports batch refresh outcome and retained unmatched overrides.
+type SubscriptionRefreshAllResult struct {
+	Count                  int      `json:"count"`
+	Failures               []string `json:"failures"`
+	UnmatchedOverrideCount int      `json:"unmatchedOverrideCount"`
+}
+
+// RefreshAllSubscriptionsDetailed refreshes every saved remote subscription group and reports
+// per-group failures plus the aggregate count of unmatched retained override entries.
+func (a *App) RefreshAllSubscriptionsDetailed() (SubscriptionRefreshAllResult, error) {
 	state := a.store.GetState()
 	total := 0
 	refreshed := 0
+	unmatched := 0
 	var lastErr error
+	failures := make([]string, 0)
 	for _, sub := range state.Subscriptions {
 		if strings.TrimSpace(sub.URL) == "" {
 			continue
 		}
-		cnt, err := a.ImportContent(sub.Name, sub.URL)
+		cnt, orphanCount, err := a.importContentDetailed(sub.Name, sub.URL, false)
 		if err != nil {
 			lastErr = err
+			failures = append(failures, fmt.Sprintf("刷新订阅「%s」失败: %v", sub.Name, err))
 			a.runner.AddLog("warn", "sub", fmt.Sprintf("刷新订阅「%s」失败: %v", sub.Name, err))
 			continue
 		}
 		total += cnt
 		refreshed++
+		unmatched += orphanCount
+		if orphanCount > 0 {
+			a.runner.AddLog("warn", "sub", fmt.Sprintf("订阅「%s」刷新后保留 %d 条未匹配的自定义节点覆写", sub.Name, orphanCount))
+		}
 	}
 	if refreshed == 0 {
 		if lastErr != nil {
-			return 0, lastErr
+			return SubscriptionRefreshAllResult{}, lastErr
 		}
-		return 0, errors.New("当前没有可刷新的远程订阅链接")
+		return SubscriptionRefreshAllResult{}, errors.New("当前没有可刷新的远程订阅链接")
 	}
-	return total, nil
+	return SubscriptionRefreshAllResult{Count: total, Failures: failures, UnmatchedOverrideCount: unmatched}, nil
 }
 
 // TogglePinNode toggles the favorite/pinned flag on a node so it stays at the top of the list.
@@ -1224,8 +1274,10 @@ func (a *App) DeleteSubscription(subID string) error {
 
 		kept := make([]model.Node, 0, len(s.Nodes))
 		selectedStillExists := false
+		var removedNodeIDs []string
 		for _, n := range s.Nodes {
 			if n.SubscriptionID == subID {
+				removedNodeIDs = append(removedNodeIDs, n.ID)
 				continue
 			}
 			if n.ID == s.SelectedNodeID {
@@ -1234,6 +1286,7 @@ func (a *App) DeleteSubscription(subID string) error {
 			kept = append(kept, n)
 		}
 		s.Nodes = kept
+		removeSubscriptionOverrides(s, subID, removedNodeIDs)
 		if !selectedStillExists {
 			if len(kept) > 0 {
 				s.SelectedNodeID = kept[0].ID
@@ -1278,6 +1331,13 @@ func (a *App) SelectNode(nodeID string) error {
 // DeleteNode removes a node from storage.
 func (a *App) DeleteNode(nodeID string) error {
 	return a.store.Update(func(s *model.AppState) {
+		subID := ""
+		for _, n := range s.Nodes {
+			if n.ID == nodeID {
+				subID = n.SubscriptionID
+				break
+			}
+		}
 		filtered := make([]model.Node, 0, len(s.Nodes))
 		for _, n := range s.Nodes {
 			if n.ID != nodeID {
@@ -1285,6 +1345,7 @@ func (a *App) DeleteNode(nodeID string) error {
 			}
 		}
 		s.Nodes = filtered
+		removeNodeOverride(s, subID, nodeID)
 		if s.SelectedNodeID == nodeID {
 			if len(filtered) > 0 {
 				s.SelectedNodeID = filtered[0].ID
@@ -1351,12 +1412,7 @@ func (a *App) TestNode(nodeID string) (model.Node, error) {
 		tested = target
 	}
 	err := a.store.Update(func(s *model.AppState) {
-		for i := range s.Nodes {
-			if s.Nodes[i].ID == nodeID {
-				s.Nodes[i] = tested
-				break
-			}
-		}
+		applyTestedNodeMetrics(s, nodeID, tested)
 	})
 	return tested, err
 }

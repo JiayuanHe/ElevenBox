@@ -98,6 +98,9 @@ func validState(s model.AppState) bool {
 	if s.Nodes == nil || s.Subscriptions == nil || s.TrafficHistory == nil || cfg.MixedPort < 1 || cfg.MixedPort > 65535 || cfg.ClashAPIPort < 1 || cfg.ClashAPIPort > 65535 || cfg.ClashAPIPort == cfg.MixedPort {
 		return false
 	}
+	if len(s.BaseValues) > 0 || !validNodeOverrides(s) {
+		return false
+	}
 	if !slices.Contains([]string{"", "swiss", "glacier", "emerald", "indigo", "amber", "sky", "rose"}, cfg.AccentColor) || !slices.Contains([]string{"", "system", "on", "off"}, cfg.ReducedMotion) {
 		return false
 	}
@@ -139,6 +142,29 @@ func validState(s model.AppState) bool {
 						return false
 					}
 				}
+			}
+		}
+	}
+	return true
+}
+
+func validNodeOverrides(s model.AppState) bool {
+	if s.NodeOverrides == nil {
+		return true
+	}
+	subscriptions := map[string]bool{"": true}
+	for _, sub := range s.Subscriptions {
+		if sub.ID != "" {
+			subscriptions[sub.ID] = true
+		}
+	}
+	for subID, scope := range s.NodeOverrides {
+		if scope == nil || !subscriptions[subID] {
+			return false
+		}
+		for nodeID, ov := range scope {
+			if nodeID == "" || ov.IsZero() || model.ValidateNodeOverride(ov) != nil {
+				return false
 			}
 		}
 	}

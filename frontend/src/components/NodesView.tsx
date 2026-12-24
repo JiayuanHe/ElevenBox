@@ -19,15 +19,27 @@ import {
   X,
   Zap,
 } from 'lucide-react'
-import type { NodeItem, SubscriptionItem } from '../types'
+import type {
+  NodeBaseValues,
+  NodeItem,
+  NodeOverride,
+  NodeOverridePatch,
+  NodeOverrideResult,
+  SubscriptionItem,
+} from '../types'
 import { formatBytes, formatSpeed, nodeRegionCode } from '../lib/format'
+import { NodeEditDialog } from './NodeEditDialog'
 
 type NodeSortMode = 'default' | 'latency' | 'speed'
 
 interface Props {
   nodes: NodeItem[]
   subscriptions: SubscriptionItem[]
+  nodeOverrides?: Record<string, Record<string, NodeOverride>>
+  baseValues?: Record<string, NodeBaseValues>
   selectedNodeId: string
+  connected?: boolean
+  activeNodeId?: string
   testingMode: 'idle' | 'latency' | 'speed'
   testingNodeId: string | null
   refreshFailures: string[]
@@ -39,6 +51,8 @@ interface Props {
   onSelect: (id: string) => void
   onTogglePin: (id: string) => Promise<void>
   onDelete: (id: string) => void
+  onUpdateNodeOverride: (id: string, patch: NodeOverridePatch) => Promise<NodeOverrideResult>
+  onResetNodeOverride: (id: string) => Promise<NodeOverrideResult>
   onTestLatencyGroup: (subId: string) => void
   onTestSpeedGroup: (subId: string) => void
   onTestSingle: (id: string) => void
@@ -84,7 +98,11 @@ export function NodesView({
   nodes,
   refreshFailures,
   subscriptions,
+  nodeOverrides,
+  baseValues,
   selectedNodeId,
+  connected = false,
+  activeNodeId = '',
   testingMode,
   testingNodeId,
   onImport,
@@ -95,6 +113,8 @@ export function NodesView({
   onSelect,
   onTogglePin,
   onDelete,
+  onUpdateNodeOverride,
+  onResetNodeOverride,
   onTestLatencyGroup,
   onTestSpeedGroup,
   onTestSingle,
@@ -117,6 +137,12 @@ export function NodesView({
   const [nodeSearch, setNodeSearch] = useState('')
   const [sortMode, setSortMode] = useState<NodeSortMode>('default')
   const [pinnedOnly, setPinnedOnly] = useState(false)
+  const [editingNodeId, setEditingNodeId] = useState<string | null>(null)
+
+  const editingNode = editingNodeId ? nodes.find((node) => node.id === editingNodeId) : undefined
+  const editingNodeOverride = editingNode
+    ? nodeOverrides?.[editingNode.subscriptionId ?? '']?.[editingNode.id]
+    : undefined
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -208,6 +234,7 @@ export function NodesView({
   }
 
   const openEditSub = (sub: SubscriptionItem) => {
+    setEditingNodeId(null)
     setActiveGroupId(sub.id)
     setEditingSubId(sub.id)
     setEditName(sub.name)
@@ -835,6 +862,8 @@ export function NodesView({
           {filteredNodes.map((node) => {
             const active = node.id === selectedNodeId
             const isRowTesting = testingNodeId === node.id
+            const override = nodeOverrides?.[node.subscriptionId ?? '']?.[node.id]
+            const overridden = Boolean(override && Object.keys(override).length > 0)
             const groupLabel =
               (node.subscriptionId ? subNameById.get(node.subscriptionId) : '') || node.groupName
 
@@ -884,6 +913,19 @@ export function NodesView({
                       >
                         {node.protocol}
                       </span>
+                      {overridden && (
+                        <span
+                          className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                          style={{
+                            background: 'var(--eb-surface-3)',
+                            color: 'var(--eb-ink-sub)',
+                            boxShadow: 'var(--eb-ring)',
+                          }}
+                          title="已使用自定义节点配置"
+                        >
+                          已改
+                        </span>
+                      )}
                       {groupLabel && effectiveGroupId === 'all' && (
                         <span className="inline-flex items-center gap-0.5">
                           <Folder className="h-2.5 w-2.5" />
@@ -944,6 +986,19 @@ export function NodesView({
                     </button>
                     <button
                       type="button"
+                      onClick={() => {
+                        setEditingSubId(null)
+                        setEditingNodeId(node.id)
+                      }}
+                      title="编辑节点配置"
+                      aria-label="编辑节点配置"
+                      className="rounded-md p-1 transition"
+                      style={{ color: 'var(--eb-ink-sub)' }}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => onDelete(node.id)}
                       title="删除节点"
                       className="rounded-md p-1 opacity-0 transition focus:opacity-100 group-hover:opacity-100"
@@ -957,6 +1012,27 @@ export function NodesView({
             )
           })}
         </div>
+      )}
+      {editingNode && (
+        <NodeEditDialog
+          key={editingNode.id}
+          node={editingNode}
+          base={baseValues?.[editingNode.id]}
+          override={editingNodeOverride}
+          groupLabel={
+            (editingNode.subscriptionId ? subNameById.get(editingNode.subscriptionId) : '') ||
+            editingNode.groupName ||
+            ''
+          }
+          activeConnected={Boolean(connected && activeNodeId === editingNode.id)}
+          onClose={() => setEditingNodeId(null)}
+          onSave={async (patch) => {
+            await onUpdateNodeOverride(editingNode.id, patch)
+          }}
+          onReset={async () => {
+            await onResetNodeOverride(editingNode.id)
+          }}
+        />
       )}
     </div>
   )

@@ -261,6 +261,9 @@ func (s *Store) loadLocked() error {
 	if err := json.Unmarshal(raw, &loaded); err != nil {
 		return err
 	}
+	// BaseValues is a response-only projection for the node edit UI and must never persist.
+	loaded.BaseValues = nil
+	loaded.NodeOverrides = model.NormalizeNodeOverrides(loaded.NodeOverrides)
 
 	// Detect if newer tray/autostart booleans were absent in older state.json files
 	var rawMap map[string]any
@@ -373,6 +376,10 @@ func (s *Store) GetState() model.AppState {
 	}
 	cp.Nodes = make([]model.Node, len(s.state.Nodes))
 	copy(cp.Nodes, s.state.Nodes)
+	// Present effective (override-projected) nodes to all callers; persisted s.state.Nodes stay raw.
+	cp.Nodes = cp.EffectiveNodes()
+	cp.NodeOverrides = model.CloneNodeOverrides(s.state.NodeOverrides)
+	cp.BaseValues = nil
 
 	cp.Subscriptions = make([]model.Subscription, len(s.state.Subscriptions))
 	copy(cp.Subscriptions, s.state.Subscriptions)
@@ -403,6 +410,13 @@ func (s *Store) GetState() model.AppState {
 	}
 
 	return cp
+}
+
+// BaseValues returns the persisted subscription/import source values keyed by node ID.
+func (s *Store) BaseValues() map[string]model.NodeBaseValues {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.state.NodeBaseValues()
 }
 
 // RecordTrafficDelta accumulates upload/download bytes into today's daily total and group bucket.
@@ -522,6 +536,8 @@ func (s *Store) Update(fn func(*model.AppState)) error {
 }
 
 func (s *Store) saveLocked() error {
+	s.state.BaseValues = nil
+	s.state.NodeOverrides = model.NormalizeNodeOverrides(s.state.NodeOverrides)
 	data, err := json.MarshalIndent(s.state, "", "  ")
 	if err != nil {
 		return err

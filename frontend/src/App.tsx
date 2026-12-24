@@ -10,6 +10,8 @@ import {
   type DailyTrafficRecord,
   type DataDirInfo,
   type LogEntry,
+  type NodeOverridePatch,
+  type NodeOverrideResult,
   type ProxyTakeoverMode,
   type RoutingConfig,
   type RoutingMode,
@@ -301,9 +303,13 @@ export default function App() {
 
   const handleRefreshSub = async (subId: string) => {
     try {
-      const count = await bridge.refreshSubscription(subId)
+      const result = await bridge.refreshSubscriptionDetailed(subId)
       await refreshState()
-      notify('ok', `订阅已刷新，共更新 ${count} 个节点`)
+      if (result.unmatchedOverrideCount > 0) {
+        notify('ok', `订阅已刷新，共更新 ${result.count} 个节点；${result.unmatchedOverrideCount} 条自定义修改暂未匹配新节点，已保留`)
+      } else {
+        notify('ok', `订阅已刷新，共更新 ${result.count} 个节点`)
+      }
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err))
     }
@@ -318,13 +324,14 @@ export default function App() {
         notify('ok', '当前没有可刷新的远程订阅链接')
         return
       }
-      const { count, failures } = await bridge.refreshAllSubscriptions()
+      const { count, failures, unmatchedOverrideCount } = await bridge.refreshAllSubscriptions()
       // This desktop version also uses the empty-list message for a zero-node result.
       const diagnostics = failures?.filter(message => message.trim() !== '当前没有可刷新的远程订阅链接')
       setRefreshFailures(diagnostics?.map(displayError) ?? [])
       await refreshState()
       if (diagnostics?.length) notify('err', `更新了 ${count} 个节点，请查看刷新诊断`)
       else if (!failures) notify('ok', `更新了 ${count} 个节点，各组结果请查看诊断日志`)
+      else if ((unmatchedOverrideCount ?? 0) > 0) notify('ok', `更新了 ${count} 个节点；${unmatchedOverrideCount} 条自定义修改暂未匹配新节点，已保留`)
       else if (count === 0) notify('ok', '本次未更新节点，各组结果请查看诊断日志')
       else notify('ok', `更新了 ${count} 个节点`)
     } catch (err) {
@@ -403,6 +410,30 @@ export default function App() {
       await refreshState()
     } catch (err) {
       notify('err', displayError(err))
+    }
+  }
+
+  const handleUpdateNodeOverride = async (id: string, patch: NodeOverridePatch): Promise<NodeOverrideResult> => {
+    try {
+      const result = await bridge.updateNodeOverride(id, patch)
+      await Promise.all([refreshState(), pollTelemetry()])
+      notify('ok', result.reconnected ? '节点配置已保存并已重连生效' : '节点配置已保存')
+      return result
+    } catch (err) {
+      notify('err', displayError(err))
+      throw err
+    }
+  }
+
+  const handleResetNodeOverride = async (id: string): Promise<NodeOverrideResult> => {
+    try {
+      const result = await bridge.resetNodeOverride(id)
+      await Promise.all([refreshState(), pollTelemetry()])
+      notify('ok', result.reconnected ? '已恢复订阅原值并已重连生效' : '已恢复订阅原值')
+      return result
+    } catch (err) {
+      notify('err', displayError(err))
+      throw err
     }
   }
 
@@ -786,7 +817,11 @@ export default function App() {
               refreshFailures={refreshFailures}
               nodes={state.nodes.map((n) => (speed.metrics[n.id] ? { ...n, ...speed.metrics[n.id] } : n))}
               subscriptions={state.subscriptions}
+              nodeOverrides={state.nodeOverrides}
+              baseValues={state.baseValues}
               selectedNodeId={state.selectedNodeId}
+              connected={status.connected}
+              activeNodeId={status.connected ? status.activeNodeId : ''}
               testingMode={speed.task?.running ? speed.task.kind : testingMode}
               testingNodeId={testingNodeId}
               onImport={handleImport}
@@ -797,6 +832,8 @@ export default function App() {
               onSelect={handleSelectNode}
               onTogglePin={handleTogglePinNode}
               onDelete={handleDeleteNode}
+              onUpdateNodeOverride={handleUpdateNodeOverride}
+              onResetNodeOverride={handleResetNodeOverride}
               onTestLatencyGroup={handleTestLatencyGroup}
               onTestSpeedGroup={handleTestSpeedGroup}
               onTestSingle={handleTestSingle}
