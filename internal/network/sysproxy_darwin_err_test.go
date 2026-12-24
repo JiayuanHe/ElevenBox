@@ -103,11 +103,11 @@ func TestShellQuotePOSIX(t *testing.T) {
 	}
 }
 
-func TestEscapeAppleScriptString(t *testing.T) {
+func TestEscapeAppleScriptLiteral(t *testing.T) {
 	in := `a\b "c"` + "\nline2\r"
 	want := `a\\b \"c\"\nline2\r`
-	if got := escapeAppleScriptString(in); got != want {
-		t.Fatalf("escapeAppleScriptString(%q) = %q, want %q", in, got, want)
+	if got := escapeAppleScriptLiteral(in); got != want {
+		t.Fatalf("escapeAppleScriptLiteral(%q) = %q, want %q", in, got, want)
 	}
 }
 

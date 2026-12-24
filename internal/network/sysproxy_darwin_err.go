@@ -100,7 +100,7 @@ var appleScriptEscaper = strings.NewReplacer(
 	"\n", `\n`,
 )
 
-func escapeAppleScriptString(s string) string {
+func escapeAppleScriptLiteral(s string) string {
 	return appleScriptEscaper.Replace(s)
 }
 
@@ -129,7 +129,7 @@ func buildAdminOsascriptCommand(commands [][]string) string {
 	if shellCmd == "" {
 		return ""
 	}
-	return fmt.Sprintf(`do shell script "%s" with administrator privileges`, escapeAppleScriptString(shellCmd))
+	return fmt.Sprintf(`do shell script "%s" with administrator privileges`, escapeAppleScriptLiteral(shellCmd))
 }
 
 func formatAdminOsascriptError(output []byte, err error) error {
