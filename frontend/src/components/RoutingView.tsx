@@ -392,14 +392,14 @@ export function RoutingView({
             {matchType === 'process_name' && !tunEnabled && (
               <div
                 className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px]"
-                style={{ background: 'var(--eb-warn-soft)', color: 'var(--eb-warn)' }}
+                style={{ background: 'var(--eb-warn-soft)', color: 'var(--eb-warn-ink)' }}
               >
                 <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                 <span>按软件进程名分流建议在「一键总览」中开启「TUN 全局」。</span>
               </div>
             )}
             {ruleError && (
-              <p role="alert" className="text-xs" style={{ color: 'var(--eb-danger)' }}>
+              <p role="alert" className="text-xs" style={{ color: 'var(--eb-danger-ink, var(--eb-danger))' }}>
                 {ruleError}
               </p>
             )}
@@ -758,7 +758,7 @@ export function RoutingView({
                   type="button"
                   data-dismiss
                   onClick={() => setProcessList(null)}
-                  className="rounded-lg p-1"
+                  className="rounded-lg p-1 transition hover:bg-[var(--eb-surface-hover)] hover:text-[var(--eb-ink)]"
                   style={{ color: 'var(--eb-ink-muted)' }}
                 >
                   <X className="h-4 w-4" />
@@ -852,7 +852,7 @@ export function RoutingView({
                 type="button"
                 data-dismiss
                 onClick={() => setBuiltinGroups(null)}
-                className="rounded-lg p-1"
+                className="rounded-lg p-1 transition hover:bg-[var(--eb-surface-hover)] hover:text-[var(--eb-ink)]"
                 style={{ color: 'var(--eb-ink-muted)' }}
               >
                 <X className="h-4 w-4" />
@@ -937,7 +937,7 @@ export function RoutingView({
               <button
                 data-dismiss
                 onClick={() => setPreviewJson(null)}
-                className="rounded-lg p-1"
+                className="rounded-lg p-1 transition hover:bg-[var(--eb-surface-hover)] hover:text-[var(--eb-ink)]"
                 style={{ color: 'var(--eb-ink-muted)' }}
               >
                 <X className="h-4 w-4" />

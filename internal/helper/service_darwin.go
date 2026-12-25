@@ -18,6 +18,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -55,8 +57,11 @@ func isHelperInstalled() bool {
 	if _, err := os.Stat(darwinPlistPath); err != nil {
 		return false
 	}
-
-	return true
+	info, err := os.Stat(darwinHelperBin)
+	if err != nil {
+		return false
+	}
+	return info.Mode()&0o111 != 0
 }
 
 func configureHelperCmd(_ *exec.Cmd) {}
@@ -90,11 +95,13 @@ func RunService() error {
 		return err
 	}
 
+	allowedUID := uint32(info.Sys().(*syscall.Stat_t).Uid)
 	srv := NewServer(token)
 	httpSrv := &http.Server{
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
+	ln = &peerCredListener{Listener: ln, allowedUID: allowedUID}
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
@@ -237,10 +244,9 @@ func buildInstallShellScript(exePath string) (string, error) {
 func buildUninstallShellScript() string {
 	return strings.Join([]string{
 		fmt.Sprintf("launchctl bootout system %s >/dev/null 2>&1 || launchctl unload -w %s >/dev/null 2>&1 || true", shellSingleQuote(darwinPlistPath), shellSingleQuote(darwinPlistPath)),
-		fmt.Sprintf("rm -f %s %s %s %s", shellSingleQuote(darwinPlistPath), shellSingleQuote(darwinHelperToken), shellSingleQuote(darwinHelperBin), shellSingleQuote(DarwinSocketPath)),
-		fmt.Sprintf("rm -f %s/elevenbox-tun %s/rulesets/geoip-cn.srs %s/rulesets/geosite-cn.srs", darwinHelperDir, darwinHelperDir, darwinHelperDir),
-		fmt.Sprintf("rmdir %s/rulesets 2>/dev/null || true", darwinHelperDir),
-		fmt.Sprintf("rmdir %s >/dev/null 2>&1 || true", shellSingleQuote(darwinHelperDir)),
+		fmt.Sprintf("rm -f %s %s", shellSingleQuote(darwinPlistPath), shellSingleQuote(DarwinSocketPath)),
+		fmt.Sprintf("rm -rf %s", shellSingleQuote(darwinHelperDir)),
+		fmt.Sprintf("rm -f %s", shellSingleQuote(DarwinSocketPath)),
 	}, "\n")
 }
 
@@ -265,4 +271,51 @@ func escapeAppleScriptString(s string) string {
 	s = strings.ReplaceAll(s, `\`, `\\`)
 	s = strings.ReplaceAll(s, `"`, `\"`)
 	return s
+}
+
+type peerCredListener struct {
+	net.Listener
+	allowedUID uint32
+}
+
+func (l *peerCredListener) Accept() (net.Conn, error) {
+	for {
+		conn, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if err := authorizeUnixPeer(conn, l.allowedUID); err != nil {
+			_ = conn.Close()
+			continue
+		}
+		return conn, nil
+	}
+}
+
+func authorizeUnixPeer(conn net.Conn, allowedUID uint32) error {
+	unixConn, ok := conn.(*net.UnixConn)
+	if !ok {
+		return errors.New("helper peer is not a unix socket")
+	}
+	raw, err := unixConn.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var cred *unix.Xucred
+	var credErr error
+	if err := raw.Control(func(fd uintptr) {
+		cred, credErr = unix.GetsockoptXucred(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERCRED)
+	}); err != nil {
+		return err
+	}
+	if credErr != nil {
+		return credErr
+	}
+	if cred == nil {
+		return errors.New("missing peer credentials")
+	}
+	if cred.Uid != 0 && cred.Uid != allowedUID {
+		return errors.New("helper peer uid rejected")
+	}
+	return nil
 }

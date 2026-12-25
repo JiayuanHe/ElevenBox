@@ -3,7 +3,6 @@ package helper
 import (
 	"bytes"
 	"context"
-	"elevenbox/internal/updater"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,10 +71,20 @@ func (c *Client) Ping() (PingResponse, error) {
 func (c *Client) PingWithTimeout(timeout time.Duration) (PingResponse, error) {
 	var resp PingResponse
 	err := c.doJSON(http.MethodGet, "/v1/ping", nil, &resp, timeout)
-	if err == nil && (!resp.OK || resp.Version != ProtocolVersion || resp.Build != updater.CurrentVersion) {
+	if err == nil && helperPingIncompatible(resp) {
 		err = errors.New("TUN 服务版本不匹配，请更新服务")
 	}
 	return resp, err
+}
+
+func helperPingIncompatible(resp PingResponse) bool {
+	if !resp.OK || resp.Version != ProtocolVersion {
+		return true
+	}
+	if CoreSHA256 != "" && resp.CoreSHA256 != "" && resp.CoreSHA256 != CoreSHA256 {
+		return true
+	}
+	return false
 }
 
 func (c *Client) Start(req StartRequest) (int, error) {
@@ -104,6 +113,48 @@ func (c *Client) Logs(since int64) (LogsResponse, error) {
 	var resp LogsResponse
 	err := c.doJSON(http.MethodGet, fmt.Sprintf("/v1/logs?since=%d", since), nil, &resp, 2*time.Second)
 	return resp, err
+}
+
+func (c *Client) ApplySystemProxy(req SysProxyApplyRequest) error {
+	var resp SysProxyResponse
+	if err := c.doJSON(http.MethodPost, "/v1/sysproxy/apply", req, &resp, 12*time.Second); err != nil {
+		return err
+	}
+	if !resp.OK {
+		if resp.Error != "" {
+			return errors.New(resp.Error)
+		}
+		return errors.New("Helper 未能应用系统代理")
+	}
+	return nil
+}
+
+func (c *Client) RestoreSystemProxy(req SysProxyRestoreRequest) error {
+	var resp SysProxyResponse
+	if err := c.doJSON(http.MethodPost, "/v1/sysproxy/restore", req, &resp, 12*time.Second); err != nil {
+		return err
+	}
+	if !resp.OK {
+		if resp.Error != "" {
+			return errors.New(resp.Error)
+		}
+		return errors.New("Helper 未能还原系统代理")
+	}
+	return nil
+}
+
+func (c *Client) ForceClearSystemProxy() error {
+	var resp SysProxyResponse
+	if err := c.doJSON(http.MethodPost, "/v1/sysproxy/force-clear", SysProxyForceClearRequest{}, &resp, 12*time.Second); err != nil {
+		return err
+	}
+	if !resp.OK {
+		if resp.Error != "" {
+			return errors.New(resp.Error)
+		}
+		return errors.New("Helper 未能关闭系统代理")
+	}
+	return nil
 }
 
 func (c *Client) doJSON(method, path string, bodyPayload any, out any, timeout time.Duration) error {

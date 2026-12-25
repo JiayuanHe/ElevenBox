@@ -408,13 +408,16 @@ test('04 连接中取消服务操作时不调用桌面接口', async t => {
   const prompts = []
   ui.window.confirm = message => { prompts.push(message); return false }
   await ui.click('安全与设置')
-  await ui.click('一键安装服务')
+  const helperRow = () => [...ui.doc.querySelectorAll('.eb-set-row')].find(el => el.textContent.includes('后台免密授权服务'))
+  await until(() => helperRow()?.querySelector('button'), '未找到后台免密授权服务')
+  helperRow().querySelector('button').click()
+  await delay(15)
   await ui.click('以管理员重启（备用）')
   ui.runtime.helperInstalled = true
   await ui.click('一键总览')
   await ui.click('安全与设置')
-  await ui.click('修复/重装服务')
-  await ui.click('卸载服务')
+  await ui.click('修复重装')
+  await ui.click('卸载')
   assert.equal(prompts.length, 4)
   assert.ok(prompts.every(message => message.includes('断开当前连接')))
   assert.deepEqual(actions, [])

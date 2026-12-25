@@ -33,6 +33,12 @@ func NewGuard() *Guard {
 	return &Guard{path: filepath.Join(home, ".elevenbox", "proxy-restore.json")}
 }
 
+// SetHelper injects the optional privileged helper used on macOS for passwordless
+// system proxy apply/restore. Windows continues to use HKCU and ignores a nil helper.
+func (g *Guard) SetHelper(h SysProxyHelper) {
+	SetSysProxyHelper(h)
+}
+
 // Persist before modifying the OS so a crash cannot erase the original settings.
 func (g *Guard) save(j proxyJournal) error {
 	if g.path == "" {
@@ -75,12 +81,26 @@ func (g *Guard) EnableSystemProxy(port int) error {
 	if err := g.save(j); err != nil {
 		return err
 	}
-	if err := before.apply(j.Server); err != nil {
+	if err := applyCapturedProxy(before, j.Server); err != nil {
+		if isApplyAuthAbort(err) {
+			_ = os.Remove(g.path)
+			return err
+		}
 		_, restoreErr := g.restore()
 		return errors.Join(err, restoreErr)
 	}
 	return nil
 }
+
+func applyCapturedProxy(before proxySnapshot, server string) error {
+	if applyProxyHook != nil {
+		return applyProxyHook(before, server)
+	}
+	return before.apply(server)
+}
+
+var applyProxyHook func(proxySnapshot, string) error
+var restoreProxyHook func() (bool, error)
 
 func (g *Guard) DisableSystemProxy() error {
 	_, err := g.DisableSystemProxySafe()
@@ -107,6 +127,13 @@ func (g *Guard) restore() (bool, error) {
 	}
 	if j.Server == "" {
 		return false, errors.New("系统代理备份无效")
+	}
+	if restoreProxyHook != nil {
+		changed, err := restoreProxyHook()
+		if err != nil {
+			return changed, err
+		}
+		return changed, os.Remove(g.path)
 	}
 	changed, err := j.Before.restore(j.Server)
 	if err != nil {

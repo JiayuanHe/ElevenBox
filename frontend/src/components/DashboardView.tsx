@@ -231,7 +231,7 @@ export function DashboardView({
           style={{
             background: 'var(--eb-danger-soft)',
             borderColor: 'color-mix(in srgb, var(--eb-danger) 26%, transparent)',
-            color: 'var(--eb-danger)',
+            color: 'var(--eb-danger-ink, var(--eb-danger))',
           }}>
           <span className="inline-flex items-center gap-1.5 font-semibold">
             <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
@@ -323,7 +323,7 @@ export function DashboardView({
           <div className="w-full min-w-0">
             {/* Minimal Current Node Strip */}
             <div
-              className="flex w-full min-w-0 items-center justify-between gap-2.5 rounded-[11px] border px-3 py-2.5"
+              className="flex w-full min-w-0 items-center justify-between gap-2.5 rounded-[9px] border px-3 py-2.5"
               style={{ background: 'var(--eb-surface)', borderColor: 'var(--eb-border)' }}
             >
               <button
@@ -349,9 +349,9 @@ export function DashboardView({
                           style={{
                             color:
                               activeNode.latencyMs > 0 && activeNode.latencyMs < 150
-                                ? 'var(--eb-live)'
+                                ? 'var(--eb-live-ink)'
                                 : activeNode.latencyMs >= 150
-                                  ? 'var(--eb-warn)'
+                                  ? 'var(--eb-warn-ink)'
                                   : 'var(--eb-ink-muted)',
                           }}
                         >
@@ -408,7 +408,7 @@ export function DashboardView({
                       <span
                         className="shrink-0 font-mono text-[11px] font-semibold tabular-nums"
                         style={{
-                          color: node.latencyMs < 150 ? 'var(--eb-live)' : 'var(--eb-warn)',
+                          color: node.latencyMs < 150 ? 'var(--eb-live-ink)' : 'var(--eb-warn-ink)',
                         }}
                       >
                         {node.latencyMs} ms
@@ -430,8 +430,14 @@ export function DashboardView({
                 实时网络流量
               </span>
               <div className="inline-flex shrink-0 items-center gap-3 font-mono text-xs font-semibold tabular-nums whitespace-nowrap">
-                <span className="eb-down">↓ {formatSpeed(status.downloadSpeed)}</span>
-                <span className="eb-up">↑ {formatSpeed(status.uploadSpeed)}</span>
+                <span className="eb-down inline-flex items-center gap-1">
+                  <span aria-hidden="true" className="inline-block h-[2px] w-2 rounded-full" style={{ background: 'var(--eb-wave-down)' }} />
+                  ↓ {formatSpeed(status.downloadSpeed)}
+                </span>
+                <span className="eb-up inline-flex items-center gap-1">
+                  <span aria-hidden="true" className="inline-block h-[2px] w-2" style={{ background: 'repeating-linear-gradient(90deg, var(--eb-wave-up) 0 3px, transparent 3px 5px)' }} />
+                  ↑ {formatSpeed(status.uploadSpeed)}
+                </span>
               </div>
             </div>
             <TrafficSparkline
@@ -477,7 +483,7 @@ export function DashboardView({
                 {monthRatio !== null && (
                   <span
                     className="shrink-0 whitespace-nowrap font-mono text-[11px] font-semibold tabular-nums"
-                    style={{ color: 'var(--eb-live)' }}
+                    style={{ color: 'var(--eb-live-ink)' }}
                   >
                     {monthRatio}%
                   </span>
@@ -485,8 +491,8 @@ export function DashboardView({
               </div>
               <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
                 <span
-                  className="shrink-0 whitespace-nowrap font-mono text-[18px] font-bold leading-tight tabular-nums"
-                  style={{ color: 'var(--eb-ink)' }}
+                  className="shrink-0 whitespace-nowrap font-mono font-bold leading-tight tabular-nums"
+                  style={{ color: 'var(--eb-ink)', fontSize: 'clamp(15.5px, 1.8vw, 18px)' }}
                 >
                   {formatBytes(monthProxy)}
                 </span>
@@ -582,14 +588,14 @@ export function DashboardView({
                   启用 TUN 全局接管需要系统授权
                 </h3>
                 <p className="mt-1 text-xs leading-relaxed" style={{ color: 'var(--eb-ink-sub)' }}>
-                  TUN 模式可接管命令行、游戏及全部桌面应用。推荐一键安装受限后台服务，此后切换无需重复提权。
+                  为了之后启动、切换模式和断开都不用再输密码，现在需要一次系统授权。授权完成后，日常使用将全程免密。
                 </p>
               </div>
               <button
                 type="button"
                 data-dismiss
                 onClick={() => setShowTunGuide(false)}
-                className="rounded-lg p-1"
+                className="rounded-lg p-1 transition hover:bg-[var(--eb-surface-hover)] hover:text-[var(--eb-ink)]"
                 style={{ color: 'var(--eb-ink-muted)' }}
               >
                 <X className="h-4 w-4" />

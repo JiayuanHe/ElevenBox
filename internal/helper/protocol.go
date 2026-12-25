@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	ProtocolVersion    = 2
+	ProtocolVersion    = 3
 	ServiceName        = "ElevenBoxHelper"
 	ServiceDisplayName = "ElevenBox Privileged TUN Helper"
 	DarwinSocketPath   = "/var/run/elevenbox-helper.sock"
@@ -17,12 +17,107 @@ const (
 )
 
 type PingResponse struct {
-	OK      bool   `json:"ok"`
-	Build   string `json:"build"`
-	Version int    `json:"version"`
-	PID     int    `json:"pid"`
-	Running bool   `json:"running"`
-	TUN     bool   `json:"tun"`
+	OK         bool   `json:"ok"`
+	Build      string `json:"build"`
+	Version    int    `json:"version"`
+	PID        int    `json:"pid"`
+	Running    bool   `json:"running"`
+	TUN        bool   `json:"tun"`
+	CoreSHA256 string `json:"coreSha256,omitempty"`
+}
+
+type SysProxyApplyRequest struct {
+	Host   string   `json:"host"`
+	Port   int      `json:"port"`
+	Bypass []string `json:"bypass,omitempty"`
+}
+
+type SysProxyEndpoint struct {
+	Enabled bool   `json:"enabled"`
+	Host    string `json:"host"`
+	Port    int    `json:"port"`
+}
+
+type SysProxyServiceState struct {
+	Service       string            `json:"service"`
+	HTTP          *SysProxyEndpoint `json:"http,omitempty"`
+	HTTPS         *SysProxyEndpoint `json:"https,omitempty"`
+	SOCKS         *SysProxyEndpoint `json:"socks,omitempty"`
+	Bypass        []string          `json:"bypass,omitempty"`
+	RestoreBypass bool              `json:"restoreBypass,omitempty"`
+}
+
+type SysProxyRestoreRequest struct {
+	Services []SysProxyServiceState `json:"services"`
+}
+
+type SysProxyForceClearRequest struct{}
+
+type SysProxyResponse struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}
+
+func decodeStrictJSON(data []byte, dest any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dest); err != nil {
+		return err
+	}
+	if dec.More() {
+		return errors.New("invalid JSON payload")
+	}
+	return nil
+}
+
+func (req *SysProxyApplyRequest) UnmarshalJSON(data []byte) error {
+	type wire SysProxyApplyRequest
+	var decoded wire
+	if err := decodeStrictJSON(data, &decoded); err != nil {
+		return err
+	}
+	*req = SysProxyApplyRequest(decoded)
+	return nil
+}
+
+func (req *SysProxyRestoreRequest) UnmarshalJSON(data []byte) error {
+	type wire SysProxyRestoreRequest
+	var decoded wire
+	if err := decodeStrictJSON(data, &decoded); err != nil {
+		return err
+	}
+	*req = SysProxyRestoreRequest(decoded)
+	return nil
+}
+
+func (req *SysProxyForceClearRequest) UnmarshalJSON(data []byte) error {
+	type wire SysProxyForceClearRequest
+	var decoded wire
+	if err := decodeStrictJSON(data, &decoded); err != nil {
+		return err
+	}
+	*req = SysProxyForceClearRequest(decoded)
+	return nil
+}
+
+func (req *SysProxyEndpoint) UnmarshalJSON(data []byte) error {
+	type wire SysProxyEndpoint
+	var decoded wire
+	if err := decodeStrictJSON(data, &decoded); err != nil {
+		return err
+	}
+	*req = SysProxyEndpoint(decoded)
+	return nil
+}
+
+func (req *SysProxyServiceState) UnmarshalJSON(data []byte) error {
+	type wire SysProxyServiceState
+	var decoded wire
+	if err := decodeStrictJSON(data, &decoded); err != nil {
+		return err
+	}
+	*req = SysProxyServiceState(decoded)
+	return nil
 }
 
 // Only typed settings cross the privilege boundary. The service selects its
@@ -65,7 +160,7 @@ func (req StartRequest) MarshalJSON() ([]byte, error) {
 	}})
 }
 
-// Keep the v2 receive schema fixed even when the desktop adds preferences.
+// Keep the helper receive schema fixed even when the desktop adds preferences.
 type legacySettings struct {
 	MixedPort          int    `json:"mixedPort"`
 	ClashAPIPort       int    `json:"clashApiPort"`

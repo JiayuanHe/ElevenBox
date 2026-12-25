@@ -82,6 +82,7 @@ func NewApp() *App {
 	helperClient := helper.NewClient()
 	runner.SetHelperClient(helperClient)
 	guard := network.NewGuard()
+	guard.SetHelper(helperSysProxy{client: helperClient})
 
 	app := &App{
 		store:        store,

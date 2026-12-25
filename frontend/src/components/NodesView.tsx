@@ -282,14 +282,14 @@ export function NodesView({
           style={{
             background: 'var(--eb-warn-soft)',
             borderColor: 'color-mix(in srgb, var(--eb-warn) 28%, transparent)',
-            color: 'var(--eb-warn)',
+            color: 'var(--eb-warn-ink)',
           }}
         >
           批量刷新诊断，可选择分组单独重试：{refreshFailures.join('、')}
         </div>
       )}
       {copyFailed && (
-        <p role="alert" className="text-xs" style={{ color: 'var(--eb-danger)' }}>
+        <p role="alert" className="text-xs" style={{ color: 'var(--eb-danger-ink, var(--eb-danger))' }}>
           复制失败，请在编辑时选中订阅链接手动复制。
         </p>
       )}
@@ -757,7 +757,7 @@ export function NodesView({
                           className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[11px] font-medium"
                           style={{
                             background: expireInfo.expired ? 'var(--eb-danger-soft)' : 'var(--eb-surface-3)',
-                            color: expireInfo.expired ? 'var(--eb-danger)' : 'var(--eb-ink-sub)',
+                            color: expireInfo.expired ? 'var(--eb-danger-ink, var(--eb-danger))' : 'var(--eb-ink-sub)',
                           }}
                         >
                           <CalendarClock className="h-3 w-3" />
@@ -871,7 +871,7 @@ export function NodesView({
               <div
                 key={node.id}
                 onClick={() => onSelect(node.id)}
-                className={`group relative flex cursor-pointer items-center justify-between gap-3 rounded-[12px] border-[1.5px] px-4 py-3.5 transition ${
+                className={`group relative flex cursor-pointer items-center justify-between gap-3 rounded-[12px] border-[1.5px] px-4 py-3.5 transition hover:border-[var(--eb-border-strong)] hover:bg-[var(--eb-surface-hover)] ${
                   active ? 'eb-selected-card' : ''
                 }`}
                 style={
@@ -879,13 +879,13 @@ export function NodesView({
                     ? undefined
                     : {
                         background: 'var(--eb-surface-2)',
-                        borderColor: 'transparent',
+                        borderColor: 'var(--eb-border)',
                       }
                 }
               >
                 {active && (
                   <span
-                    className="pointer-events-none absolute -right-[1px] -top-[1px] rounded-bl-[8px] rounded-tr-[10px] px-2 py-0.5 text-[10px] font-bold"
+                    className="pointer-events-none absolute -right-[1px] -top-[1px] rounded-bl-[8px] rounded-tr-[10.5px] px-2 py-0.5 text-[10.5px] font-bold"
                     style={{ background: 'var(--eb-act-bg)', color: 'var(--eb-act-ink)' }}
                   >
                     使用中
@@ -915,7 +915,7 @@ export function NodesView({
                       </span>
                       {overridden && (
                         <span
-                          className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                          className="rounded px-1.5 py-0.5 text-[11px] font-medium"
                           style={{
                             background: 'var(--eb-surface-3)',
                             color: 'var(--eb-ink-sub)',
@@ -1001,7 +1001,7 @@ export function NodesView({
                       type="button"
                       onClick={() => onDelete(node.id)}
                       title="删除节点"
-                      className="rounded-md p-1 opacity-0 transition focus:opacity-100 group-hover:opacity-100"
+                      className="rounded-md p-1 opacity-0 transition-opacity duration-150 hover:!opacity-100 hover:bg-[var(--eb-danger-soft)] hover:text-[var(--eb-danger-ink)] focus:opacity-100 group-hover:opacity-75"
                       style={{ color: 'var(--eb-ink-muted)' }}
                     >
                       <Trash2 className="h-3.5 w-3.5" />

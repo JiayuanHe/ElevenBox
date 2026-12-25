@@ -105,7 +105,7 @@ func main() {
 		AssetServer: &assetserver.Options{
 			Assets: distFS,
 		},
-		BackgroundColour:   &options.RGBA{R: 248, G: 250, B: 252, A: 255},
+		BackgroundColour:   &options.RGBA{R: 235, G: 235, B: 237, A: 255},
 		LogLevel:           logger.INFO,
 		LogLevelProduction: logger.ERROR,
 		OnStartup: func(ctx context.Context) {

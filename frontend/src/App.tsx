@@ -256,7 +256,8 @@ export default function App() {
 
   const runServiceAction = async (action: () => Promise<void>, success: string) => {
     if (busy || serviceBusy.current) return
-    if (status.connected && !window.confirm('操作可能先断开当前连接，取消系统授权也可能需要手动重连。确定继续？')) return
+    if (status.connected && !window.confirm('为了之后启动、切换模式和断开都不用再输密码，现在需要一次系统授权。操作可能先断开当前连接，取消系统授权也可能需要手动重连。确定继续？')) return
+    if (!status.connected && action === bridge.installTunHelper && !window.confirm('为了之后启动、系统代理与 TUN 互切及断开都不用再输密码，现在需要一次系统授权。授权完成后，日常使用将全程免密。确定继续？')) return
     serviceBusy.current = true
     setBusy(true)
     try {
@@ -271,8 +272,8 @@ export default function App() {
     }
   }
 
-  const handleInstallTunHelper = () => runServiceAction(bridge.installTunHelper, 'TUN 后台服务已就绪')
-  const handleUninstallTunHelper = () => runServiceAction(bridge.uninstallTunHelper, '已卸载 TUN 后台服务')
+  const handleInstallTunHelper = () => runServiceAction(bridge.installTunHelper, '后台免密授权服务已就绪')
+  const handleUninstallTunHelper = () => runServiceAction(bridge.uninstallTunHelper, '已卸载后台免密授权服务')
   const handleRelaunchAsAdmin = () => runServiceAction(bridge.relaunchAsAdmin, '正在以管理员权限重启 ElevenBox…')
 
   const handleUpdateSettings = (patch: Partial<AppSettings>) => write(async () => {
@@ -737,7 +738,7 @@ export default function App() {
                   <div
                     role="alert"
                     className="mb-3 break-all rounded-xl px-3.5 py-2.5 text-xs"
-                    style={{ background: 'var(--eb-warn-soft)', color: 'var(--eb-warn)' }}
+                    style={{ background: 'var(--eb-warn-soft)', color: 'var(--eb-warn-ink)' }}
                   >
                     {topAlertParts.map(displayError).join(' · ')}
                   </div>
@@ -754,7 +755,7 @@ export default function App() {
                         w.level === 'error'
                           ? 'color-mix(in srgb, var(--eb-danger) 26%, transparent)'
                           : 'color-mix(in srgb, var(--eb-warn) 26%, transparent)',
-                      color: w.level === 'error' ? 'var(--eb-danger)' : 'var(--eb-warn)',
+                      color: w.level === 'error' ? 'var(--eb-danger-ink, var(--eb-danger))' : 'var(--eb-warn-ink)',
                     }}
                   >
                     <div className="min-w-0 flex-1 break-words leading-relaxed">
@@ -861,11 +862,18 @@ export default function App() {
                     ? '测速中 ' + speed.task.completed + ' / ' + speed.task.total
                     : '正在启动测速…'}
                 </span>
-                <progress
-                  className="flex-1"
-                  value={speed.task?.running ? speed.task.completed : undefined}
-                  max={speed.task?.total || 1}
-                />
+                <div className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full" style={{ background: 'var(--eb-surface-3)' }}>
+                  <div
+                    className={`h-full rounded-full ${speed.task?.running ? '' : 'animate-pulse'}`}
+                    style={{
+                      width: speed.task?.running && speed.task.total > 0
+                        ? `${Math.max(4, Math.min(100, (speed.task.completed / speed.task.total) * 100))}%`
+                        : '28%',
+                      background: 'var(--eb-down)',
+                      transition: 'width 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+                    }}
+                  />
+                </div>
                 <button
                   disabled={speed.cancelling}
                   className="eb-btn-ghost"
@@ -877,7 +885,7 @@ export default function App() {
               </div>
             )}
           {speed.error && (
-            <div role="alert" className="mb-3 text-xs" style={{ color: 'var(--eb-danger)' }}>
+            <div role="alert" className="mb-3 text-xs" style={{ color: 'var(--eb-danger-ink, var(--eb-danger))' }}>
               {speed.error}
             </div>
           )}
@@ -974,7 +982,7 @@ export default function App() {
         {toast && (
           <div
             role="status"
-            className="fixed bottom-5 right-5 z-[100] max-w-lg break-all rounded-xl border px-4 py-2.5 text-xs font-medium shadow-xl backdrop-blur-md"
+            className="eb-toast fixed bottom-5 right-5 z-[100] flex max-w-sm items-start gap-2 break-words rounded-xl border px-4 py-2.5 text-xs font-medium shadow-xl backdrop-blur-md"
             style={
               toast.type === 'ok'
                 ? {
@@ -985,11 +993,16 @@ export default function App() {
                 : {
                     background: 'var(--eb-surface)',
                     borderColor: 'color-mix(in srgb, var(--eb-danger) 40%, transparent)',
-                    color: 'var(--eb-danger)',
+                    color: 'var(--eb-danger-ink, var(--eb-danger))',
                   }
             }
           >
-            {toast.text}
+            <span
+              aria-hidden="true"
+              className="mt-1 inline-block size-1.5 shrink-0 rounded-full"
+              style={{ background: toast.type === 'ok' ? 'var(--eb-live)' : 'var(--eb-danger)' }}
+            />
+            <span className="min-w-0 break-words">{toast.text}</span>
           </div>
         )}
       </main>

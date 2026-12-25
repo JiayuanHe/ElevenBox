@@ -241,7 +241,7 @@ export function NodeEditDialog({
               )}
               {hasOverride && (
                 <span
-                  className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                  className="rounded px-1.5 py-0.5 text-[11px] font-medium"
                   style={{ background: 'var(--eb-surface-3)', color: 'var(--eb-ink-sub)', boxShadow: 'var(--eb-ring)' }}
                 >
                   已改
@@ -255,7 +255,7 @@ export function NodeEditDialog({
             onClick={onClose}
             title="关闭"
             aria-label="关闭"
-            className="rounded-lg p-1 transition"
+            className="rounded-lg p-1 transition hover:bg-[var(--eb-surface-hover)] hover:text-[var(--eb-ink)]"
             style={{ color: 'var(--eb-ink-sub)' }}
           >
             <X className="h-4 w-4" />

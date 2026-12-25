@@ -142,7 +142,7 @@ export function Hotkeys() {
         </span>
       </div>
       {error && (
-        <p role="alert" className="text-xs" style={{ color: 'var(--eb-danger)' }}>
+        <p role="alert" className="text-xs" style={{ color: 'var(--eb-danger-ink, var(--eb-danger))' }}>
           {error}
         </p>
       )}
@@ -162,7 +162,7 @@ export function Hotkeys() {
                   {labels[action].desc}
                 </div>
                 {status[action].error && (
-                  <p role="alert" className="mt-1 text-xs" style={{ color: 'var(--eb-danger)' }}>
+                  <p role="alert" className="mt-1 text-xs" style={{ color: 'var(--eb-danger-ink, var(--eb-danger))' }}>
                     {status[action].error}
                     {status[action].registered && '，原快捷键仍然有效'}
                   </p>

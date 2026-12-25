@@ -723,7 +723,7 @@ export function DailyTrafficCard({
                 <div
                   key={g.id}
                   onClick={() => setDimension(g.id)}
-                  className="flex cursor-pointer flex-col gap-1.5 rounded-[10px] border px-3 py-2.5 text-xs transition"
+                  className="flex cursor-pointer flex-col gap-1.5 rounded-[10px] border px-3 py-2.5 text-xs transition hover:border-[var(--eb-border-strong)] hover:bg-[var(--eb-surface-hover)]"
                   style={{
                     background: 'var(--eb-surface)',
                     borderColor: 'var(--eb-border)',
@@ -792,7 +792,7 @@ export function DailyTrafficCard({
               <div className="flex items-center gap-2.5">
                 <div
                   className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
-                  style={{ background: 'var(--eb-danger-soft)', color: 'var(--eb-danger)' }}
+                  style={{ background: 'var(--eb-danger-soft)', color: 'var(--eb-danger-ink, var(--eb-danger))' }}
                 >
                   <AlertTriangle className="h-5 w-5" />
                 </div>
@@ -812,7 +812,7 @@ export function DailyTrafficCard({
                 disabled={clearing}
                 data-dismiss
                 onClick={() => setClearTarget(null)}
-                className="rounded-lg p-1"
+                className="rounded-lg p-1 transition hover:bg-[var(--eb-surface-hover)] hover:text-[var(--eb-ink)]"
                 style={{ color: 'var(--eb-ink-muted)' }}
               >
                 <X className="h-4 w-4" />
@@ -824,7 +824,7 @@ export function DailyTrafficCard({
               style={{
                 background: 'var(--eb-danger-soft)',
                 borderColor: 'color-mix(in srgb, var(--eb-danger) 25%, transparent)',
-                color: 'var(--eb-danger)',
+                color: 'var(--eb-danger-ink, var(--eb-danger))',
               }}
             >
               {clearTarget.kind === 'group'

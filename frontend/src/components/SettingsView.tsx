@@ -178,7 +178,7 @@ export function SettingsView({
             {updateProgress.status === 'up_to_date' && (
               <span
                 className="rounded-full px-2 py-0.5 text-[11px] font-medium"
-                style={{ background: 'var(--eb-live-soft)', color: 'var(--eb-live)' }}
+                style={{ background: 'var(--eb-live-soft)', color: 'var(--eb-live-ink)' }}
               >
                 已是最新版本
               </span>
@@ -186,7 +186,7 @@ export function SettingsView({
             {updateInfo?.hasUpdate && !isUpdatingNow && (
               <span
                 className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
-                style={{ background: 'var(--eb-warn-soft)', color: 'var(--eb-warn)' }}
+                style={{ background: 'var(--eb-warn-soft)', color: 'var(--eb-warn-ink)' }}
               >
                 发现新版本 {updateInfo.latestVersion}
               </span>
@@ -264,7 +264,7 @@ export function SettingsView({
         {updateProgress.status === 'error' && updateProgress.error && (
           <div
             className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-xs"
-            style={{ background: 'var(--eb-danger-soft)', color: 'var(--eb-danger)' }}
+            style={{ background: 'var(--eb-danger-soft)', color: 'var(--eb-danger-ink, var(--eb-danger))' }}
           >
             <span>{displayError(updateProgress.error)}。请确认代理是否仍在运行。</span>
             <button
@@ -293,7 +293,7 @@ export function SettingsView({
                   {updateInfo.assetName && <span className="font-mono">· {updateInfo.assetName}</span>}
                   {updateInfo.assetSize > 0 && <span>· {formatBytes(updateInfo.assetSize)}</span>}
                   {updateInfo.publishedAt && <span>· {updateInfo.publishedAt.slice(0, 10)}</span>}
-                  <span style={{ color: updateInfo.sha256 ? 'var(--eb-live)' : 'var(--eb-warn)' }}>
+                  <span style={{ color: updateInfo.sha256 ? 'var(--eb-live-ink)' : 'var(--eb-warn-ink)' }}>
                     {updateInfo.sha256 ? '提供 SHA-256 摘要' : '未提供 SHA-256 摘要，建议前往发布页核实'}
                   </span>
                 </div>
@@ -519,24 +519,22 @@ export function SettingsView({
         <div className="eb-set-row">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2 text-[13px] font-medium" style={{ color: 'var(--eb-ink)' }}>
-              <span>TUN 系统服务授权管理</span>
+              <span>后台免密授权服务</span>
               <span
                 className="rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
                 style={
                   status.helperRunning
-                    ? { background: 'var(--eb-live-soft)', color: 'var(--eb-live)' }
+                    ? { background: 'var(--eb-live-soft)', color: 'var(--eb-live-ink)' }
                     : status.helperInstalled
-                      ? { background: 'var(--eb-warn-soft)', color: 'var(--eb-warn)' }
+                      ? { background: 'var(--eb-warn-soft)', color: 'var(--eb-warn-ink)' }
                       : { background: 'var(--eb-surface-3)', color: 'var(--eb-ink-sub)' }
                 }
               >
-                {status.helperRunning ? '运行中 · 免提权' : status.helperInstalled ? '需启动或更新' : '未安装'}
+                {status.helperRunning ? '已启用 · 免密' : status.helperInstalled ? '需更新' : '未启用'}
               </span>
             </div>
             <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--eb-ink-sub)' }}>
-              {isMac
-                ? '使用 macOS LaunchDaemon 和内置内核，安装或升级时需要系统授权'
-                : '使用 Windows 服务和内置内核，通过受限系统服务免提权开启 TUN 全局接管'}
+              一次授权后，后续启动、系统代理与 TUN 互切及断开均无需再次输入系统密码。
             </div>
           </div>
 
@@ -549,7 +547,7 @@ export function SettingsView({
                   onClick={() => void onInstallTunHelper()}
                   className="eb-btn-ghost"
                 >
-                  修复/重装服务
+                  修复重装
                 </button>
                 <button
                   type="button"
@@ -557,7 +555,7 @@ export function SettingsView({
                   onClick={() => void onUninstallTunHelper()}
                   className="eb-btn-danger"
                 >
-                  卸载服务
+                  卸载
                 </button>
               </>
             ) : (
@@ -568,7 +566,7 @@ export function SettingsView({
                   onClick={() => void onInstallTunHelper()}
                   className="eb-btn-solid"
                 >
-                  一键安装服务
+                  开启
                 </button>
                 {!status.isAdmin && (
                   <button
@@ -710,8 +708,8 @@ export function SettingsView({
                   className="rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
                   style={
                     status.coreInstalled
-                      ? { background: 'var(--eb-live-soft)', color: 'var(--eb-live)' }
-                      : { background: 'var(--eb-warn-soft)', color: 'var(--eb-warn)' }
+                      ? { background: 'var(--eb-live-soft)', color: 'var(--eb-live-ink)' }
+                      : { background: 'var(--eb-warn-soft)', color: 'var(--eb-warn-ink)' }
                   }
                 >
                   {status.coreInstalled ? '检测到可用内核' : '未检测到内核'}
@@ -734,7 +732,7 @@ export function SettingsView({
                   : '检测路径：' + (status.corePath || '未知')}
               </p>
               {formError && (
-                <p role="alert" className="mt-1 text-xs" style={{ color: 'var(--eb-danger)' }}>
+                <p role="alert" className="mt-1 text-xs" style={{ color: 'var(--eb-danger-ink, var(--eb-danger))' }}>
                   {formError}
                 </p>
               )}
@@ -819,7 +817,7 @@ export function SettingsView({
                   )}
                 </button>
                 {copyFailed && (
-                  <span role="alert" style={{ color: 'var(--eb-danger)' }}>
+                  <span role="alert" style={{ color: 'var(--eb-danger-ink, var(--eb-danger))' }}>
                     复制失败，请手动选择地址
                   </span>
                 )}
@@ -872,18 +870,18 @@ export function SettingsView({
             <p
               role="status"
               className="break-all rounded-lg px-3 py-2 text-xs"
-              style={{ background: 'var(--eb-warn-soft)', color: 'var(--eb-warn)' }}
+              style={{ background: 'var(--eb-warn-soft)', color: 'var(--eb-warn-ink)' }}
             >
               {directoryNotice}
             </p>
           )}
           {dirError && (
-            <p role="alert" className="text-xs" style={{ color: 'var(--eb-danger)' }}>
+            <p role="alert" className="text-xs" style={{ color: 'var(--eb-danger-ink, var(--eb-danger))' }}>
               {dirError}
             </p>
           )}
           {dirty && (
-            <p className="text-xs" style={{ color: 'var(--eb-warn)' }}>
+            <p className="text-xs" style={{ color: 'var(--eb-warn-ink)' }}>
               切换目录前请先应用或放弃端口与内核路径更改。
             </p>
           )}
@@ -908,7 +906,7 @@ export function SettingsView({
               <div className="flex items-center gap-2.5">
                 <div
                   className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
-                  style={{ background: 'var(--eb-warn-soft)', color: 'var(--eb-warn)' }}
+                  style={{ background: 'var(--eb-warn-soft)', color: 'var(--eb-warn-ink)' }}
                 >
                   <AlertTriangle className="h-5 w-5" />
                 </div>
@@ -926,7 +924,7 @@ export function SettingsView({
                 disabled={switchingDir}
                 data-dismiss
                 onClick={() => setPendingDir(null)}
-                className="rounded-lg p-1"
+                className="rounded-lg p-1 transition hover:bg-[var(--eb-surface-hover)] hover:text-[var(--eb-ink)]"
                 style={{ color: 'var(--eb-ink-muted)' }}
               >
                 <X className="h-4 w-4" />
@@ -976,7 +974,7 @@ export function SettingsView({
             </label>
 
             {migrateData && (
-              <label className="mt-3 flex items-center gap-2 text-xs" style={{ color: 'var(--eb-warn)' }}>
+              <label className="mt-3 flex items-center gap-2 text-xs" style={{ color: 'var(--eb-warn-ink)' }}>
                 <input
                   type="checkbox"
                   checked={confirmedMigration}

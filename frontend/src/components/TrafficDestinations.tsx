@@ -54,7 +54,7 @@ export function TrafficDestinations({
 
   if (error) {
     return (
-      <p role="alert" className="rounded-xl px-3 py-2 text-xs" style={{ background: 'var(--eb-danger-soft)', color: 'var(--eb-danger)' }}>
+      <p role="alert" className="rounded-xl px-3 py-2 text-xs" style={{ background: 'var(--eb-danger-soft)', color: 'var(--eb-danger-ink, var(--eb-danger))' }}>
         无法读取流量去向，请刷新重试
       </p>
     )
@@ -155,7 +155,7 @@ export function TrafficDestinations({
               )}
             </svg>
             <div className="pointer-events-none absolute text-center">
-              <span className="block text-[10px]" style={{ color: 'var(--eb-ink-muted)' }}>
+              <span className="block text-[11px]" style={{ color: 'var(--eb-ink-muted)' }}>
                 {total > sum ? '有明细' : '总计'}
               </span>
               <strong className="font-mono text-xs font-bold tabular-nums" style={{ color: 'var(--eb-ink)' }}>

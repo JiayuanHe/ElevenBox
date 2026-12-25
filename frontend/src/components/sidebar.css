@@ -9,7 +9,7 @@
   transition: background-color var(--ease), color var(--ease);
 }
 .eb-shell > :is(aside, main) {
-  border-radius: 12px;
+  border-radius: 14px;
   border: 1px solid var(--eb-border);
   background: var(--eb-surface);
   transition: background-color var(--ease), border-color var(--ease);
@@ -140,10 +140,10 @@
   --dot: var(--eb-danger);
   background: var(--eb-danger-soft);
   border-color: color-mix(in srgb, var(--eb-danger) 28%, transparent);
-  color: var(--eb-danger);
+  color: var(--eb-danger-ink, var(--eb-danger));
 }
 .eb-connection[data-kind="error"] span:last-child:not(.eb-dot) {
-  color: var(--eb-danger);
+  color: var(--eb-danger-ink, var(--eb-danger));
 }
 .eb-dot {
   width: 7px;

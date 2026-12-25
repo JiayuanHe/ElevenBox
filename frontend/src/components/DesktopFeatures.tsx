@@ -161,7 +161,7 @@ export function DesktopSettings({
         </label>
       )}
       {error && (
-        <p role="alert" className="text-xs" style={{ color: 'var(--eb-danger)' }}>
+        <p role="alert" className="text-xs" style={{ color: 'var(--eb-danger-ink, var(--eb-danger))' }}>
           {error}
         </p>
       )}

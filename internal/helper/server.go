@@ -56,6 +56,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/stop", s.handleStop)
 	mux.HandleFunc("/v1/status", s.handleStatus)
 	mux.HandleFunc("/v1/logs", s.handleLogs)
+	mux.HandleFunc("/v1/sysproxy/apply", s.handleSysProxyApply)
+	mux.HandleFunc("/v1/sysproxy/restore", s.handleSysProxyRestore)
+	mux.HandleFunc("/v1/sysproxy/force-clear", s.handleSysProxyForceClear)
 	return s.authMiddleware(mux)
 }
 
@@ -85,12 +88,79 @@ func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
 	tun := s.tun
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, PingResponse{
-		OK:      true,
-		Version: ProtocolVersion, Build: updater.CurrentVersion,
-		PID:     os.Getpid(),
-		Running: running,
-		TUN:     tun,
+		OK:         true,
+		Version:    ProtocolVersion,
+		Build:      updater.CurrentVersion,
+		PID:        os.Getpid(),
+		Running:    running,
+		TUN:        tun,
+		CoreSHA256: CoreSHA256,
 	})
+}
+
+func (s *Server) handleSysProxyApply(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req SysProxyApplyRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || dec.Decode(&struct{}{}) != io.EOF {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	if err := applySystemProxyHelper(req); err != nil {
+		writeSysProxyHelperError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, SysProxyResponse{OK: true})
+}
+
+func (s *Server) handleSysProxyRestore(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req SysProxyRestoreRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || dec.Decode(&struct{}{}) != io.EOF {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	if err := restoreSystemProxyHelper(req); err != nil {
+		writeSysProxyHelperError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, SysProxyResponse{OK: true})
+}
+
+func (s *Server) handleSysProxyForceClear(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req SysProxyForceClearRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || dec.Decode(&struct{}{}) != io.EOF {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	if err := forceClearSystemProxyHelper(); err != nil {
+		writeSysProxyHelperError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, SysProxyResponse{OK: true})
+}
+
+func writeSysProxyHelperError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errSysProxyHelperUnsupported) {
+		writeJSONError(w, http.StatusNotImplemented, err.Error())
+		return
+	}
+	writeJSONError(w, http.StatusBadRequest, err.Error())
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {

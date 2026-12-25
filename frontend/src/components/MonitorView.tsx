@@ -219,7 +219,7 @@ export function MonitorView({
           </div>
           <div
             className="mt-0.5 font-mono text-[18px] font-bold tabular-nums"
-            style={{ color: failedRows.length > 0 ? 'var(--eb-warn)' : 'var(--eb-ink)' }}
+            style={{ color: failedRows.length > 0 ? 'var(--eb-warn-ink)' : 'var(--eb-ink)' }}
           >
             {failedRows.length}
           </div>
@@ -369,7 +369,7 @@ export function MonitorView({
           <div
             role="alert"
             className="flex flex-wrap items-center gap-2 rounded-lg px-3 py-2 text-xs"
-            style={{ background: 'var(--eb-danger-soft)', color: 'var(--eb-danger)' }}
+            style={{ background: 'var(--eb-danger-soft)', color: 'var(--eb-danger-ink, var(--eb-danger))' }}
           >
             <span>诊断数据读取失败 · {displayError(issue)}</span>
             <button type="button" className="eb-btn-ghost" style={{ padding: '3px 9px' }} onClick={() => void refresh()}>
@@ -381,7 +381,7 @@ export function MonitorView({
           <div
             role="alert"
             className="flex flex-wrap items-center gap-2 rounded-lg px-3 py-2 text-xs"
-            style={{ background: 'var(--eb-warn-soft)', color: 'var(--eb-warn)' }}
+            style={{ background: 'var(--eb-warn-soft)', color: 'var(--eb-warn-ink)' }}
           >
             <span>
               诊断数据读取失败 · 连接数据不可用：{displayError(error)} {lastOK && `上次成功 ${lastOK}`}
@@ -438,7 +438,7 @@ export function MonitorView({
                           <button type="button" className="max-w-[140px] truncate text-left align-bottom" onClick={() => setSelected(c)}>
                             {c.host || c.destination || '未知目标'}
                           </button>
-                          <span className="ml-1 text-[10px]" style={{ color: 'var(--eb-ink-muted)' }}>
+                          <span className="ml-1 text-[11px]" style={{ color: 'var(--eb-ink-muted)' }}>
                             {c.network}
                           </span>
                         </td>
@@ -588,7 +588,7 @@ export function MonitorView({
                       <td>
                         <span className="eb-badge-direct">{d.qtype || '未知'}</span>
                       </td>
-                      <td className="break-all font-mono" style={{ color: d.status === 'error' ? 'var(--eb-danger)' : 'var(--eb-ink-sub)' }}>
+                      <td className="break-all font-mono" style={{ color: d.status === 'error' ? 'var(--eb-danger-ink, var(--eb-danger))' : 'var(--eb-ink-sub)' }}>
                         {d.status === 'error' ? d.error : d.answers.join('、')}
                       </td>
                       <td className="text-right font-mono tabular-nums" style={{ color: 'var(--eb-ink-muted)' }}>
@@ -626,7 +626,7 @@ export function MonitorView({
                 ))}
               </div>
               {copyFailed && (
-                <p role="alert" className="text-xs" style={{ color: 'var(--eb-danger)' }}>
+                <p role="alert" className="text-xs" style={{ color: 'var(--eb-danger-ink, var(--eb-danger))' }}>
                   复制失败，请手动选择日志内容。
                 </p>
               )}
@@ -649,10 +649,10 @@ export function MonitorView({
                       style={{
                         color:
                           log.level === 'error'
-                            ? 'var(--eb-danger)'
+                            ? 'var(--eb-danger-ink, var(--eb-danger))'
                             : log.level === 'warn'
-                              ? 'var(--eb-warn)'
-                              : 'var(--eb-live)',
+                              ? 'var(--eb-warn-ink)'
+                              : 'var(--eb-live-ink)',
                       }}
                     >
                       [{log.source}]
