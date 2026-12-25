@@ -37,6 +37,26 @@ const REGION_PATTERNS: [RegExp, string][] = [
   [/澳大利亚|悉尼|\bAU\b|Australia|🇦🇺/i, 'AU'],
 ]
 
+export function pickBestNodeId(
+  nodes: { id: string; latencyMs: number; speedBps: number }[],
+): string {
+  let bestID = ''
+  let bestScore = -1
+  for (const node of nodes) {
+    if (node.latencyMs <= 0) continue
+    let score = 10000 / (node.latencyMs + 10)
+    if (node.speedBps > 0) {
+      const mbps = node.speedBps / (1024 * 1024)
+      score += 1000 + mbps * 120
+    }
+    if (score > bestScore) {
+      bestScore = score
+      bestID = node.id
+    }
+  }
+  return bestID
+}
+
 export function nodeRegionCode(name?: string, protocol?: string): string {
   const n = name || ''
   for (const [pattern, code] of REGION_PATTERNS) {

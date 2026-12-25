@@ -19,6 +19,7 @@ import {
   type UpdateProgress,
 } from './types'
 import { bridge, getWailsApp } from './lib/bridge'
+import { pickBestNodeId } from './lib/format'
 import { DashboardView } from './components/DashboardView'
 import { NodesView } from './components/NodesView'
 import { RoutingView } from './components/RoutingView'
@@ -273,7 +274,10 @@ export default function App() {
   }
 
   const handleInstallTunHelper = () => runServiceAction(bridge.installTunHelper, '后台免密授权服务已就绪')
-  const handleUninstallTunHelper = () => runServiceAction(bridge.uninstallTunHelper, '已卸载后台免密授权服务')
+  const handleUninstallTunHelper = async () => {
+    if (!window.confirm('确定卸载后台免密授权服务？卸载后系统代理与 TUN 可能需要重新授权。')) return
+    await runServiceAction(bridge.uninstallTunHelper, '已卸载后台免密授权服务')
+  }
   const handleRelaunchAsAdmin = () => runServiceAction(bridge.relaunchAsAdmin, '正在以管理员权限重启 ElevenBox…')
 
   const handleUpdateSettings = (patch: Partial<AppSettings>) => write(async () => {
@@ -484,14 +488,33 @@ export default function App() {
     }
   }
 
-  const handleSelectFastest = async () => {
+  const handleSelectFastest = async (groupId = 'all') => {
     if (testing || !state?.nodes.length) return
-    const latencyOnly = state.nodes.length > 6
+    const scoped =
+      groupId === 'all' ? state.nodes : state.nodes.filter((node) => node.subscriptionId === groupId)
+    if (!scoped.length) return
+    const latencyOnly = scoped.length > 6
     setTestingMode(latencyOnly ? 'latency' : 'speed')
     try {
-      await bridge.selectFastestNode()
+      if (groupId === 'all') {
+        await bridge.selectFastestNode()
+        await refreshState()
+        notify('ok', latencyOnly ? '已按全局延迟测试结果优选节点' : '已完成全局节点优选')
+        return
+      }
+      const tested = latencyOnly
+        ? await bridge.testLatencyGroup(groupId)
+        : await bridge.testSpeedGroup(groupId)
+      if ((await getWailsApp()?.GetSpeedTestState?.())?.cancelled) {
+        notify('ok', '已取消测速，已完成结果已保留')
+        return
+      }
+      const candidates = tested.filter((node) => node.subscriptionId === groupId)
+      const bestID = pickBestNodeId(candidates)
+      if (!bestID) throw new Error('当前分组没有可连通的节点')
+      await bridge.selectNode(bestID)
       await refreshState()
-      notify('ok', latencyOnly ? '已按全局延迟测试结果优选节点' : '已完成全局节点优选')
+      notify('ok', latencyOnly ? '已按当前分组延迟测试结果优选节点' : '已完成当前分组节点优选')
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err))
     } finally {

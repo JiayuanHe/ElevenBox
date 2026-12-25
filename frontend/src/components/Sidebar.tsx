@@ -1,6 +1,7 @@
 import { useLayoutEffect, useState } from 'react'
-import { Activity, Eye, EyeOff, Gauge, Globe, Moon, PanelLeftClose, Settings, Split, Sun } from 'lucide-react'
+import { Activity, Gauge, Globe, Moon, PanelLeftClose, Settings, Split, Sun } from 'lucide-react'
 import type { RuntimeStatus } from '../types'
+import { readHideNormalStatus, subscribeHideNormalStatus } from '../lib/sidebarPrefs'
 import './sidebar.css'
 
 export const NAV_ITEMS = [
@@ -22,6 +23,12 @@ function useLocalFlag(key: string) {
     try { localStorage.setItem(key, String(!value)) }
     catch { /* Storage may be disabled. Keep the in-memory preference. */ }
   }] as const
+}
+
+function useHideNormalStatus() {
+  const [hidden, setHidden] = useState(readHideNormalStatus)
+  useLayoutEffect(() => subscribeHideNormalStatus(() => setHidden(readHideNormalStatus())), [])
+  return hidden
 }
 
 function connection(status: RuntimeStatus, statusError: string) {
@@ -49,7 +56,7 @@ interface SidebarProps {
 
 export function Sidebar({ tab, navigate, status, statusError, hasUpdate, light, onTheme }: SidebarProps) {
   const [compact, toggleCompact] = useLocalFlag('elevenbox.sidebar.collapsed')
-  const [hidden, toggleHidden] = useLocalFlag('elevenbox.sidebar.hideNormal')
+  const hidden = useHideNormalStatus()
   const [narrow, setNarrow] = useState(() => window.innerWidth < 760)
   useLayoutEffect(() => {
     const resize = () => setNarrow(window.innerWidth < 760)
@@ -91,13 +98,6 @@ export function Sidebar({ tab, navigate, status, statusError, hasUpdate, light, 
         })}
       </nav>
       <footer>
-        {tab === 'settings' && (
-          <button type="button" role="switch" aria-checked={!hidden} className="eb-status-switch"
-            title="显示正常连接状态，异常始终显示" aria-label="显示正常连接状态" onClick={toggleHidden}>
-            {hidden ? <EyeOff size={15} /> : <Eye size={15} />}
-            {!collapsed && '显示正常连接状态'}
-          </button>
-        )}
         {problem ? (
           <button type="button" className="eb-connection" data-kind={kind} title={statusTitle}
             aria-label={statusTitle} onClick={() => navigate('monitor')}>{indicator}</button>

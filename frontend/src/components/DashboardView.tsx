@@ -369,23 +369,24 @@ export function DashboardView({
                 </div>
               </button>
 
-              <div className="flex shrink-0 items-center gap-1.5">
+              <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
                 <button
                   type="button"
                   disabled={busy || testing || !state.nodes.length}
                   onClick={onSelectFastest}
                   title={state.nodes.length > 6 ? '全局优选（测延迟）' : '全局优选（测延迟与网速）'}
-                  aria-label="自动优选"
+                  aria-label="优选"
                   className="eb-btn-ghost"
-                  style={{ padding: '6px 8px' }}
+                  style={{ padding: '5px 10px' }}
                 >
                   <Sparkles className="h-3.5 w-3.5" />
+                  优选
                 </button>
                 <button
                   type="button"
                   onClick={onGoNodes}
                   className="eb-btn-ghost"
-                  style={{ padding: '5px 11px' }}
+                  style={{ padding: '5px 10px' }}
                 >
                   换线
                 </button>
@@ -553,15 +554,8 @@ export function DashboardView({
                 })}
               </div>
             ) : (
-              <div className="flex flex-1 items-center justify-between text-xs" style={{ color: 'var(--eb-ink-muted)' }}>
+              <div className="flex flex-1 items-center text-xs" style={{ color: 'var(--eb-ink-muted)' }}>
                 <span>开启代理产生流量后，将在此展示本月代理应用排行</span>
-                <button
-                  type="button"
-                  onClick={() => setShowFullStats(true)}
-                  className="eb-link-clean shrink-0"
-                >
-                  查看历史
-                </button>
               </div>
             )}
           </div>

@@ -535,13 +535,14 @@ export function DailyTrafficCard({
             全部维度
           </button>
           {groupOptions.map((g) => {
-            const hasTraffic = groupIdsWithTraffic.has(g.id)
             const active = effectiveDim === g.id
             return (
-              <div
+              <button
                 key={g.id}
+                type="button"
                 onClick={() => setDimension(g.id)}
-                className={`group inline-flex cursor-pointer items-center gap-1 rounded-full border px-3 py-1 text-xs font-medium transition ${
+                aria-pressed={active}
+                className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-medium transition ${
                   active ? 'eb-selected' : ''
                 }`}
                 style={
@@ -556,20 +557,7 @@ export function DailyTrafficCard({
               >
                 <Folder className="h-3 w-3 opacity-75" />
                 <span>{g.name}</span>
-                {hasTraffic && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      setClearTarget({ kind: 'group', id: g.id, name: g.name })
-                    }}
-                    title={`删除分组「${g.name}」的流量统计`}
-                    className="ml-0.5 rounded-full p-0.5 opacity-65 transition hover:opacity-100"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-              </div>
+              </button>
             )
           })}
         </div>

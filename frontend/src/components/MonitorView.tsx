@@ -313,6 +313,7 @@ export function MonitorView({
                 style={{ padding: '5px 10px' }}
                 disabled={!app?.ClearFailedConnections}
                 onClick={() => {
+                  if (!window.confirm('确定清空失败记录？此操作无法撤销。')) return
                   pause(false, false)
                   void refresh('failed')
                 }}
@@ -326,7 +327,10 @@ export function MonitorView({
                 className="eb-btn-ghost"
                 style={{ padding: '5px 10px' }}
                 disabled={!app?.ClearDnsRecords}
-                onClick={() => void refresh('dns')}
+                onClick={() => {
+                  if (!window.confirm('确定清空 DNS 记录？此操作无法撤销。')) return
+                  void refresh('dns')
+                }}
               >
                 清空 DNS 记录
               </button>
@@ -461,7 +465,7 @@ export function MonitorView({
                                 className="eb-btn-ghost"
                                 style={{ padding: '2px 7px', fontSize: '11px' }}
                               >
-                                +白名单
+                                + 强制直连
                               </button>
                               <button
                                 type="button"
@@ -470,7 +474,7 @@ export function MonitorView({
                                 className="eb-btn-ghost"
                                 style={{ padding: '2px 7px', fontSize: '11px' }}
                               >
-                                +黑名单
+                                + 强制代理
                               </button>
                             </div>
                           )}
@@ -533,7 +537,7 @@ export function MonitorView({
                                 className="eb-btn-ghost"
                                 style={{ padding: '2px 7px', fontSize: '11px' }}
                               >
-                                +白名单
+                                + 强制直连
                               </button>
                               <button
                                 type="button"
@@ -542,7 +546,7 @@ export function MonitorView({
                                 className="eb-btn-ghost"
                                 style={{ padding: '2px 7px', fontSize: '11px' }}
                               >
-                                +黑名单
+                                + 强制代理
                               </button>
                             </div>
                           )}
@@ -719,7 +723,7 @@ export function MonitorView({
                   className="eb-btn-ghost"
                   onClick={() => void handleQuickRule(selected.host, a)}
                 >
-                  {a === 'direct' ? '+白名单' : '+黑名单'}
+                  {a === 'direct' ? '+ 强制直连' : '+ 强制代理'}
                 </button>
               ))}
             </div>

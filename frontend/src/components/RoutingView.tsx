@@ -273,20 +273,10 @@ export function RoutingView({
         <p className="text-xs" style={{ color: 'var(--eb-ink-sub)' }}>
           自定义规则优先级最高，添加后即时编译生效，无需手写 JSON
         </p>
-        <div className="flex items-center gap-2">
-          <button type="button" onClick={openPreview} className="eb-btn-ghost">
-            <Code2 className="h-3.5 w-3.5" />
-            预览编译配置
-          </button>
-          <button
-            type="button"
-            aria-expanded={showAddRule}
-            onClick={() => setShowAddRule((v) => !v)}
-            className="eb-btn-solid"
-          >
-            + 添加自定义规则
-          </button>
-        </div>
+        <button type="button" onClick={openPreview} className="eb-link-clean inline-flex items-center gap-1 text-[11.5px]">
+          <Code2 className="h-3 w-3" />
+          预览编译配置
+        </button>
       </div>
 
       {/* Collapsible Inline Add Custom Rule Panel */}
@@ -513,7 +503,21 @@ export function RoutingView({
       </form>
 
       {/* Built-in Switches + Default Final Policy (Compact Swiss Strip) */}
-      <div className="eb-card flex flex-wrap items-center justify-between gap-3" style={{ padding: '11px 15px' }}>
+      <div className="eb-card space-y-2.5" style={{ padding: '11px 15px' }}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[13px] font-semibold" style={{ color: 'var(--eb-ink)' }}>
+            内置分流开关
+          </span>
+          <button
+            type="button"
+            onClick={(e) => void openBuiltinList(e)}
+            className="eb-link-clean inline-flex items-center gap-1 text-[11.5px]"
+          >
+            <BookOpen className="h-3 w-3" />
+            查看内置名单
+          </button>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-4 text-xs">
           <label className="inline-flex cursor-pointer items-center gap-2 font-medium" style={{ color: 'var(--eb-ink)' }}>
             <input
@@ -524,14 +528,6 @@ export function RoutingView({
             />
             国内大厂直连
           </label>
-          <button
-            type="button"
-            onClick={(e) => void openBuiltinList(e)}
-            className="eb-link-clean inline-flex items-center gap-1 text-[11.5px]"
-          >
-            <BookOpen className="h-3 w-3" />
-            查看内置名单
-          </button>
 
           <label className="inline-flex cursor-pointer items-center gap-2 font-medium" style={{ color: 'var(--eb-ink)' }}>
             <input
@@ -575,10 +571,24 @@ export function RoutingView({
             </div>
           </div>
         )}
+        </div>
       </div>
 
       {/* Custom Rules Card */}
       <div className="eb-card space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <span className="text-[13px] font-semibold" style={{ color: 'var(--eb-ink)' }}>
+            自定义规则列表
+          </span>
+          <button
+            type="button"
+            aria-expanded={showAddRule}
+            onClick={() => setShowAddRule((v) => !v)}
+            className="eb-btn-solid"
+          >
+            + 添加自定义规则
+          </button>
+        </div>
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="eb-seg flex-wrap" role="group" aria-label="规则分类">
             <button
@@ -696,7 +706,7 @@ export function RoutingView({
                   )}
                 </div>
 
-                <div className="flex shrink-0 items-center gap-2.5">
+                <div className="flex shrink-0 items-center gap-4">
                   <input
                     type="checkbox"
                     aria-label={`启用规则 ${rule.value}`}
@@ -708,7 +718,8 @@ export function RoutingView({
                     type="button"
                     onClick={() => deleteRule(rule.id)}
                     title="删除规则"
-                    className="rounded-lg p-1 transition hover:opacity-100"
+                    aria-label={`删除规则 ${rule.value}`}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition hover:bg-[var(--eb-danger-soft)] hover:text-[var(--eb-danger-ink)]"
                     style={{ color: 'var(--eb-ink-muted)' }}
                   >
                     <Trash2 className="h-3.5 w-3.5" />

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getWailsApp } from '../lib/bridge'
+import { readHideNormalStatus, subscribeHideNormalStatus, writeHideNormalStatus } from '../lib/sidebarPrefs'
 import {
   normalizeAccentColor,
   type AccentColor,
@@ -26,6 +27,14 @@ export function Appearance({
 }) {
   const activeAccent = normalizeAccentColor(settings.accentColor)
   const activeMotion = settings.reducedMotion || 'system'
+  const [hideNormal, setHideNormal] = useState(readHideNormalStatus)
+  const showNormal = !hideNormal
+
+  useEffect(() => subscribeHideNormalStatus(() => setHideNormal(readHideNormalStatus())), [])
+
+  const toggleShowNormal = () => {
+    writeHideNormalStatus(!hideNormal)
+  }
 
   return (
     <div className="flex flex-col gap-3">
@@ -88,6 +97,24 @@ export function Appearance({
           ))}
         </div>
       </div>
+
+      <label className="eb-set-row cursor-pointer">
+        <div>
+          <div className="text-[13px] font-medium" style={{ color: 'var(--eb-ink)' }}>
+            显示正常连接状态
+          </div>
+          <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--eb-ink-sub)' }}>
+            关闭后侧栏隐藏已连接或待机状态，异常始终显示
+          </div>
+        </div>
+        <input
+          type="checkbox"
+          checked={showNormal}
+          onChange={toggleShowNormal}
+          className="eb-switch-input"
+          aria-label="显示正常连接状态"
+        />
+      </label>
     </div>
   )
 }
@@ -295,7 +322,7 @@ export function Backup({ disabled, restore }: { disabled: boolean; restore: Rest
         <button
           type="button"
           disabled={busy}
-          className="eb-btn-solid"
+          className="eb-btn-ghost"
           onClick={() => setExporting(true)}
         >
           导出完整备份

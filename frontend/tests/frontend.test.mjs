@@ -128,15 +128,15 @@ test('优先详细刷新，失败不重试旧接口，仅缺少方法时兼容�
   ui.app.RefreshAllSubscriptions = async () => { calls++; return 3 }
   ui.app.RefreshAllSubscriptionsDetailed = async () => ({ count: 4, failures: ['group2 超时'] })
   await ui.click('节点与订阅')
-  await ui.click('刷新全部订阅')
+  await ui.click('刷新全部')
   assert.match(ui.text(), /group2 超时/)
   assert.match(ui.text(), /4 个节点/)
   ui.app.RefreshAllSubscriptionsDetailed = async () => { throw Error('批量失败') }
-  await ui.click('刷新全部订阅')
+  await ui.click('刷新全部')
   assert.equal(calls, 0)
   assert.match(ui.text(), /批量失败/)
   delete ui.app.RefreshAllSubscriptionsDetailed
-  await ui.click('刷新全部订阅')
+  await ui.click('刷新全部')
   assert.equal(calls, 1)
   assert.match(ui.text(), /3 个节点，各组结果请查看诊断日志/)
   assert.doesNotMatch(ui.text(), /全部远程订阅已刷新|group2 超时/)
@@ -145,6 +145,7 @@ test('优先详细刷新，失败不重试旧接口，仅缺少方法时兼容�
 test('导入拒绝保留多行草稿与备注，成功才清空，默认隐藏订阅 URL', async t => {
   const ui = await mount(t)
   await ui.click('节点与订阅')
+  await ui.click('+ 导入订阅')
   const textarea = ui.find('textarea')
   const name = ui.find('input[placeholder^="分组备注"]')
   ui.enter(name, 'mygroup')
@@ -245,28 +246,30 @@ test('批量刷新区分无链接、零更新、诊断和 null', async t => {
   let result = { count: 0, failures: ['当前没有可刷新的远程订阅链接'] }
   ui.app.RefreshAllSubscriptionsDetailed = async () => { calls++; return result }
   await ui.click('节点与订阅')
-  await ui.click('刷新全部订阅')
+  await ui.click('刷新全部')
   assert.match(ui.text(), /本次未更新节点/)
   assert.doesNotMatch(ui.text(), /组失败|批量刷新诊断/)
   result = { count: 0, failures: ['刷新订阅「group1」失败: 超时', '刷新订阅「group2」失败: https://sub.test/?token=PRIVATE'] }
-  await ui.click('刷新全部订阅')
+  await ui.click('刷新全部')
   assert.match(ui.text(), /group1.*group2/)
   assert.doesNotMatch(ui.text(), /组失败|PRIVATE/)
   let retries = 0
   ui.app.RefreshSubscription = async id => { assert.equal(id, '2'); retries++; return 2 }
-  const retry = [...ui.doc.querySelectorAll('button[title]')].filter(button => button.title === '刷新「group2」分组的订阅节点')
-  assert.equal(retry.length, 1)
-  retry[0].click()
+  const group2 = [...ui.doc.querySelectorAll('button[aria-pressed]')].find(button => button.textContent.includes('group2'))
+  assert.ok(group2, '缺少 group2 分组胶囊')
+  group2.click()
+  await until(() => ui.find('button[title="更新「group2」分组的订阅节点"]'), '未显示分组更新订阅')
+  ui.find('button[title="更新「group2」分组的订阅节点"]').click()
   await until(() => retries === 1, '没有单组重试')
   result = { count: 8, failures: null }
-  await ui.click('刷新全部订阅')
+  await ui.click('刷新全部')
   assert.match(ui.text(), /更新了 8 个节点/)
   assert.doesNotMatch(ui.text(), /批量刷新诊断/)
   assert.equal(calls, 3)
   ui.state.subscriptions = []
-  await ui.click('刷新全部订阅')
+  await ui.click('刷新全部')
   assert.match(ui.text(), /当前没有可刷新的远程订阅链接/)
-  assert.equal(ui.button('刷新全部订阅'), undefined)
+  assert.equal(ui.button('刷新全部'), undefined)
   assert.equal(calls, 3)
 })
 
@@ -419,7 +422,8 @@ test('04 连接中取消服务操作时不调用桌面接口', async t => {
   await ui.click('修复重装')
   await ui.click('卸载')
   assert.equal(prompts.length, 4)
-  assert.ok(prompts.every(message => message.includes('断开当前连接')))
+  assert.ok(prompts.slice(0, 3).every(message => message.includes('断开当前连接')))
+  assert.match(prompts[3], /卸载后台免密授权服务/)
   assert.deepEqual(actions, [])
   assert.match(ui.text(), /已连接/)
 })
@@ -434,7 +438,11 @@ test('05 重复订阅链接保留编辑，单节点删除须确认且保护在�
     ui.state.nodes = ui.state.nodes.filter(node => node.id !== id)
   }
   await ui.click('节点与订阅')
-  ui.find('button[title^="编辑「group1」"]').click()
+  const group1 = [...ui.doc.querySelectorAll('button[aria-pressed]')].find(button => button.textContent.includes('group1'))
+  assert.ok(group1, '缺少 group1 分组胶囊')
+  group1.click()
+  await until(() => ui.button('编辑'), '未显示分组编辑')
+  await ui.click('编辑')
   await until(() => ui.find('input[placeholder^="https://... 远程订阅地址"]'), '未打开编辑')
   const url = ui.find('input[placeholder^="https://... 远程订阅地址"]')
   ui.enter(url, ui.state.subscriptions[1].url)
@@ -543,7 +551,7 @@ test('M1 日志覆盖受限，悬停与手动暂停固定行，失败纠偏和 D
   assert.match(ui.text(),/last\.test/)
   await ui.click('失败记录 (1)')
   await until(() => ui.text().includes('DNS 超时'), '没有日志失败原因')
-  await ui.click('+黑名单')
+  await ui.click('+ 强制代理')
   assert.deepEqual(quick,['failed.test','proxy'])
   await ui.click('清空失败记录')
   assert.equal(failed.length,0)
@@ -617,8 +625,8 @@ test('M1/M2 无效失败目标不能纠偏', async t => {
   await ui.click('实时诊断')
   await ui.click('失败记录 (1)')
   await ui.click('-')
-  assert.equal(ui.button('+白名单'),undefined)
-  assert.equal(ui.button('+黑名单'),undefined)
+  assert.equal(ui.button('+ 强制直连'),undefined)
+  assert.equal(ui.button('+ 强制代理'),undefined)
 })
 
 test('M4 历史降级、占比、其他、排行切换与刷新错误', async t => {
@@ -795,6 +803,7 @@ test('r3 首页已连接不插入裸状态行，技术信息在设置查看', as
 test('节点导入默认单行，批量内容自动展开，切换不丢草稿，成功复位', async t => {
   const ui = await mount(t)
   await ui.click('节点与订阅')
+  await ui.click('+ 导入订阅')
   const field = ui.find('#import-content')
   const note = ui.find('input[placeholder="分组备注（可选）"]')
   const toggle = ui.button('多行 / 批量')
@@ -930,10 +939,14 @@ test('侧栏收起与窄窗临时收起互不覆盖，短标签仍可访问全�
 test('侧栏隐藏正常状态后仍显示异常，断开恢复后收起，排查可进入实时诊断', async t => {
   const ui = await mount(t)
   const status = () => ui.find('aside .eb-connection')
-  assert.equal(status().title, '已连接 · 保护中')
+  assert.equal(status()?.title, '已连接 · 保护中')
   await ui.click('安全与设置')
-  await ui.click('显示正常连接状态')
-  assert.equal(status(), null)
+  const showNormal = () => ui.find('input[aria-label="显示正常连接状态"]')
+  assert.equal(showNormal()?.className.includes('eb-switch-input'), true)
+  showNormal().click()
+  await delay(15)
+  assert.equal(Boolean(status()), false)
+  assert.equal(showNormal()?.checked, false)
   for (const failure of [{ healthStatus: 'rolled_back' }, { lastError: 'private' },
     { healthStatus: 'degraded' }, { systemProxyError: 'private' }, { tunError: 'private' }]) {
     ui.app.GetRuntimeStatus = async () => ({ ...ui.runtime, ...failure })
@@ -943,6 +956,7 @@ test('侧栏隐藏正常状态后仍显示异常，断开恢复后收起，排�
     ui.app.GetRuntimeStatus = async () => ({ connected: false })
     await ui.window.tick()
     await until(() => !status(), '异常恢复后应尊重隐藏偏好')
+    assert.equal(Boolean(status()), false)
   }
   ui.app.GetRuntimeStatus = async () => { throw Error('unavailable') }
   await ui.window.tick()
@@ -1025,7 +1039,7 @@ test('近七天跨日与分组保留历史缺口，今日合计独立于统计�
   await ui.click('近 7 天')
   const cards = () => ui.find('[aria-label="流量汇总"]').textContent
   assert.match(cards(),/20.0 B.*16.0 B.*4.00 B.*10.0 B/)
-  const choose = name => [...ui.doc.querySelectorAll('div.group span')].find(el=>el.textContent===name).click()
+  const choose = name => [...ui.doc.querySelectorAll('button[aria-pressed] span')].find(el=>el.textContent===name).click()
   choose('group2')
   await until(()=>cards().includes('今日合计—'),'旧数据被误算为代理')
   await ui.click('全部流量')
@@ -1409,10 +1423,11 @@ test('v0.5.5 刷新订阅存在孤儿覆写时提供克制的非阻塞提示', a
     return { count: 2, unmatchedOverrideCount: 1 }
   }
   await ui.click('节点与订阅')
-  const refresh = [...ui.doc.querySelectorAll('button[title]')]
-    .find(button => button.title === '刷新「group1」分组的订阅节点')
-  assert.ok(refresh, '缺少单组刷新按钮')
-  refresh.click()
+  const group1 = [...ui.doc.querySelectorAll('button[aria-pressed]')].find(button => button.textContent.includes('group1'))
+  assert.ok(group1, '缺少 group1 分组胶囊')
+  group1.click()
+  await until(() => ui.find('button[title="更新「group1」分组的订阅节点"]'), '缺少单组刷新按钮')
+  ui.find('button[title="更新「group1」分组的订阅节点"]').click()
   await until(() => ui.text().includes('1 条自定义修改暂未匹配新节点，已保留'), '缺少孤儿覆写提示')
   assert.deepEqual(refreshed, ['1'])
   assert.match(ui.text(), /共更新 2 个节点/)
@@ -1462,4 +1477,142 @@ test('v0.5.7 存在独立非同源错误时与 SYSPROXY_FAILED 并存不丢信�
   await until(() => ui.text().includes('系统代理异常') && ui.text().includes('节点握手超时，请更换节点'), '独立错误不应丢失')
   assert.equal([...ui.doc.querySelectorAll('button')].filter(b => b.textContent.trim() === '一键重试').length, 1)
   assert.ok([...ui.doc.querySelectorAll('button')].filter(b => b.textContent.trim() === '网络急救').length >= 1)
+})
+
+test('v0.5.9 导入抽屉默认收起，点击展开收起，零节点自动展开', async t => {
+  const ui = await mount(t)
+  await ui.click('节点与订阅')
+  const toggle = ui.button('+ 导入订阅')
+  assert.ok(toggle, '缺少导入入口')
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(ui.find('#import-drawer').getAttribute('aria-hidden'), 'true')
+  await ui.click('+ 导入订阅')
+  assert.equal(ui.button('收起导入').getAttribute('aria-expanded'), 'true')
+  assert.equal(ui.find('#import-drawer').getAttribute('aria-hidden'), 'false')
+  assert.ok(ui.find('#import-content'))
+  await ui.click('收起导入')
+  assert.equal(ui.button('+ 导入订阅').getAttribute('aria-expanded'), 'false')
+
+  ui.state.nodes = []
+  await ui.window.tick()
+  await ui.window.tick()
+  await until(() => ui.find('main h1')?.textContent === '节点与订阅' && ui.button('收起导入')?.getAttribute('aria-expanded') === 'true', '零节点未自动展开导入')
+})
+
+test('v0.5.9 测速与选最快只作用于当前分组', async t => {
+  const latencyCalls = []
+  const speedCalls = []
+  const selected = []
+  let fastest = 0
+  const ui = await mount(t)
+  ui.state.selectedNodeId = 'a1'
+  ui.state.nodes = [
+    { id: 'a1', name: 'A1', protocol: 'ss', subscriptionId: '1', port: 80, latencyMs: 80, speedBps: 1000, server: 'a1.test' },
+    { id: 'a2', name: 'A2', protocol: 'ss', subscriptionId: '1', port: 80, latencyMs: 40, speedBps: 2000, server: 'a2.test' },
+    { id: 'b1', name: 'B1', protocol: 'ss', subscriptionId: '2', port: 80, latencyMs: 10, speedBps: 9000, server: 'b1.test' },
+  ]
+  ui.app.GetState = async () => structuredClone(ui.state)
+  ui.app.TestLatencyGroup = async id => { latencyCalls.push(id); return structuredClone(ui.state.nodes) }
+  ui.app.TestSpeedGroup = async id => {
+    speedCalls.push(id)
+    ui.state.nodes = ui.state.nodes.map(node => ({
+      ...node,
+      latencyMs: node.subscriptionId === id || id === 'all'
+        ? (node.id === 'a2' ? 30 : node.id === 'b1' ? 8 : 70)
+        : node.latencyMs,
+      speedBps: node.subscriptionId === id || id === 'all'
+        ? (node.id === 'a2' ? 3000 : node.id === 'b1' ? 99000 : 1000)
+        : node.speedBps,
+    }))
+    return structuredClone(ui.state.nodes)
+  }
+  ui.app.SelectFastestNode = async () => { fastest++; return 'b1' }
+  ui.app.SelectNode = async id => { selected.push(id); ui.state.selectedNodeId = id }
+  await ui.window.tick()
+  await ui.click('节点与订阅')
+  const group1 = [...ui.doc.querySelectorAll('button[aria-pressed]')].find(button => button.textContent.includes('group1'))
+  group1.click()
+  await until(() => ui.button('测延迟') && ui.button('选最快'), '未显示分组测速栏')
+  await ui.click('测延迟')
+  await until(() => latencyCalls.length === 1, '未触发分组测延迟')
+  assert.deepEqual(latencyCalls, ['1'])
+  await ui.click('测网速')
+  await until(() => speedCalls.length === 1, '未触发分组测网速')
+  assert.deepEqual(speedCalls, ['1'])
+  await ui.click('选最快')
+  await until(() => selected.length === 1, '未在当前分组优选')
+  assert.equal(fastest, 0)
+  assert.deepEqual(speedCalls, ['1', '1'])
+  assert.deepEqual(selected, ['a2'])
+  assert.equal(ui.state.selectedNodeId, 'a2')
+})
+
+test('v0.5.9 清空失败与 DNS、卸载服务均需二次确认，术语与分流页一致', async t => {
+  let failedClears = 0
+  let dnsClears = 0
+  let uninstalls = 0
+  const ui = await mount(t, {
+    GetFailedConnections: async () => ({ available: true, items: [{ id: 'f', host: 'fail.test', status: 'failed', failReason: '超时' }] }),
+    GetDnsRecords: async () => ({ available: true, items: [{ id: 'd', domain: 'dns.test', time: 'now', qtype: 'A', answers: ['1.1.1.1'], status: 'ok' }] }),
+    ClearFailedConnections: async () => { failedClears++ },
+    ClearDnsRecords: async () => { dnsClears++ },
+    UninstallTunHelper: async () => { uninstalls++ },
+    GetConnections: async () => [{ id: 'c', host: 'site.test', destination: 'site.test', network: 'tcp', rule: 'r', chain: 'proxy', download: 1, upload: 1, start: 'now' }],
+  })
+  await ui.click('实时诊断')
+  assert.ok(ui.button('+ 强制直连'))
+  assert.ok(ui.button('+ 强制代理'))
+  assert.equal(Boolean(ui.button('+白名单')), false)
+  assert.equal(Boolean(ui.button('+黑名单')), false)
+  await ui.click('失败记录 (1)')
+  ui.window.confirm = () => false
+  await ui.click('清空失败记录')
+  assert.equal(failedClears, 0)
+  ui.window.confirm = () => true
+  await ui.click('清空失败记录')
+  await until(() => failedClears === 1, '确认后未清空失败记录')
+  await ui.click('DNS 查询 (1)')
+  ui.window.confirm = () => false
+  await ui.click('清空 DNS 记录')
+  assert.equal(dnsClears, 0)
+  ui.window.confirm = () => true
+  await ui.click('清空 DNS 记录')
+  await until(() => dnsClears === 1, '确认后未清空 DNS')
+
+  Object.defineProperty(ui.window.navigator, 'platform', { value: 'Win32' })
+  ui.runtime.connected = false
+  ui.runtime.helperInstalled = true
+  ui.runtime.helperRunning = true
+  ui.app.GetRuntimeStatus = async () => ({ ...ui.runtime })
+  const prompts = []
+  ui.window.confirm = message => { prompts.push(message); return false }
+  await ui.window.tick()
+  await ui.click('安全与设置')
+  await until(() => ui.button('卸载'), '未显示卸载')
+  await ui.click('卸载')
+  assert.equal(uninstalls, 0)
+  assert.equal(prompts.length, 1)
+  assert.match(prompts[0], /卸载后台免密授权服务/)
+  assert.doesNotMatch(ui.find('aside').textContent, /显示正常连接状态/)
+  assert.equal(ui.find('input[aria-label="显示正常连接状态"]')?.className.includes('eb-switch-input'), true)
+  const exportBtn = ui.button('导出完整备份')
+  assert.ok(exportBtn.className.includes('eb-btn-ghost'))
+  assert.equal(exportBtn.className.includes('eb-btn-solid'), false)
+})
+
+test('v0.5.9 首页优选带文案，分流添加规则与内置名单位置调整', async t => {
+  const ui = await mount(t)
+  assert.ok(ui.button('优选'))
+  assert.match(ui.button('优选').textContent, /优选/)
+  assert.equal(Boolean(ui.button('查看历史')), false)
+  await ui.click('可视化分流')
+  const add = ui.button('+ 添加自定义规则')
+  assert.ok(add)
+  const card = [...ui.doc.querySelectorAll('.eb-card')].find(el => el.textContent.includes('自定义规则列表'))
+  assert.ok(card.contains(add), '添加规则未放在规则列表卡片')
+  const builtin = [...ui.doc.querySelectorAll('.eb-card')].find(el => el.textContent.includes('内置分流开关'))
+  assert.ok(builtin.textContent.includes('查看内置名单'))
+  const switches = builtin.textContent
+  assert.ok(switches.indexOf('国内大厂直连') < switches.indexOf('局域网直连'))
+  assert.ok(builtin.querySelector('button').textContent.includes('查看内置名单') || [...builtin.querySelectorAll('button')].some(b => b.textContent.includes('查看内置名单')))
 })
