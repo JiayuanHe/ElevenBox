@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	ProtocolVersion    = 3
+	ProtocolVersion    = 4 // v4: 恢复系统代理时放宽原 bypass 校验；旧 helper 会被判定不兼容并自动重装
 	ServiceName        = "ElevenBoxHelper"
 	ServiceDisplayName = "ElevenBox Privileged TUN Helper"
 	DarwinSocketPath   = "/var/run/elevenbox-helper.sock"

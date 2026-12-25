@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -137,9 +138,25 @@ func (g *Guard) restore() (bool, error) {
 	}
 	changed, err := j.Before.restore(j.Server)
 	if err != nil {
-		return changed, err
+		return g.fallbackClear(changed, err)
 	}
 	return changed, os.Remove(g.path)
+}
+
+// fallbackClear 兜底：精确还原失败（如旧 helper 校验拒绝、原 bypass 无法回写）时，
+// 不能让备份日志永久卡住并让每次启动/重试都失败，改为强制关闭系统代理并丢弃备份。
+// 仅 macOS 启用；Windows 保持精确还原语义。
+func (g *Guard) fallbackClear(changed bool, cause error) (bool, error) {
+	if runtime.GOOS != "darwin" {
+		return changed, cause
+	}
+	if err := forceDisableSystemProxy(); err != nil {
+		return changed, errors.Join(cause, err)
+	}
+	if err := os.Remove(g.path); err != nil && !os.IsNotExist(err) {
+		return true, err
+	}
+	return true, nil
 }
 
 // CheckConnectivity verifies that the local proxy port is actually forwarding traffic

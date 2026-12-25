@@ -59,7 +59,16 @@ func getBypass(svc string) ([]string, error) {
 	if raw == "" || strings.HasPrefix(raw, "There aren't any bypass domains") {
 		return nil, nil
 	}
-	return strings.Split(raw, "\n"), nil
+	var entries []string
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		// 丢弃无法安全回写的条目（空、以 - 开头会被当作参数）
+		if line == "" || strings.HasPrefix(line, "-") {
+			continue
+		}
+		entries = append(entries, line)
+	}
+	return entries, nil
 }
 
 func captureProxy() (proxySnapshot, error) {

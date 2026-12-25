@@ -10,11 +10,11 @@ if [[ "${ARCH}" != "arm64" && "${ARCH}" != "amd64" ]]; then
   exit 1
 fi
 
-APP_VERSION="${2:-v0.5.9}"
+APP_VERSION="${2:-v0.5.10}"
 BUNDLE_VERSION="${APP_VERSION#v}"
 BUNDLE_VERSION="${BUNDLE_VERSION%%-*}"
 if [[ -z "${BUNDLE_VERSION}" ]]; then
-  BUNDLE_VERSION="0.5.9"
+  BUNDLE_VERSION="0.5.10"
 fi
 
 SINGBOX_VERSION="1.11.4"

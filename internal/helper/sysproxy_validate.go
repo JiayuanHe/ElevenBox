@@ -55,6 +55,27 @@ func validateSysProxyBypass(entries []string) error {
 	return nil
 }
 
+// validateSysProxyRestoreBypass 宽松校验：还原的是用户系统里原有的 bypass，
+// 其格式不可控（如 "*"、"192.168.*"、".local"、"169.254/16"、含下划线等），
+// 不能用严格的主机名规则拒绝，否则会导致“恢复系统代理失败 invalid bypass entry”。
+// helper 以 exec 直接传参，不经过 shell，这里只拦截参数注入与控制字符。
+func validateSysProxyRestoreBypass(entries []string) error {
+	if len(entries) > 1024 {
+		return fmt.Errorf("too many bypass entries")
+	}
+	for _, entry := range entries {
+		if entry == "" || strings.HasPrefix(entry, "-") || len(entry) > 512 {
+			return fmt.Errorf("invalid bypass entry")
+		}
+		for _, r := range entry {
+			if r < 32 || r == 127 || unicode.IsSpace(r) {
+				return fmt.Errorf("invalid bypass entry")
+			}
+		}
+	}
+	return nil
+}
+
 func validateSysProxyBypassEntry(entry string) error {
 	if entry == "" {
 		return fmt.Errorf("invalid bypass entry")
@@ -203,7 +224,7 @@ func validateSysProxyRestore(req SysProxyRestoreRequest, allowed map[string]stru
 			}
 		}
 		if svc.RestoreBypass {
-			if err := validateSysProxyBypass(svc.Bypass); err != nil {
+			if err := validateSysProxyRestoreBypass(svc.Bypass); err != nil {
 				return err
 			}
 		}
