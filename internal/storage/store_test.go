@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -386,5 +388,289 @@ func TestLoadRecoversFromBackupWhenPrimaryMissing(t *testing.T) {
 	}
 	if _, err := os.Stat(filePath); err != nil {
 		t.Fatalf("expected primary state.json to be restored on disk: %v", err)
+	}
+}
+
+func TestLegacySingleFileMigrationToHotColdSplit(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "legacy-migrate")
+	_ = os.MkdirAll(dir, 0o755)
+	filePath := filepath.Join(dir, "state.json")
+	trafficPath := filepath.Join(dir, "traffic.json")
+
+	// Simulate an existing v0.5.10 user with subscriptions, nodes, custom rules, AND embedded trafficHistory in state.json
+	legacy := `{
+  "selectedNodeId": "n1",
+  "nodes": [
+    {"id": "n1", "name": "HK-01", "protocol": "trojan", "server": "hk.example.com", "port": 443, "tls": true, "subscriptionId": "sub-1", "groupName": "OldName"}
+  ],
+  "subscriptions": [
+    {"id": "sub-1", "name": "宝可梦", "url": "https://sub.example.com/1", "nodeCount": 1}
+  ],
+  "routing": {
+    "mode": "rule",
+    "bypassLan": true,
+    "bypassCn": true,
+    "blockAds": true,
+    "customRules": [{"id": "r1", "enabled": true, "matchType": "domain_suffix", "value": "xlczg.com", "action": "direct"}]
+  },
+  "settings": {"mixedPort": 7890, "clashApiPort": 9090, "theme": "light"},
+  "trafficHistory": [
+    {
+      "date": "2026-12-25",
+      "upload": 1000,
+      "download": 5000,
+      "byGroup": {
+        "sub-1": {
+          "groupName": "OldName",
+          "upload": 1000,
+          "download": 5000,
+          "detail": {
+            "proxy": {"upload": 800, "download": 4200},
+            "direct": {"upload": 200, "download": 800}
+          }
+        }
+      }
+    }
+  ]
+}`
+	if err := os.WriteFile(filePath, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Store{
+		defaultDir:    dir,
+		bootstrapPath: filepath.Join(dir, "bootstrap.json"),
+		baseDir:       dir,
+		filePath:      filePath,
+		state:         DefaultState(),
+	}
+	if err := s.load(); err != nil {
+		t.Fatalf("legacy load & migration failed: %v", err)
+	}
+	if s.RecoveryNotice() != "" {
+		t.Fatalf("normal upgrade migration should not emit corruption notice, got: %q", s.RecoveryNotice())
+	}
+
+	st := s.GetState()
+	if len(st.Subscriptions) != 1 || st.Subscriptions[0].Name != "宝可梦" {
+		t.Fatalf("subscriptions lost during migration: %+v", st.Subscriptions)
+	}
+	if len(st.Nodes) != 1 || st.Nodes[0].GroupName != "宝可梦" {
+		t.Fatalf("nodes lost or groupName not backfilled: %+v", st.Nodes)
+	}
+	if len(st.TrafficHistory) != 1 || st.TrafficHistory[0].Download != 5000 || st.TrafficHistory[0].ByGroup["sub-1"].GroupName != "宝可梦" {
+		t.Fatalf("traffic history not preserved during migration: %+v", st.TrafficHistory)
+	}
+
+	// Verify traffic.json and traffic.json.bak were created with full migrated history
+	if _, err := os.Stat(trafficPath); err != nil {
+		t.Fatalf("expected traffic.json to be created during migration: %v", err)
+	}
+	if _, err := os.Stat(trafficPath + ".bak"); err != nil {
+		t.Fatalf("expected traffic.json.bak to be created during migration: %v", err)
+	}
+
+	// Verify state.json on disk is now slimmed (trafficHistory empty) while keeping config intact
+	slimRaw, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var diskState model.AppState
+	if err := json.Unmarshal(slimRaw, &diskState); err != nil {
+		t.Fatal(err)
+	}
+	if len(diskState.TrafficHistory) != 0 {
+		t.Fatalf("expected state.json trafficHistory to be stripped after migration, got %d days", len(diskState.TrafficHistory))
+	}
+	if len(diskState.Subscriptions) != 1 || len(diskState.Nodes) != 1 {
+		t.Fatalf("config damaged in slimmed state.json: %+v", diskState)
+	}
+
+	// Reload a second time to verify steady-state split loading preserves everything including Detail breakdown
+	reloaded := &Store{
+		defaultDir:    dir,
+		bootstrapPath: filepath.Join(dir, "bootstrap.json"),
+		baseDir:       dir,
+		filePath:      filePath,
+		state:         DefaultState(),
+	}
+	if err := reloaded.load(); err != nil {
+		t.Fatalf("second reload failed: %v", err)
+	}
+	bd, err := reloaded.Breakdown("this_month", "all", time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC))
+	if err != nil || bd.ProxyDownload != 4200 || bd.DirectDownload != 800 {
+		t.Fatalf("expected Detail breakdown preserved after migration reload, got err=%v bd=%+v", err, bd)
+	}
+}
+
+func TestTrafficFlushDoesNotTouchStateJson(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "hot-cold-isolation")
+	_ = os.MkdirAll(dir, 0o755)
+	filePath := filepath.Join(dir, "state.json")
+
+	s := &Store{
+		defaultDir:    dir,
+		bootstrapPath: filepath.Join(dir, "bootstrap.json"),
+		baseDir:       dir,
+		filePath:      filePath,
+		state:         DefaultState(),
+	}
+	if err := s.Update(func(st *model.AppState) {
+		st.Subscriptions = []model.Subscription{{ID: "sub-1", Name: "Airport", URL: "https://a.example/sub"}}
+		st.Nodes = []model.Node{{ID: "n1", Name: "Node1", Protocol: "vless", Server: "a.example", Port: 443, SubscriptionID: "sub-1"}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	beforeBytes, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-5 * time.Minute)
+	if err := os.Chtimes(filePath, past, past); err != nil {
+		t.Fatal(err)
+	}
+	beforeInfo, err := os.Stat(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Perform traffic writes, flushes, group reset, and full traffic reset
+	s.RecordTrafficDelta("2026-12-28", "sub-1", "Airport", 2048, 8192)
+	s.Flush()
+	s.RecordTrafficDelta("2026-12-28", "sub-2", "Backup", 512, 1024)
+	s.Flush()
+	if err := s.ResetGroupTraffic("sub-2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ResetTrafficHistory(); err != nil {
+		t.Fatal(err)
+	}
+
+	afterInfo, err := os.Stat(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterBytes, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !afterInfo.ModTime().Equal(beforeInfo.ModTime()) || !bytes.Equal(beforeBytes, afterBytes) {
+		t.Fatalf("traffic operations must never touch state.json (before mtime=%v, after mtime=%v)", beforeInfo.ModTime(), afterInfo.ModTime())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "traffic.json")); err != nil {
+		t.Fatalf("expected traffic.json to exist: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "traffic.json.bak")); err != nil {
+		t.Fatalf("expected traffic.json.bak to exist after multiple traffic flushes: %v", err)
+	}
+}
+
+func TestCorruptTrafficFileDoesNotAffectCoreConfig(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "corrupt-traffic")
+	_ = os.MkdirAll(dir, 0o755)
+	filePath := filepath.Join(dir, "state.json")
+	trafficPath := filepath.Join(dir, "traffic.json")
+
+	s := &Store{
+		defaultDir:    dir,
+		bootstrapPath: filepath.Join(dir, "bootstrap.json"),
+		baseDir:       dir,
+		filePath:      filePath,
+		state:         DefaultState(),
+	}
+	if err := s.Update(func(st *model.AppState) {
+		st.Subscriptions = []model.Subscription{{ID: "sub-1", Name: "CoreSub", URL: "https://core.example/sub"}}
+		st.Nodes = []model.Node{{ID: "n1", Name: "CoreNode", Protocol: "trojan", Server: "core.example", Port: 443, SubscriptionID: "sub-1"}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.RecordTrafficDelta("2026-12-27", "sub-1", "CoreSub", 111, 222)
+	s.Flush()
+	s.RecordTrafficDelta("2026-12-28", "sub-1", "CoreSub", 333, 444)
+	s.Flush()
+
+	// Zero-fill traffic.json (simulate sudden power loss during a 15-second traffic flush)
+	if err := os.WriteFile(trafficPath, make([]byte, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded := &Store{
+		defaultDir:    dir,
+		bootstrapPath: filepath.Join(dir, "bootstrap.json"),
+		baseDir:       dir,
+		filePath:      filePath,
+		state:         DefaultState(),
+	}
+	if err := reloaded.load(); err != nil {
+		t.Fatalf("load should recover corrupt traffic.json cleanly: %v", err)
+	}
+	st := reloaded.GetState()
+	if len(st.Subscriptions) != 1 || st.Subscriptions[0].Name != "CoreSub" || len(st.Nodes) != 1 {
+		t.Fatalf("core config must remain 100%% intact when traffic.json corrupts: %+v", st)
+	}
+	if len(st.TrafficHistory) != 1 || st.TrafficHistory[0].Date != "2026-12-27" {
+		t.Fatalf("expected traffic.json to recover from traffic.json.bak (2026-12-27), got %+v", st.TrafficHistory)
+	}
+	if reloaded.RecoveryNotice() == "" {
+		t.Fatal("expected RecoveryNotice for corrupt traffic.json")
+	}
+	if stateCorrupt, _ := filepath.Glob(filePath + ".corrupt-*"); len(stateCorrupt) != 0 {
+		t.Fatalf("state.json must not be quarantined when only traffic.json is corrupt: %v", stateCorrupt)
+	}
+	if trafficCorrupt, _ := filepath.Glob(trafficPath + ".corrupt-*"); len(trafficCorrupt) != 1 {
+		t.Fatalf("expected 1 quarantined traffic.json.corrupt-*, got %v", trafficCorrupt)
+	}
+}
+
+func TestStaggeredConfigBackupRecoveryPreservesTraffic(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "staggered-config-bak")
+	_ = os.MkdirAll(dir, 0o755)
+	filePath := filepath.Join(dir, "state.json")
+
+	s := &Store{
+		defaultDir:    dir,
+		bootstrapPath: filepath.Join(dir, "bootstrap.json"),
+		baseDir:       dir,
+		filePath:      filePath,
+		state:         DefaultState(),
+	}
+	if err := s.Update(func(st *model.AppState) {
+		st.Nodes = []model.Node{{ID: "n-staggered", Name: "StaggeredNode", Protocol: "vless", Server: "s.example", Port: 443}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(func(st *model.AppState) {
+		st.Settings.MixedPort = 7895
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.RecordTrafficDelta("2026-12-28", "ungrouped", "未分组节点", 500, 1500)
+	s.Flush()
+
+	// Corrupt BOTH state.json AND state.json.bak; staggered state.json.config.bak and traffic.json remain valid.
+	if err := os.WriteFile(filePath, make([]byte, 2048), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath+".bak", make([]byte, 2048), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded := &Store{
+		defaultDir:    dir,
+		bootstrapPath: filepath.Join(dir, "bootstrap.json"),
+		baseDir:       dir,
+		filePath:      filePath,
+		state:         DefaultState(),
+	}
+	if err := reloaded.load(); err != nil {
+		t.Fatalf("expected recovery from staggered state.json.config.bak: %v", err)
+	}
+	st := reloaded.GetState()
+	if len(st.Nodes) != 1 || st.Nodes[0].ID != "n-staggered" {
+		t.Fatalf("expected n-staggered recovered from state.json.config.bak, got %+v", st.Nodes)
+	}
+	if len(st.TrafficHistory) != 1 || st.TrafficHistory[0].Download != 1500 {
+		t.Fatalf("expected independent traffic.json preserved during config recovery, got %+v", st.TrafficHistory)
 	}
 }

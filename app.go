@@ -1748,9 +1748,7 @@ func (a *App) GetTrafficHistory() []model.DailyTrafficRecord {
 
 // ResetTrafficHistory clears stored daily traffic records.
 func (a *App) ResetTrafficHistory() error {
-	return a.store.Update(func(s *model.AppState) {
-		s.TrafficHistory = []model.DailyTrafficRecord{}
-	})
+	return a.store.ResetTrafficHistory()
 }
 
 // ResetGroupTrafficHistory clears stored traffic statistics for a single group across all days

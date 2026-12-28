@@ -15,8 +15,18 @@ import (
 	"elevenbox/internal/model"
 )
 
+const (
+	trafficSchemaVersion       = 1
+	staggeredConfigBackupDelay = 10 * time.Minute
+)
+
 type bootstrapConfig struct {
 	DataDir string `json:"dataDir"`
+}
+
+type trafficFile struct {
+	SchemaVersion  int                        `json:"schemaVersion"`
+	TrafficHistory []model.DailyTrafficRecord `json:"trafficHistory"`
 }
 
 // Store handles thread-safe persistence of ElevenBox state and custom data directory switching.
@@ -149,6 +159,18 @@ func (s *Store) backupPath() string {
 	return s.filePath + ".bak"
 }
 
+func (s *Store) staggeredBackupPath() string {
+	return s.filePath + ".config.bak"
+}
+
+func (s *Store) trafficPath() string {
+	return filepath.Join(filepath.Dir(s.filePath), "traffic.json")
+}
+
+func (s *Store) trafficBackupPath() string {
+	return s.trafficPath() + ".bak"
+}
+
 func (s *Store) BaseDir() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -203,8 +225,11 @@ func (s *Store) SwitchDataDir(newDir string, migrateData bool) (model.SwitchData
 		}, nil
 	}
 
-	// Flush current state first so old folder keeps a clean backup
-	_ = s.saveLocked()
+	// Flush current state first so old folder keeps a clean backup of both config and traffic
+	_ = s.saveConfigLocked()
+	if s.trafficDirty || len(s.state.TrafficHistory) > 0 {
+		_ = s.saveTrafficLocked()
+	}
 	s.trafficDirty = false
 
 	newStatePath := filepath.Join(absDir, "state.json")
@@ -213,23 +238,32 @@ func (s *Store) SwitchDataDir(newDir string, migrateData bool) (model.SwitchData
 	if migrateData {
 		s.baseDir = absDir
 		s.filePath = newStatePath
-		if err := s.saveLocked(); err != nil {
+		if err := s.saveConfigLocked(); err != nil {
 			s.baseDir = prevDir
 			s.filePath = filepath.Join(prevDir, "state.json")
 			return model.SwitchDataDirResult{}, fmt.Errorf("迁移数据到新目录失败: %w", err)
+		}
+		if len(s.state.TrafficHistory) > 0 {
+			if err := s.saveTrafficLocked(); err != nil {
+				s.baseDir = prevDir
+				s.filePath = filepath.Join(prevDir, "state.json")
+				return model.SwitchDataDirResult{}, fmt.Errorf("迁移流量统计到新目录失败: %w", err)
+			}
 		}
 		migrated = true
 	} else {
 		s.baseDir = absDir
 		s.filePath = newStatePath
 		// Load existing state if present in target directory, otherwise start fresh with defaults
-		if _, err := os.Stat(newStatePath); err == nil {
+		_, stateErr := os.Stat(newStatePath)
+		_, trafficErr := os.Stat(s.trafficPath())
+		if stateErr == nil || trafficErr == nil {
 			if loadErr := s.loadLocked(); loadErr != nil {
 				s.state = DefaultState()
 			}
 		} else {
 			s.state = DefaultState()
-			_ = s.saveLocked()
+			_ = s.saveConfigLocked()
 		}
 	}
 
@@ -265,52 +299,125 @@ func (s *Store) load() error {
 }
 
 func (s *Store) loadLocked() error {
+	var notices []string
+	var loaded model.AppState
+	stateMissing := false
+	rewriteConfig := false
+
 	raw, err := os.ReadFile(s.filePath)
 	if err != nil {
-		if os.IsNotExist(err) {
-			if recovered, src, ok := s.loadFromBackupLocked(); ok {
-				s.state = recovered
-				_ = s.writeStateOnlyLocked()
-				s.recoveryNotice = fmt.Sprintf("检测到主配置文件缺失，已自动从备份（%s）恢复配置", filepath.Base(src))
-				return nil
+		if !os.IsNotExist(err) {
+			return err
+		}
+		if recovered, src, ok := s.loadConfigFromBackupLocked(); ok {
+			loaded = recovered
+			rewriteConfig = true
+			notices = append(notices, fmt.Sprintf("检测到主配置文件缺失，已自动从备份（%s）恢复配置", filepath.Base(src)))
+		} else {
+			loaded = DefaultState()
+			stateMissing = true
+		}
+	} else {
+		parsed, parseErr := parseState(raw)
+		if parseErr == nil {
+			loaded = parsed
+		} else {
+			// Primary state.json is corrupted (e.g. zero-filled or truncated after sudden power loss).
+			// Quarantine it and recover automatically so the app never fails to launch.
+			quarantined := quarantineCorruptFile(s.filePath)
+			if recovered, src, ok := s.loadConfigFromBackupLocked(); ok {
+				loaded = recovered
+				rewriteConfig = true
+				if quarantined != "" {
+					notices = append(notices, fmt.Sprintf("检测到配置文件损坏（已备份至 %s），已自动从 %s 恢复配置", filepath.Base(quarantined), filepath.Base(src)))
+				} else {
+					notices = append(notices, fmt.Sprintf("检测到配置文件损坏，已自动从 %s 恢复配置", filepath.Base(src)))
+				}
+			} else {
+				loaded = DefaultState()
+				rewriteConfig = true
+				if quarantined != "" {
+					notices = append(notices, fmt.Sprintf("检测到配置文件损坏（已备份至 %s）且无可用备份，已重置为默认配置以安全启动", filepath.Base(quarantined)))
+				} else {
+					notices = append(notices, "检测到配置文件损坏且无可用备份，已重置为默认配置以安全启动")
+				}
 			}
 		}
-		return err
 	}
 
-	loaded, parseErr := parseState(raw)
-	if parseErr == nil {
-		s.state = loaded
-		return nil
-	}
-
-	// Primary state.json is corrupted (e.g. zero-filled or truncated after sudden power loss).
-	// Quarantine it and recover automatically so the app never fails to launch.
-	quarantined := s.quarantineCorruptFileLocked()
-	if recovered, src, ok := s.loadFromBackupLocked(); ok {
-		s.state = recovered
-		_ = s.writeStateOnlyLocked()
-		if quarantined != "" {
-			s.recoveryNotice = fmt.Sprintf("检测到配置文件损坏（已备份至 %s），已自动从 %s 恢复配置", filepath.Base(quarantined), filepath.Base(src))
+	legacyTraffic := loaded.TrafficHistory
+	trafficRaw, trafficErr := os.ReadFile(s.trafficPath())
+	switch {
+	case trafficErr == nil:
+		if parsedTraffic, parseErr := parseTraffic(trafficRaw); parseErr == nil {
+			loaded.TrafficHistory = parsedTraffic
+			// If a previous upgrade migration was interrupted after writing traffic.json
+			// but before stripping legacy trafficHistory from state.json, finish slimming state.json now.
+			if len(legacyTraffic) > 0 {
+				rewriteConfig = true
+			}
 		} else {
-			s.recoveryNotice = fmt.Sprintf("检测到配置文件损坏，已自动从 %s 恢复配置", filepath.Base(src))
+			quarantined := quarantineCorruptFile(s.trafficPath())
+			if recoveredTraffic, src, ok := s.loadTrafficFromBackupLocked(); ok {
+				loaded.TrafficHistory = recoveredTraffic
+				_ = s.writeTrafficOnlyLocked(loaded.TrafficHistory)
+				if quarantined != "" {
+					notices = append(notices, fmt.Sprintf("检测到流量统计文件损坏（已备份至 %s），已自动从 %s 恢复（订阅与节点未受影响）", filepath.Base(quarantined), filepath.Base(src)))
+				} else {
+					notices = append(notices, fmt.Sprintf("检测到流量统计文件损坏，已自动从 %s 恢复（订阅与节点未受影响）", filepath.Base(src)))
+				}
+			} else if len(legacyTraffic) > 0 {
+				loaded.TrafficHistory = legacyTraffic
+				_ = s.writeTrafficOnlyLocked(loaded.TrafficHistory)
+				notices = append(notices, "检测到流量统计文件损坏，已从旧版配置记录中恢复历史流量")
+			} else {
+				loaded.TrafficHistory = []model.DailyTrafficRecord{}
+				_ = s.writeTrafficOnlyLocked(loaded.TrafficHistory)
+				if quarantined != "" {
+					notices = append(notices, fmt.Sprintf("检测到流量统计文件损坏（已备份至 %s）且无可用备份，已重置流量统计（订阅与节点未受影响）", filepath.Base(quarantined)))
+				} else {
+					notices = append(notices, "检测到流量统计文件损坏且无可用备份，已重置流量统计（订阅与节点未受影响）")
+				}
+			}
 		}
-		return nil
+	case os.IsNotExist(trafficErr):
+		if recoveredTraffic, src, ok := s.loadTrafficFromBackupLocked(); ok {
+			loaded.TrafficHistory = recoveredTraffic
+			_ = s.writeTrafficOnlyLocked(loaded.TrafficHistory)
+			notices = append(notices, fmt.Sprintf("检测到流量统计文件缺失，已自动从备份（%s）恢复", filepath.Base(src)))
+		} else if len(legacyTraffic) > 0 {
+			// Seamless upgrade migration: move embedded trafficHistory out of legacy single-file state.json
+			// into traffic.json (and traffic.json.bak) first, then slim state.json only after traffic.json is safely synced.
+			loaded.TrafficHistory = legacyTraffic
+			backfillGroupNames(&loaded)
+			if migErr := s.writeTrafficWithInitialBackupLocked(loaded.TrafficHistory); migErr == nil {
+				s.state = loaded
+				_ = s.saveConfigLocked()
+				rewriteConfig = false
+			}
+		} else if stateMissing {
+			return os.ErrNotExist
+		} else {
+			loaded.TrafficHistory = []model.DailyTrafficRecord{}
+		}
+	default:
+		return trafficErr
 	}
 
-	s.state = DefaultState()
-	_ = s.writeStateOnlyLocked()
-	if quarantined != "" {
-		s.recoveryNotice = fmt.Sprintf("检测到配置文件损坏（已备份至 %s）且无可用备份，已重置为默认配置以安全启动", filepath.Base(quarantined))
-	} else {
-		s.recoveryNotice = "检测到配置文件损坏且无可用备份，已重置为默认配置以安全启动"
+	normalizeTrafficHistory(&loaded.TrafficHistory)
+	backfillGroupNames(&loaded)
+	s.state = loaded
+	s.recoveryNotice = strings.Join(notices, "；")
+
+	if rewriteConfig {
+		_ = s.writeConfigOnlyLocked()
 	}
 	return nil
 }
 
-func (s *Store) quarantineCorruptFileLocked() string {
+func quarantineCorruptFile(path string) string {
 	stamp := time.Now().Format("20060102-150405")
-	base := fmt.Sprintf("%s.corrupt-%s", s.filePath, stamp)
+	base := fmt.Sprintf("%s.corrupt-%s", path, stamp)
 	target := base
 	for i := 1; i <= 99; i++ {
 		if _, err := os.Stat(target); os.IsNotExist(err) {
@@ -318,15 +425,16 @@ func (s *Store) quarantineCorruptFileLocked() string {
 		}
 		target = fmt.Sprintf("%s-%d", base, i)
 	}
-	if err := os.Rename(s.filePath, target); err == nil {
+	if err := os.Rename(path, target); err == nil {
 		return target
 	}
 	return ""
 }
 
-func (s *Store) loadFromBackupLocked() (model.AppState, string, bool) {
+func (s *Store) loadConfigFromBackupLocked() (model.AppState, string, bool) {
 	candidates := []string{
 		s.backupPath(),
+		s.staggeredBackupPath(),
 		s.filePath + ".pre-restore.bak",
 	}
 	for _, p := range candidates {
@@ -339,6 +447,69 @@ func (s *Store) loadFromBackupLocked() (model.AppState, string, bool) {
 		}
 	}
 	return model.AppState{}, "", false
+}
+
+func (s *Store) loadTrafficFromBackupLocked() ([]model.DailyTrafficRecord, string, bool) {
+	candidates := []string{
+		s.trafficBackupPath(),
+		s.trafficPath() + ".pre-restore.bak",
+	}
+	for _, p := range candidates {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		if records, err := parseTraffic(raw); err == nil {
+			return records, p, true
+		}
+	}
+	return nil, "", false
+}
+
+func parseTraffic(raw []byte) ([]model.DailyTrafficRecord, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, errors.New("invalid traffic file: expected JSON object")
+	}
+	var tf trafficFile
+	if err := json.Unmarshal(trimmed, &tf); err != nil {
+		return nil, err
+	}
+	normalizeTrafficHistory(&tf.TrafficHistory)
+	return tf.TrafficHistory, nil
+}
+
+func normalizeTrafficHistory(history *[]model.DailyTrafficRecord) {
+	if *history == nil {
+		*history = []model.DailyTrafficRecord{}
+	}
+	for i := range *history {
+		if (*history)[i].ByGroup == nil {
+			(*history)[i].ByGroup = map[string]model.GroupTrafficBucket{}
+		}
+	}
+}
+
+func backfillGroupNames(loaded *model.AppState) {
+	subNameMap := make(map[string]string, len(loaded.Subscriptions))
+	for _, sub := range loaded.Subscriptions {
+		subNameMap[sub.ID] = sub.Name
+	}
+	for i := range loaded.Nodes {
+		if loaded.Nodes[i].SubscriptionID != "" {
+			if name, ok := subNameMap[loaded.Nodes[i].SubscriptionID]; ok && name != "" {
+				loaded.Nodes[i].GroupName = name
+			}
+		}
+	}
+	for i := range loaded.TrafficHistory {
+		for groupID, bucket := range loaded.TrafficHistory[i].ByGroup {
+			if name, ok := subNameMap[groupID]; ok && name != "" {
+				bucket.GroupName = name
+				loaded.TrafficHistory[i].ByGroup[groupID] = bucket
+			}
+		}
+	}
 }
 
 func parseState(raw []byte) (model.AppState, error) {
@@ -567,86 +738,180 @@ func (s *Store) RecordTrafficDelta(date string, groupID string, groupName string
 
 	s.trafficDirty = true
 	if time.Since(s.lastTrafficFlush) >= 15*time.Second {
-		if err := s.saveLocked(); err == nil {
+		if err := s.saveTrafficLocked(); err == nil {
 			s.lastTrafficFlush = time.Now()
 			s.trafficDirty = false
 		}
 	}
 }
 
-// Flush persists any buffered traffic statistics immediately.
+// Flush persists any buffered traffic statistics immediately to traffic.json without touching state.json.
 func (s *Store) Flush() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.trafficDirty {
 		return
 	}
-	if err := s.saveLocked(); err == nil {
+	if err := s.saveTrafficLocked(); err == nil {
 		s.lastTrafficFlush = time.Now()
 		s.trafficDirty = false
 	}
 }
 
+// ResetTrafficHistory clears all stored daily traffic statistics in traffic.json without touching state.json.
+func (s *Store) ResetTrafficHistory() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.state.TrafficHistory = []model.DailyTrafficRecord{}
+	s.trafficDirty = false
+	s.lastTrafficFlush = time.Now()
+	return s.saveTrafficLocked()
+}
+
 // ResetGroupTraffic removes a single group's traffic buckets across all days,
 // deducts its bytes from each day's total, and drops any day that becomes completely empty.
 func (s *Store) ResetGroupTraffic(groupID string) error {
-	return s.Update(func(st *model.AppState) {
-		kept := make([]model.DailyTrafficRecord, 0, len(st.TrafficHistory))
-		for _, rec := range st.TrafficHistory {
-			if bucket, ok := rec.ByGroup[groupID]; ok {
-				delete(rec.ByGroup, groupID)
-				rec.Upload -= bucket.Upload
-				if rec.Upload < 0 {
-					rec.Upload = 0
-				}
-				rec.Download -= bucket.Download
-				if rec.Download < 0 {
-					rec.Download = 0
-				}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	kept := make([]model.DailyTrafficRecord, 0, len(s.state.TrafficHistory))
+	for _, rec := range s.state.TrafficHistory {
+		if bucket, ok := rec.ByGroup[groupID]; ok {
+			delete(rec.ByGroup, groupID)
+			rec.Upload -= bucket.Upload
+			if rec.Upload < 0 {
+				rec.Upload = 0
 			}
-			if len(rec.ByGroup) == 0 && rec.Upload == 0 && rec.Download == 0 {
-				continue
+			rec.Download -= bucket.Download
+			if rec.Download < 0 {
+				rec.Download = 0
 			}
-			kept = append(kept, rec)
 		}
-		st.TrafficHistory = kept
-	})
+		if len(rec.ByGroup) == 0 && rec.Upload == 0 && rec.Download == 0 {
+			continue
+		}
+		kept = append(kept, rec)
+	}
+	s.state.TrafficHistory = kept
+	s.trafficDirty = false
+	s.lastTrafficFlush = time.Now()
+	return s.saveTrafficLocked()
 }
 
-// Update mutates the state under a write lock and persists it atomically.
+// Update mutates the state under a write lock and persists cold config to state.json atomically.
+// If TrafficHistory was also modified (or buffered traffic is dirty), traffic.json is persisted as well.
 func (s *Store) Update(fn func(*model.AppState)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	prevTraffic, _ := marshalTraffic(s.state.TrafficHistory)
 	fn(&s.state)
-	s.trafficDirty = false
-	s.lastTrafficFlush = time.Now()
-	return s.saveLocked()
+	nextTraffic, _ := marshalTraffic(s.state.TrafficHistory)
+
+	if err := s.saveConfigLocked(); err != nil {
+		return err
+	}
+	if s.trafficDirty || !bytes.Equal(prevTraffic, nextTraffic) {
+		if err := s.saveTrafficLocked(); err != nil {
+			return err
+		}
+		s.trafficDirty = false
+		s.lastTrafficFlush = time.Now()
+	}
+	return nil
 }
 
-func (s *Store) saveLocked() error {
-	s.backupCurrentFileLocked()
-	return s.writeStateOnlyLocked()
+func (s *Store) saveConfigLocked() error {
+	s.backupCurrentConfigLocked()
+	return s.writeConfigOnlyLocked()
 }
 
-func (s *Store) writeStateOnlyLocked() error {
+func (s *Store) writeConfigOnlyLocked() error {
 	s.state.BaseValues = nil
 	s.state.NodeOverrides = model.NormalizeNodeOverrides(s.state.NodeOverrides)
-	data, err := json.MarshalIndent(s.state, "", "  ")
+	cfg := s.state
+	cfg.TrafficHistory = []model.DailyTrafficRecord{}
+	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
 	return WriteAtomic(s.filePath, data)
 }
 
-func (s *Store) backupCurrentFileLocked() {
+func (s *Store) backupCurrentConfigLocked() {
 	existing, err := os.ReadFile(s.filePath)
 	if err != nil {
 		return
 	}
-	trimmed := bytes.TrimSpace(existing)
-	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+	if !isValidJSONObject(existing) {
 		return
 	}
-	_ = WriteAtomic(s.backupPath(), existing)
+	// Maintain a temporally staggered secondary backup (state.json.config.bak)
+	// so two backups are never written in the exact same millisecond window on routine updates.
+	staggeredPath := s.staggeredBackupPath()
+	bakPath := s.backupPath()
+	if info, statErr := os.Stat(staggeredPath); os.IsNotExist(statErr) {
+		if bakRaw, bakErr := os.ReadFile(bakPath); bakErr == nil && isValidJSONObject(bakRaw) {
+			_ = WriteAtomic(staggeredPath, bakRaw)
+		} else {
+			_ = WriteAtomic(staggeredPath, existing)
+		}
+	} else if statErr == nil && time.Since(info.ModTime()) >= staggeredConfigBackupDelay {
+		if bakRaw, bakErr := os.ReadFile(bakPath); bakErr == nil && isValidJSONObject(bakRaw) {
+			_ = WriteAtomic(staggeredPath, bakRaw)
+		}
+	}
+	_ = WriteAtomic(bakPath, existing)
+}
+
+func (s *Store) saveTrafficLocked() error {
+	s.backupCurrentTrafficLocked()
+	return s.writeTrafficOnlyLocked(s.state.TrafficHistory)
+}
+
+func (s *Store) writeTrafficWithInitialBackupLocked(history []model.DailyTrafficRecord) error {
+	data, err := marshalTraffic(history)
+	if err != nil {
+		return err
+	}
+	if err := WriteAtomic(s.trafficPath(), data); err != nil {
+		return err
+	}
+	_ = WriteAtomic(s.trafficBackupPath(), data)
+	return nil
+}
+
+func (s *Store) writeTrafficOnlyLocked(history []model.DailyTrafficRecord) error {
+	data, err := marshalTraffic(history)
+	if err != nil {
+		return err
+	}
+	return WriteAtomic(s.trafficPath(), data)
+}
+
+func (s *Store) backupCurrentTrafficLocked() {
+	existing, err := os.ReadFile(s.trafficPath())
+	if err != nil {
+		return
+	}
+	if !isValidJSONObject(existing) {
+		return
+	}
+	_ = WriteAtomic(s.trafficBackupPath(), existing)
+}
+
+func marshalTraffic(history []model.DailyTrafficRecord) ([]byte, error) {
+	if history == nil {
+		history = []model.DailyTrafficRecord{}
+	}
+	return json.MarshalIndent(trafficFile{
+		SchemaVersion:  trafficSchemaVersion,
+		TrafficHistory: history,
+	}, "", "  ")
+}
+
+func isValidJSONObject(raw []byte) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && trimmed[0] == '{' && json.Valid(trimmed)
 }

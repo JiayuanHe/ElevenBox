@@ -78,9 +78,27 @@ func (s *Store) Restore(next model.AppState, rulesOnly bool, expectedPath string
 	if err = json.Unmarshal(data, &checked); err != nil {
 		return "", err
 	}
+	normalizeTrafficHistory(&checked.TrafficHistory)
+
+	coldNext := checked
+	coldNext.TrafficHistory = []model.DailyTrafficRecord{}
+	coldData, err := json.MarshalIndent(coldNext, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	var trafficData []byte
+	if !rulesOnly {
+		trafficData, err = marshalTraffic(checked.TrafficHistory)
+		if err != nil {
+			return "", err
+		}
+	}
+
 	prior, err := os.ReadFile(s.filePath)
-	if os.IsNotExist(err) || s.trafficDirty {
-		prior, err = json.Marshal(s.state)
+	if os.IsNotExist(err) {
+		priorCfg := s.state
+		priorCfg.TrafficHistory = []model.DailyTrafficRecord{}
+		prior, err = json.MarshalIndent(priorCfg, "", "  ")
 	}
 	if err != nil {
 		return "", err
@@ -89,7 +107,15 @@ func (s *Store) Restore(next model.AppState, rulesOnly bool, expectedPath string
 	if err = WriteAtomic(rollback, prior); err != nil {
 		return "", err
 	}
-	if err = WriteAtomic(s.filePath, data); err != nil {
+	if !rulesOnly {
+		if priorTraffic, tErr := os.ReadFile(s.trafficPath()); tErr == nil && isValidJSONObject(priorTraffic) {
+			_ = WriteAtomic(s.trafficPath()+".pre-restore.bak", priorTraffic)
+		}
+		if err = WriteAtomic(s.trafficPath(), trafficData); err != nil {
+			return "", err
+		}
+	}
+	if err = WriteAtomic(s.filePath, coldData); err != nil {
 		return "", err
 	}
 	s.state = checked
@@ -103,7 +129,7 @@ func (s *Store) SaveHotkeys(keys model.HotkeySettings) error {
 	defer s.mu.Unlock()
 	prev := s.state.Settings.Hotkeys
 	s.state.Settings.Hotkeys = &keys
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveConfigLocked(); err != nil {
 		s.state.Settings.Hotkeys = prev
 		return err
 	}
