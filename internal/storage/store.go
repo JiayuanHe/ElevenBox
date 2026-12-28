@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ type Store struct {
 	state            model.AppState
 	lastTrafficFlush time.Time
 	trafficDirty     bool
+	recoveryNotice   string
 }
 
 // NewStore initializes the store, respecting any custom dataDir saved in bootstrap.json.
@@ -136,6 +138,17 @@ func DefaultState() model.AppState {
 	}
 }
 
+// RecoveryNotice returns a human-readable message if startup recovered from a corrupt or missing state file.
+func (s *Store) RecoveryNotice() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.recoveryNotice
+}
+
+func (s *Store) backupPath() string {
+	return s.filePath + ".bak"
+}
+
 func (s *Store) BaseDir() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -226,7 +239,7 @@ func (s *Store) SwitchDataDir(newDir string, migrateData bool) (model.SwitchData
 		_ = os.Remove(s.bootstrapPath)
 	} else {
 		bBytes, _ := json.MarshalIndent(bootstrapConfig{DataDir: absDir}, "", "  ")
-		if err := os.WriteFile(s.bootstrapPath, bBytes, 0o644); err != nil {
+		if err := WriteAtomic(s.bootstrapPath, bBytes); err != nil {
 			return model.SwitchDataDirResult{}, fmt.Errorf("保存目录引导配置失败: %w", err)
 		}
 	}
@@ -254,12 +267,89 @@ func (s *Store) load() error {
 func (s *Store) loadLocked() error {
 	raw, err := os.ReadFile(s.filePath)
 	if err != nil {
+		if os.IsNotExist(err) {
+			if recovered, src, ok := s.loadFromBackupLocked(); ok {
+				s.state = recovered
+				_ = s.writeStateOnlyLocked()
+				s.recoveryNotice = fmt.Sprintf("检测到主配置文件缺失，已自动从备份（%s）恢复配置", filepath.Base(src))
+				return nil
+			}
+		}
 		return err
 	}
 
+	loaded, parseErr := parseState(raw)
+	if parseErr == nil {
+		s.state = loaded
+		return nil
+	}
+
+	// Primary state.json is corrupted (e.g. zero-filled or truncated after sudden power loss).
+	// Quarantine it and recover automatically so the app never fails to launch.
+	quarantined := s.quarantineCorruptFileLocked()
+	if recovered, src, ok := s.loadFromBackupLocked(); ok {
+		s.state = recovered
+		_ = s.writeStateOnlyLocked()
+		if quarantined != "" {
+			s.recoveryNotice = fmt.Sprintf("检测到配置文件损坏（已备份至 %s），已自动从 %s 恢复配置", filepath.Base(quarantined), filepath.Base(src))
+		} else {
+			s.recoveryNotice = fmt.Sprintf("检测到配置文件损坏，已自动从 %s 恢复配置", filepath.Base(src))
+		}
+		return nil
+	}
+
+	s.state = DefaultState()
+	_ = s.writeStateOnlyLocked()
+	if quarantined != "" {
+		s.recoveryNotice = fmt.Sprintf("检测到配置文件损坏（已备份至 %s）且无可用备份，已重置为默认配置以安全启动", filepath.Base(quarantined))
+	} else {
+		s.recoveryNotice = "检测到配置文件损坏且无可用备份，已重置为默认配置以安全启动"
+	}
+	return nil
+}
+
+func (s *Store) quarantineCorruptFileLocked() string {
+	stamp := time.Now().Format("20060102-150405")
+	base := fmt.Sprintf("%s.corrupt-%s", s.filePath, stamp)
+	target := base
+	for i := 1; i <= 99; i++ {
+		if _, err := os.Stat(target); os.IsNotExist(err) {
+			break
+		}
+		target = fmt.Sprintf("%s-%d", base, i)
+	}
+	if err := os.Rename(s.filePath, target); err == nil {
+		return target
+	}
+	return ""
+}
+
+func (s *Store) loadFromBackupLocked() (model.AppState, string, bool) {
+	candidates := []string{
+		s.backupPath(),
+		s.filePath + ".pre-restore.bak",
+	}
+	for _, p := range candidates {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		if loaded, err := parseState(raw); err == nil {
+			return loaded, p, true
+		}
+	}
+	return model.AppState{}, "", false
+}
+
+func parseState(raw []byte) (model.AppState, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return model.AppState{}, errors.New("invalid state file: expected JSON object")
+	}
+
 	var loaded model.AppState
-	if err := json.Unmarshal(raw, &loaded); err != nil {
-		return err
+	if err := json.Unmarshal(trimmed, &loaded); err != nil {
+		return model.AppState{}, err
 	}
 	// BaseValues is a response-only projection for the node edit UI and must never persist.
 	loaded.BaseValues = nil
@@ -267,7 +357,7 @@ func (s *Store) loadLocked() error {
 
 	// Detect if newer tray/autostart booleans were absent in older state.json files
 	var rawMap map[string]any
-	_ = json.Unmarshal(raw, &rawMap)
+	_ = json.Unmarshal(trimmed, &rawMap)
 	if settingsMap, ok := rawMap["settings"].(map[string]any); ok {
 		if _, exists := settingsMap["minimizeToTray"]; !exists {
 			loaded.Settings.MinimizeToTray = true
@@ -357,8 +447,7 @@ func (s *Store) loadLocked() error {
 		}
 	}
 
-	s.state = loaded
-	return nil
+	return loaded, nil
 }
 
 // GetState returns a deep-enough copy of the current state with guaranteed non-nil slices.
@@ -536,15 +625,28 @@ func (s *Store) Update(fn func(*model.AppState)) error {
 }
 
 func (s *Store) saveLocked() error {
+	s.backupCurrentFileLocked()
+	return s.writeStateOnlyLocked()
+}
+
+func (s *Store) writeStateOnlyLocked() error {
 	s.state.BaseValues = nil
 	s.state.NodeOverrides = model.NormalizeNodeOverrides(s.state.NodeOverrides)
 	data, err := json.MarshalIndent(s.state, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmpPath := s.filePath + ".tmp"
-	if err := os.WriteFile(tmpPath, data, 0o644); err != nil {
-		return err
+	return WriteAtomic(s.filePath, data)
+}
+
+func (s *Store) backupCurrentFileLocked() {
+	existing, err := os.ReadFile(s.filePath)
+	if err != nil {
+		return
 	}
-	return os.Rename(tmpPath, s.filePath)
+	trimmed := bytes.TrimSpace(existing)
+	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+		return
+	}
+	_ = WriteAtomic(s.backupPath(), existing)
 }

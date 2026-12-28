@@ -185,3 +185,206 @@ func TestAccentColorLegacyMigration(t *testing.T) {
 		}
 	}
 }
+
+func TestSaveMaintainsBackupAndDoesNotOverwriteWithCorrupt(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "backup")
+	_ = os.MkdirAll(dir, 0o755)
+	filePath := filepath.Join(dir, "state.json")
+
+	s := &Store{
+		defaultDir:    dir,
+		bootstrapPath: filepath.Join(dir, "bootstrap.json"),
+		baseDir:       dir,
+		filePath:      filePath,
+		state:         DefaultState(),
+	}
+
+	if err := s.Update(func(st *model.AppState) {
+		st.Nodes = []model.Node{{ID: "n1", Name: "Node V1", Protocol: "trojan", Server: "v1.example.com", Port: 443}}
+	}); err != nil {
+		t.Fatalf("first update failed: %v", err)
+	}
+	if err := s.Update(func(st *model.AppState) {
+		st.Nodes = []model.Node{{ID: "n2", Name: "Node V2", Protocol: "trojan", Server: "v2.example.com", Port: 443}}
+	}); err != nil {
+		t.Fatalf("second update failed: %v", err)
+	}
+
+	bakRaw, err := os.ReadFile(filePath + ".bak")
+	if err != nil {
+		t.Fatalf("expected state.json.bak to exist after second save: %v", err)
+	}
+	bakState, err := parseState(bakRaw)
+	if err != nil {
+		t.Fatalf("expected valid backup json: %v", err)
+	}
+	if len(bakState.Nodes) != 1 || bakState.Nodes[0].ID != "n1" {
+		t.Fatalf("expected backup to hold previous state n1, got %+v", bakState.Nodes)
+	}
+
+	// Simulate primary file becoming zero-filled before another save; backup must stay intact.
+	if err := os.WriteFile(filePath, make([]byte, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(func(st *model.AppState) {
+		st.Nodes = []model.Node{{ID: "n3", Name: "Node V3", Protocol: "trojan", Server: "v3.example.com", Port: 443}}
+	}); err != nil {
+		t.Fatalf("third update failed: %v", err)
+	}
+	bakRawAfter, err := os.ReadFile(filePath + ".bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bakStateAfter, err := parseState(bakRawAfter)
+	if err != nil || len(bakStateAfter.Nodes) != 1 || bakStateAfter.Nodes[0].ID != "n1" {
+		t.Fatalf("corrupt primary must not overwrite good backup; err=%v nodes=%+v", err, bakStateAfter.Nodes)
+	}
+}
+
+func TestLoadRecoversFromNullFilledStateUsingBackup(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "recover-bak")
+	_ = os.MkdirAll(dir, 0o755)
+	filePath := filepath.Join(dir, "state.json")
+
+	s := &Store{
+		defaultDir:    dir,
+		bootstrapPath: filepath.Join(dir, "bootstrap.json"),
+		baseDir:       dir,
+		filePath:      filePath,
+		state:         DefaultState(),
+	}
+	if err := s.Update(func(st *model.AppState) {
+		st.SelectedNodeID = "n-good"
+		st.Nodes = []model.Node{{ID: "n-good", Name: "Saved Node", Protocol: "vless", Server: "good.example.com", Port: 443}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Second save rotates state into state.json.bak
+	if err := s.Update(func(st *model.AppState) {
+		st.Settings.MixedPort = 7891
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Overwrite primary state.json with 114KB of null bytes (exact power-loss symptom)
+	if err := os.WriteFile(filePath, make([]byte, 114468), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded := &Store{
+		defaultDir:    dir,
+		bootstrapPath: filepath.Join(dir, "bootstrap.json"),
+		baseDir:       dir,
+		filePath:      filePath,
+		state:         DefaultState(),
+	}
+	if err := reloaded.load(); err != nil {
+		t.Fatalf("load should recover automatically instead of failing: %v", err)
+	}
+	if got := reloaded.GetState(); len(got.Nodes) != 1 || got.Nodes[0].ID != "n-good" {
+		t.Fatalf("expected recovered node n-good, got %+v", got.Nodes)
+	}
+	if reloaded.RecoveryNotice() == "" {
+		t.Fatal("expected RecoveryNotice to be populated")
+	}
+	// Primary state.json should now be valid JSON again, and a corrupt-* quarantine file should exist.
+	if raw, err := os.ReadFile(filePath); err != nil {
+		t.Fatal(err)
+	} else if _, err := parseState(raw); err != nil {
+		t.Fatalf("expected rewritten state.json to be valid: %v", err)
+	}
+	matches, _ := filepath.Glob(filePath + ".corrupt-*")
+	if len(matches) != 1 {
+		t.Fatalf("expected 1 quarantined corrupt file, got %v", matches)
+	}
+}
+
+func TestLoadQuarantinesCorruptStateAndFallsBackToDefaultWithoutBackup(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "recover-default")
+	_ = os.MkdirAll(dir, 0o755)
+	filePath := filepath.Join(dir, "state.json")
+
+	if err := os.WriteFile(filePath, make([]byte, 1024), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded := &Store{
+		defaultDir:    dir,
+		bootstrapPath: filepath.Join(dir, "bootstrap.json"),
+		baseDir:       dir,
+		filePath:      filePath,
+		state:         DefaultState(),
+	}
+	if err := reloaded.load(); err != nil {
+		t.Fatalf("load should fall back to defaults instead of failing: %v", err)
+	}
+	if reloaded.GetState().Settings.MixedPort != 7890 {
+		t.Fatalf("expected default MixedPort 7890, got %d", reloaded.GetState().Settings.MixedPort)
+	}
+	if reloaded.RecoveryNotice() == "" {
+		t.Fatal("expected RecoveryNotice when resetting corrupt state")
+	}
+	matches, _ := filepath.Glob(filePath + ".corrupt-*")
+	if len(matches) != 1 {
+		t.Fatalf("expected 1 quarantined corrupt file, got %v", matches)
+	}
+}
+
+func TestLoadRecoversFromPreRestoreBackupWhenPrimaryAndBakCorrupt(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "recover-prerestore")
+	_ = os.MkdirAll(dir, 0o755)
+	filePath := filepath.Join(dir, "state.json")
+
+	validPre := `{"selectedNodeId":"n-pre","nodes":[{"id":"n-pre","name":"PreRestore","protocol":"trojan","server":"pre.example.com","port":443,"tls":true}],"subscriptions":[],"routing":{"mode":"rule","bypassLan":true,"bypassCn":true,"blockAds":true,"customRules":[]},"settings":{"mixedPort":7890,"clashApiPort":9090,"theme":"light"},"trafficHistory":[]}`
+	if err := os.WriteFile(filePath, []byte("{truncated"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath+".bak", make([]byte, 64), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath+".pre-restore.bak", []byte(validPre), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded := &Store{
+		defaultDir:    dir,
+		bootstrapPath: filepath.Join(dir, "bootstrap.json"),
+		baseDir:       dir,
+		filePath:      filePath,
+		state:         DefaultState(),
+	}
+	if err := reloaded.load(); err != nil {
+		t.Fatalf("expected recovery from pre-restore.bak: %v", err)
+	}
+	if got := reloaded.GetState(); len(got.Nodes) != 1 || got.Nodes[0].ID != "n-pre" {
+		t.Fatalf("expected n-pre from pre-restore.bak, got %+v", got.Nodes)
+	}
+}
+
+func TestLoadRecoversFromBackupWhenPrimaryMissing(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "recover-missing")
+	_ = os.MkdirAll(dir, 0o755)
+	filePath := filepath.Join(dir, "state.json")
+
+	validBak := `{"selectedNodeId":"n-bak","nodes":[{"id":"n-bak","name":"FromBak","protocol":"vless","server":"bak.example.com","port":443,"tls":true}],"subscriptions":[],"routing":{"mode":"rule","bypassLan":true,"bypassCn":true,"blockAds":true,"customRules":[]},"settings":{"mixedPort":7890,"clashApiPort":9090,"theme":"light"},"trafficHistory":[]}`
+	if err := os.WriteFile(filePath+".bak", []byte(validBak), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded := &Store{
+		defaultDir:    dir,
+		bootstrapPath: filepath.Join(dir, "bootstrap.json"),
+		baseDir:       dir,
+		filePath:      filePath,
+		state:         DefaultState(),
+	}
+	if err := reloaded.load(); err != nil {
+		t.Fatalf("expected recovery from state.json.bak when primary missing: %v", err)
+	}
+	if got := reloaded.GetState(); len(got.Nodes) != 1 || got.Nodes[0].ID != "n-bak" {
+		t.Fatalf("expected n-bak from backup, got %+v", got.Nodes)
+	}
+	if _, err := os.Stat(filePath); err != nil {
+		t.Fatalf("expected primary state.json to be restored on disk: %v", err)
+	}
+}

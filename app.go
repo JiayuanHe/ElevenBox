@@ -185,6 +185,9 @@ func (a *App) startup(ctx context.Context) {
 		a.runner.AddLog("info", "guard", "已恢复上次异常退出前的系统代理")
 	}
 	a.runner.AddLog("info", "app", fmt.Sprintf("ElevenBox %s 已启动，防断网护航与托盘驻留就绪", updater.CurrentVersion))
+	if notice := a.store.RecoveryNotice(); notice != "" {
+		a.runner.AddLog("warn", "storage", notice)
+	}
 	if a.justUpdated {
 		a.runner.AddLog("info", "updater", fmt.Sprintf("已成功完成在线更新，当前版本：%s", updater.CurrentVersion))
 	}

@@ -22,13 +22,15 @@ func (s *Store) Snapshot(history bool) ([]byte, error) {
 	return json.Marshal(state)
 }
 
-// WriteAtomic leaves the existing destination intact on any failure.
+// WriteAtomic writes data to a sibling temp file, fsyncs it to disk before closing,
+// and atomically replaces path, leaving the existing destination intact on any failure.
 func WriteAtomic(path string, data []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".elevenbox-*")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	tmpName := f.Name()
+	defer os.Remove(tmpName)
 	if _, err = f.Write(data); err == nil {
 		err = f.Sync()
 	}
@@ -38,7 +40,14 @@ func WriteAtomic(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), path)
+	var renameErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if renameErr = os.Rename(tmpName, path); renameErr == nil {
+			return nil
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return renameErr
 }
 
 // Restore holds the same lock as metering, settings, flush and directory
