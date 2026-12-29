@@ -42,6 +42,8 @@ func (proxySnapshot) restore(_ string) (bool, error) {
 	return err == nil, err
 }
 
+func resetStaleElevenBoxDNS() []string { return nil }
+
 func flushDNSCache() error {
 	return nil
 }

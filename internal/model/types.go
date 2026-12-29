@@ -168,26 +168,51 @@ type AppSettings struct {
 	TunEnabled         bool   `json:"tunEnabled"`
 	TunStack           string `json:"tunStack"` // gvisor, mixed, system
 	TunStrictRoute     bool   `json:"tunStrictRoute"`
-	ProxyIPv6          *bool  `json:"proxyIPv6,omitempty"` // 代理 IPv6 流量；缺省 true
-	AutoHealthCheck    bool   `json:"autoHealthCheck"`    // 防断网健康自检
-	AutoRollback       bool   `json:"autoRollback"`       // 自检失败自动回滚网络
-	AutoFailover       bool   `json:"autoFailover"`       // 运行中节点掉线自动故障转移
-	AutoSelectBest     bool   `json:"autoSelectBest"`     // 启动时自动选择延迟最低节点
-	MinimizeToTray     bool   `json:"minimizeToTray"`     // 点击关闭按钮最小化到系统托盘后台运行
-	AutoStart          bool   `json:"autoStart"`          // Windows 开机自动启动
-	AutoConnectOnStart bool   `json:"autoConnectOnStart"` // 软件启动时自动连接代理
-	AutoCheckUpdate    bool   `json:"autoCheckUpdate"`    // 启动时自动检查 GitHub 更新
-	AutoRefreshSubs    bool   `json:"autoRefreshSubs"`    // 启动/每日自动刷新远程订阅
+	ProxyIPv6          *bool  `json:"proxyIPv6,omitempty"` // 旧版代理 IPv6 开关，仅兼容读取
+	IPv6Mode           string `json:"ipv6Mode,omitempty"`  // block / proxy / off；缺省 block
+	AutoHealthCheck    bool   `json:"autoHealthCheck"`     // 防断网健康自检
+	AutoRollback       bool   `json:"autoRollback"`        // 自检失败自动回滚网络
+	AutoFailover       bool   `json:"autoFailover"`        // 运行中节点掉线自动故障转移
+	AutoSelectBest     bool   `json:"autoSelectBest"`      // 启动时自动选择延迟最低节点
+	MinimizeToTray     bool   `json:"minimizeToTray"`      // 点击关闭按钮最小化到系统托盘后台运行
+	AutoStart          bool   `json:"autoStart"`           // Windows 开机自动启动
+	AutoConnectOnStart bool   `json:"autoConnectOnStart"`  // 软件启动时自动连接代理
+	AutoCheckUpdate    bool   `json:"autoCheckUpdate"`     // 启动时自动检查 GitHub 更新
+	AutoRefreshSubs    bool   `json:"autoRefreshSubs"`     // 启动/每日自动刷新远程订阅
 	AllowLAN           bool   `json:"allowLan"`
 	CorePath           string `json:"corePath"`
 	Theme              string `json:"theme"` // system, dark, light
 	LogLevel           string `json:"logLevel"`
 }
 
-// ProxyIPv6Enabled reports whether proxied traffic may use IPv6.
-// A missing field defaults to true so upgraded state.json files stay dual-stack compatible.
+const (
+	IPv6ModeBlock = "block"
+	IPv6ModeProxy = "proxy"
+	IPv6ModeOff   = "off"
+)
+
+// NormalizeIPv6Mode converges ipv6Mode to block, proxy, or off.
+// Missing or unknown values default to block. Legacy proxyIPv6 is ignored.
+func NormalizeIPv6Mode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case IPv6ModeProxy:
+		return IPv6ModeProxy
+	case IPv6ModeOff:
+		return IPv6ModeOff
+	default:
+		return IPv6ModeBlock
+	}
+}
+
+// ResolvedIPv6Mode returns the effective IPv6 handling mode.
+func (s AppSettings) ResolvedIPv6Mode() string {
+	return NormalizeIPv6Mode(s.IPv6Mode)
+}
+
+// ProxyIPv6Enabled reports the legacy proxyIPv6 flag for compatibility reads only.
+// Runtime IPv6 behavior must use ResolvedIPv6Mode.
 func (s AppSettings) ProxyIPv6Enabled() bool {
-	return s.ProxyIPv6 == nil || *s.ProxyIPv6
+	return s.ProxyIPv6 != nil && *s.ProxyIPv6
 }
 
 // GroupTrafficBucket records traffic usage for a single subscription/group on a given day.

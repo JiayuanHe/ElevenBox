@@ -442,3 +442,28 @@ func flushDNSCache() error {
 	_ = exec.Command("killall", "-HUP", "mDNSResponder").Run()
 	return err
 }
+
+func resetStaleElevenBoxDNS() []string {
+	var actions []string
+	services, err := listEnabledNetworkServices()
+	if err != nil {
+		actions = append(actions, "检查活跃网络服务 DNS 失败: "+err.Error())
+		return actions
+	}
+	for _, svc := range selectActiveNetworkServices(services) {
+		out, getErr := exec.Command("/usr/sbin/networksetup", "-getdnsservers", svc).Output()
+		if getErr != nil {
+			actions = append(actions, "读取 "+svc+" DNS 失败: "+getErr.Error())
+			continue
+		}
+		if !dnsServersNeedElevenBoxReset(parseNetworkSetupDNSServers(string(out))) {
+			continue
+		}
+		if setErr := runNetworkSetup("-setdnsservers", svc, "Empty"); setErr != nil {
+			actions = append(actions, "重置 "+svc+" DNS 失败: "+setErr.Error())
+			continue
+		}
+		actions = append(actions, "已将 "+svc+" 的残留 ElevenBox DNS 恢复为 Empty")
+	}
+	return actions
+}

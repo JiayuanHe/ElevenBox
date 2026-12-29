@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"elevenbox/internal/config"
 	"elevenbox/internal/core/embedded"
+	"elevenbox/internal/model"
 	"elevenbox/internal/updater"
 	"encoding/json"
 	"errors"
@@ -59,6 +60,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/sysproxy/apply", s.handleSysProxyApply)
 	mux.HandleFunc("/v1/sysproxy/restore", s.handleSysProxyRestore)
 	mux.HandleFunc("/v1/sysproxy/force-clear", s.handleSysProxyForceClear)
+	mux.HandleFunc("/v1/emergency/dns", s.handleEmergencyDNS)
 	return s.authMiddleware(mux)
 }
 
@@ -231,7 +233,7 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var pid int
-	err := config.RetryTUNStart(func(forceIPv4Only bool) error {
+	startOnce := func(forceIPv4Only bool) error {
 		raw, compileErr := req.compileMode(paths, forceIPv4Only)
 		if compileErr != nil {
 			return compileErr
@@ -239,16 +241,34 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		var startErr error
 		pid, startErr = s.startCore(raw)
 		return startErr
-	}, func(msg string) {
-		s.mu.Lock()
-		s.appendLogLocked("warn", msg)
-		s.mu.Unlock()
-	})
+	}
+	var err error
+	if req.Settings.ResolvedIPv6Mode() != model.IPv6ModeOff {
+		err = config.RetryTUNStart(startOnce, func(msg string) {
+			s.mu.Lock()
+			s.appendLogLocked("warn", msg)
+			s.mu.Unlock()
+		})
+	} else {
+		err = startOnce(false)
+	}
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, StartResponse{OK: true, PID: pid})
+}
+
+func (s *Server) handleEmergencyDNS(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if err := recoverHelperDNS(); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, SysProxyResponse{OK: true})
 }
 
 func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
@@ -381,15 +401,7 @@ func (s *Server) stopCore() {
 	s.appendLogLocked("info", "Helper 正在停止 sing-box 内核")
 	s.mu.Unlock()
 
-	if cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
-	if done != nil {
-		select {
-		case <-done:
-		case <-time.After(3 * time.Second):
-		}
-	}
+	stopManagedProcess(cmd, done)
 	if wasTun {
 		time.Sleep(450 * time.Millisecond)
 	} else {

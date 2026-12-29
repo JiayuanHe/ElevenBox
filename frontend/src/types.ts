@@ -203,6 +203,7 @@ export interface AppSettings {
   tunStack: 'gvisor' | 'mixed' | 'system'
   tunStrictRoute: boolean
   proxyIPv6?: boolean
+  ipv6Mode?: 'block' | 'proxy' | 'off'
   autoHealthCheck: boolean
   autoRollback: boolean
   autoFailover: boolean

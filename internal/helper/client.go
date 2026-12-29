@@ -46,6 +46,14 @@ func (c *Client) IsAvailable() bool {
 	return err == nil
 }
 
+// AuthenticatedReachable reports whether the Helper socket answers an authenticated ping.
+// Protocol version mismatches still count as reachable so emergency stop can proceed.
+func (c *Client) AuthenticatedReachable() bool {
+	var resp PingResponse
+	err := c.doJSON(http.MethodGet, "/v1/ping", nil, &resp, 250*time.Millisecond)
+	return err == nil && resp.OK
+}
+
 // WaitReady polls Ping until the Helper service answers or timeout expires.
 func (c *Client) WaitReady(timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
@@ -139,6 +147,20 @@ func (c *Client) RestoreSystemProxy(req SysProxyRestoreRequest) error {
 			return errors.New(resp.Error)
 		}
 		return errors.New("Helper 未能还原系统代理")
+	}
+	return nil
+}
+
+func (c *Client) RecoverDNS() error {
+	var resp SysProxyResponse
+	if err := c.doJSON(http.MethodPost, "/v1/emergency/dns", SysProxyForceClearRequest{}, &resp, 12*time.Second); err != nil {
+		return err
+	}
+	if !resp.OK {
+		if resp.Error != "" {
+			return errors.New(resp.Error)
+		}
+		return errors.New("Helper 未能恢复 DNS")
 	}
 	return nil
 }

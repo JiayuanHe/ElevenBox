@@ -3,6 +3,7 @@
 package core
 
 import (
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,17 +24,22 @@ func normalizeProcPath(path string) string {
 }
 
 func terminateStaleProcess(pid int) {
-	if syscall.Kill(pid, syscall.SIGTERM) != nil {
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+		if err != syscall.ESRCH {
+			log.Printf("elevenbox: SIGTERM stale core pid %d failed: %v", pid, err)
+		}
 		return
 	}
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(2500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
 		if err := syscall.Kill(pid, 0); err == syscall.ESRCH {
 			return
 		}
 	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+		log.Printf("elevenbox: SIGKILL stale core pid %d failed: %v", pid, err)
+	}
 }
 
 // A shared executable alone does not identify an ElevenBox child.
@@ -45,6 +51,7 @@ func cleanupStaleOwnCore(corePath, configPath string) {
 	expectedConfig := normalizeProcPath(configPath)
 	out, err := exec.Command("/bin/ps", "-axww", "-o", "pid=,args=").Output()
 	if err != nil {
+		log.Printf("elevenbox: list processes for stale core cleanup failed: %v", err)
 		return
 	}
 	for _, row := range strings.Split(string(out), "\n") {
@@ -53,18 +60,8 @@ func cleanupStaleOwnCore(corePath, configPath string) {
 			continue
 		}
 		args = strings.TrimSpace(args)
-		sep := " run -c "
-		if len(args) <= len(sep) {
-			continue
-		}
-		// Normalize both sides so symlinked paths still match the live process.
-		coreEnd := strings.LastIndex(args, sep)
-		if coreEnd <= 0 {
-			continue
-		}
-		coreArg := normalizeProcPath(args[:coreEnd])
-		configArg := normalizeProcPath(args[coreEnd+len(sep):])
-		if coreArg != expectedCore || configArg != expectedConfig {
+		matched := matchHelperTunStdin(args) || matchOwnRuntimeCore(args, expectedCore, expectedConfig, normalizeProcPath)
+		if !matched {
 			continue
 		}
 		pid, err := strconv.Atoi(id)

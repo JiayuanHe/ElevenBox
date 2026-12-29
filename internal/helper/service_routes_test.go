@@ -10,9 +10,9 @@ import (
 	"elevenbox/internal/model"
 )
 
-func TestProtocolVersionIsSeven(t *testing.T) {
-	if ProtocolVersion != 7 {
-		t.Fatalf("ProtocolVersion = %d, want 7", ProtocolVersion)
+func TestProtocolVersionIsEight(t *testing.T) {
+	if ProtocolVersion != 8 {
+		t.Fatalf("ProtocolVersion = %d, want 8", ProtocolVersion)
 	}
 }
 
@@ -20,7 +20,7 @@ func TestStartRequestRejectsUnknownFields(t *testing.T) {
 	valid := []byte(`{"nodes":[{"id":"n1","protocol":"trojan","server":"example.org","port":443,"password":"x"}],"selected":"n1","routing":{"mode":"rule","customRules":[]},"settings":{"mixedPort":7890,"clashApiPort":9090,"tunEnabled":true},"secret":"` + strings.Repeat("s", 48) + `"}`)
 	var decoded StartRequest
 	if err := json.Unmarshal(valid, &decoded); err != nil {
-		t.Fatalf("valid protocol 7 payload must decode: %v", err)
+		t.Fatalf("valid protocol 8 payload must decode: %v", err)
 	}
 	raw := []byte(`{"nodes":[{"id":"n1","protocol":"trojan","server":"example.org","port":443,"password":"x"}],"selected":"n1","routing":{"mode":"rule","customRules":[]},"settings":{"mixedPort":7890,"clashApiPort":9090,"tunEnabled":true},"secret":"` + strings.Repeat("s", 48) + `","extra":true}`)
 	if err := json.Unmarshal(raw, &decoded); err == nil {

@@ -606,7 +606,7 @@ func (a *App) connect(interactive bool) (result error) {
 		})
 	}
 	var startErr error
-	if effectiveState.Settings.TunEnabled && !useHelper {
+	if effectiveState.Settings.TunEnabled && !useHelper && effectiveState.Settings.ResolvedIPv6Mode() != model.IPv6ModeOff {
 		startErr = config.RetryTUNStart(startCore, func(msg string) {
 			a.runner.AddLog("warn", "guard", msg)
 		})
@@ -1744,6 +1744,7 @@ func (a *App) UpdateSettings(settings model.AppSettings) error {
 	if settings.AutoProbeExitInfo == nil {
 		settings.AutoProbeExitInfo = prev.AutoProbeExitInfo
 	}
+	settings.IPv6Mode = model.NormalizeIPv6Mode(settings.IPv6Mode)
 
 	if prev.AutoStart != settings.AutoStart {
 		if err := network.SetAutoStart(settings.AutoStart); err != nil {
@@ -1778,7 +1779,7 @@ func (a *App) UpdateSettings(settings model.AppSettings) error {
 		prev.TunEnabled != settings.TunEnabled ||
 		prev.TunStack != settings.TunStack ||
 		prev.TunStrictRoute != settings.TunStrictRoute ||
-		prev.ProxyIPv6Enabled() != settings.ProxyIPv6Enabled() ||
+		prev.ResolvedIPv6Mode() != settings.ResolvedIPv6Mode() ||
 		prev.AllowLAN != settings.AllowLAN ||
 		prev.CorePath != settings.CorePath ||
 		prev.LogLevel != settings.LogLevel
@@ -1809,6 +1810,13 @@ func (a *App) EmergencyNetworkRecover() model.EmergencyResult {
 	a.clearActiveLocked()
 	a.mu.Unlock()
 	res := a.guard.EmergencyRecover()
+	if a.helperClient != nil && a.helperClient.AuthenticatedReachable() {
+		if err := a.helperClient.RecoverDNS(); err != nil {
+			res.Actions = append(res.Actions, "Helper 刷新 DNS 失败: "+err.Error())
+		} else {
+			res.Actions = append(res.Actions, "Helper 已以管理员权限刷新 DNS 缓存")
+		}
+	}
 	if res.Success {
 		a.recordProxy(nil)
 	} else {

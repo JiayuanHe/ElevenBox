@@ -392,15 +392,15 @@ func (r *Runner) watchHelper(client *helper.Client, stopCh chan struct{}, lastSe
 
 // CleanupOrphans terminates any orphaned ElevenBox sing-box processes (used by emergency recovery).
 func (r *Runner) CleanupOrphans(customCorePath string) {
+	r.mu.RLock()
+	hc := r.helperClient
+	cfgPath := filepath.Join(r.baseDir, "runtime-sing-box.json")
+	r.mu.RUnlock()
 	if corePath, ok := r.ResolveCorePath(customCorePath); ok {
-		r.mu.RLock()
-		hc := r.helperClient
-		cfgPath := filepath.Join(r.baseDir, "runtime-sing-box.json")
-		r.mu.RUnlock()
 		cleanupStaleOwnCore(corePath, cfgPath)
-		if hc != nil && hc.IsAvailable() {
-			_ = hc.Stop()
-		}
+	}
+	if hc != nil && hc.AuthenticatedReachable() {
+		_ = hc.Stop()
 	}
 }
 
@@ -444,15 +444,7 @@ func (r *Runner) Stop() error {
 		return nil
 	}
 
-	if cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
-	if done != nil {
-		select {
-		case <-done:
-		case <-time.After(3 * time.Second):
-		}
-	}
+	stopManagedProcess(cmd, done)
 	// Give Windows Wintun driver a short grace window to destroy the virtual interface cleanly
 	if wasTun {
 		time.Sleep(450 * time.Millisecond)

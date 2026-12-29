@@ -461,22 +461,26 @@ export function SettingsView({
           />
         </label>
 
-        <label className="eb-set-row cursor-pointer">
-          <div>
+        <label className="eb-set-row cursor-pointer" style={{ flexWrap: 'nowrap' }}>
+          <div style={{ minWidth: 0, flex: 1 }}>
             <div className="text-[13px] font-medium" style={{ color: 'var(--eb-ink)' }}>
-              代理 IPv6 流量
+              IPv6 处理模式
             </div>
             <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--eb-ink-sub)' }}>
-              默认开启以兼容纯 IPv6 节点；关闭后代理流量仅走 IPv4，仍会防止本机 IPv6 泄漏
+              默认接管并拦截 IPv6 以防 GPT 地区报错且兼容纯 IPv4 节点；有纯 IPv6 节点可选双栈代理
             </div>
           </div>
-          <input
-            type="checkbox"
-            checked={settings.proxyIPv6 !== false}
-            onChange={(e) => patch({ proxyIPv6: e.target.checked })}
-            className="eb-switch-input"
-            aria-label="代理 IPv6 流量"
-          />
+          <select
+            value={settings.ipv6Mode === 'proxy' || settings.ipv6Mode === 'off' ? settings.ipv6Mode : 'block'}
+            onChange={(e) => patch({ ipv6Mode: e.target.value as AppSettings['ipv6Mode'] })}
+            className="eb-sel"
+            style={{ height: '32px', flexShrink: 0, maxWidth: '100%' }}
+            aria-label="IPv6 处理模式"
+          >
+            <option value="block">防泄漏 · 仅走 IPv4（推荐）</option>
+            <option value="proxy">双栈代理（支持纯 IPv6 节点）</option>
+            <option value="off">关闭接管（纯 IPv4 兼容）</option>
+          </select>
         </label>
 
         <label className="eb-set-row cursor-pointer">

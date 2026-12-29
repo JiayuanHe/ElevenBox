@@ -131,7 +131,7 @@ func DefaultState() model.AppState {
 			TunEnabled:         false,
 			TunStack:           "gvisor",
 			TunStrictRoute:     false,
-			ProxyIPv6:          boolPtr(true),
+			IPv6Mode:           model.IPv6ModeBlock,
 			AutoHealthCheck:    true,
 			AutoRollback:       true,
 			AutoFailover:       true,
@@ -559,9 +559,7 @@ func parseState(raw []byte) (model.AppState, error) {
 	if loaded.Settings.AutoProbeExitInfo == nil {
 		loaded.Settings.AutoProbeExitInfo = def.Settings.AutoProbeExitInfo
 	}
-	if loaded.Settings.ProxyIPv6 == nil {
-		loaded.Settings.ProxyIPv6 = def.Settings.ProxyIPv6
-	}
+	loaded.Settings.IPv6Mode = model.NormalizeIPv6Mode(loaded.Settings.IPv6Mode)
 	if loaded.Settings.MixedPort == 0 {
 		loaded.Settings.MixedPort = def.Settings.MixedPort
 	}

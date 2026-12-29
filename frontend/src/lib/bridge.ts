@@ -254,6 +254,7 @@ const mockState: AppState = {
     tunStack: 'gvisor',
     tunStrictRoute: false,
     proxyIPv6: true,
+    ipv6Mode: 'block',
     autoHealthCheck: true,
     autoRollback: true,
     autoFailover: true,
@@ -1155,7 +1156,7 @@ export const bridge = {
   async getAppVersion(): Promise<string> {
     const app = getWailsApp()
     if (app) return app.GetAppVersion()
-    return 'v0.5.14'
+    return 'v0.5.15'
   },
 
   async getUpdateProgress(): Promise<UpdateProgress> {

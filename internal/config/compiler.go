@@ -249,7 +249,8 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 		octet := int(randBytes[2]%200) + 10
 		tunAddr := fmt.Sprintf("172.23.%d.1/30", octet)
 		tunAddrs := []string{tunAddr}
-		if !opts.ForceTunIPv4Only {
+		ipv6Mode := state.Settings.ResolvedIPv6Mode()
+		if !opts.ForceTunIPv4Only && ipv6Mode != model.IPv6ModeOff {
 			tunAddrs = append(tunAddrs, tunIPv6ULA(randBytes))
 		}
 
@@ -302,8 +303,18 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 	// Custom direct DNS stays above service routes. Custom proxy DNS sits below them
 	// so factory openai.com / github.com proxy rules cannot steal a bound scene.
 	dnsRules = append(dnsRules, compileCustomDNSRules(state.Routing.CustomRules, model.RuleActionDirect)...)
-	if !state.Settings.ProxyIPv6Enabled() {
+	ipv6Mode := state.Settings.ResolvedIPv6Mode()
+	blockIPv6 := ipv6Mode == model.IPv6ModeBlock
+	if blockIPv6 {
 		dnsRules = append(dnsRules, compileProxyAAAAEmptyRules(state)...)
+		if state.Settings.TunEnabled {
+			dnsRules = append(dnsRules, map[string]any{
+				"inbound":       []string{"tun-in"},
+				"query_type":    []string{"AAAA"},
+				"server":        "dns-empty",
+				"disable_cache": true,
+			})
+		}
 	}
 	dnsRules = append(dnsRules, compileServiceRouteDNSRules(state)...)
 	dnsRules = append(dnsRules, compileCustomDNSRules(state.Routing.CustomRules, model.RuleActionProxy)...)
@@ -312,7 +323,6 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 
 	// The fallback for rule mode must be independent of the initial mode.
 	isRuleDefaultDirect := state.Routing.RuleFinalAction == "direct"
-	proxyIPv6 := state.Settings.ProxyIPv6Enabled()
 
 	if state.Routing.BypassCN && !isRuleDefaultDirect {
 		if hasGeositeCN {
@@ -326,11 +336,11 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 			"server":        "dns-direct",
 		})
 	}
-	if !proxyIPv6 && !isRuleDefaultDirect {
+	if blockIPv6 {
 		dnsRules = append(dnsRules, map[string]any{
-			"query_type": []string{"AAAA"},
-			"action":     "predefined",
-			"rcode":      "NOERROR",
+			"query_type":    []string{"AAAA"},
+			"server":        "dns-empty",
+			"disable_cache": true,
 		})
 	}
 
@@ -340,13 +350,15 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 		directDNSAddr = "https://223.5.5.5/dns-query"
 	}
 
-	remoteDNS := map[string]any{
-		"tag":     "dns-remote",
-		"address": "https://1.1.1.1/dns-query",
-		"detour":  "proxy",
+	dnsStrategy := "prefer_ipv4"
+	if blockIPv6 {
+		dnsStrategy = "ipv4_only"
 	}
-	if !proxyIPv6 {
-		remoteDNS["strategy"] = "ipv4_only"
+	remoteDNS := map[string]any{
+		"tag":      "dns-remote",
+		"address":  "https://1.1.1.1/dns-query",
+		"detour":   "proxy",
+		"strategy": dnsStrategy,
 	}
 	dnsServers := []map[string]any{
 		remoteDNS,
@@ -354,15 +366,21 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 			"tag":      "dns-direct",
 			"address":  directDNSAddr,
 			"detour":   "direct",
-			"strategy": "prefer_ipv4",
+			"strategy": dnsStrategy,
 		},
 	}
 	dnsServers = append(dnsServers, compileServiceRouteDNSServers(state)...)
+	if blockIPv6 {
+		dnsServers = append(dnsServers, map[string]any{
+			"tag":     "dns-empty",
+			"address": "rcode://success",
+		})
+	}
 	dnsConfig := map[string]any{
 		"servers":  dnsServers,
 		"rules":    dnsRules,
 		"final":    "dns-remote",
-		"strategy": "prefer_ipv4",
+		"strategy": dnsStrategy,
 	}
 	if isRuleDefaultDirect {
 		dnsConfig["final"] = "dns-direct"
@@ -431,6 +449,14 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 
 	// Direct and block custom rules stay highest so a scene domain can still be forced direct or rejected.
 	routeRules = append(routeRules, compileCustomRouteRules(state.Routing.CustomRules, model.RuleActionDirect, model.RuleActionBlock)...)
+
+	// Block mode rejects remaining IPv6 literals after LAN / direct exclusions so proxy IPv6 cannot leak.
+	if blockIPv6 {
+		routeRules = append(routeRules, map[string]any{
+			"ip_version": 6,
+			"action":     "reject",
+		})
+	}
 
 	sceneOutbounds := compileServiceRouteSelectors(state, selectorTags)
 	routeRules = append(routeRules, compileServiceRouteRules(state)...)
@@ -795,8 +821,10 @@ func compileServiceRouteDNSServers(state model.AppState) []map[string]any {
 			"address": "https://1.1.1.1/dns-query",
 			"detour":  ServiceSceneTag(preset.ID),
 		}
-		if !state.Settings.ProxyIPv6Enabled() {
+		if state.Settings.ResolvedIPv6Mode() == model.IPv6ModeBlock {
 			server["strategy"] = "ipv4_only"
+		} else {
+			server["strategy"] = "prefer_ipv4"
 		}
 		servers = append(servers, server)
 	}
@@ -1117,9 +1145,9 @@ func compileProxyAAAAEmptyRules(state model.AppState) []map[string]any {
 	var rules []map[string]any
 	emptyAAAA := func(match map[string]any) map[string]any {
 		rule := map[string]any{
-			"query_type": []string{"AAAA"},
-			"action":     "predefined",
-			"rcode":      "NOERROR",
+			"query_type":    []string{"AAAA"},
+			"server":        "dns-empty",
+			"disable_cache": true,
 		}
 		for key, value := range match {
 			rule[key] = value

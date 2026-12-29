@@ -214,6 +214,10 @@ func (g *Guard) EmergencyRecover() model.EmergencyResult {
 		actions = append(actions, "已强制关闭系统代理并恢复直连")
 	}
 
+	if runtime.GOOS == "darwin" {
+		actions = append(actions, resetStaleElevenBoxDNS()...)
+	}
+
 	if err := flushDNSCache(); err != nil {
 		actions = append(actions, fmt.Sprintf("刷新 DNS 缓存提示: %v", err))
 	} else {

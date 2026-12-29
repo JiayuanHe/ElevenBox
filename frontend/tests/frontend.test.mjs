@@ -1725,15 +1725,19 @@ test('v0.5.13 实时诊断出站链显示服务名和节点名且无裸 node-nod
   assert.equal(ui.text().includes('node-node-'), false, '详情抽屉仍出现裸 node-node-')
 })
 
-test('v0.5.14 设置页代理 IPv6 开关默认开启且文案完整', async t => {
+test('v0.5.15 设置页 IPv6 处理模式默认防泄漏且文案完整', async t => {
   const ui = await mount(t)
   await ui.click('安全与设置')
-  await until(() => ui.text().includes('代理 IPv6 流量'), '设置页未显示代理 IPv6 流量')
-  assert.ok(ui.text().includes('默认开启以兼容纯 IPv6 节点；关闭后代理流量仅走 IPv4，仍会防止本机 IPv6 泄漏'), '副标题不完整')
-  const toggle = ui.doc.querySelector('input[aria-label="代理 IPv6 流量"]')
-  assert.ok(toggle, '未找到代理 IPv6 流量开关')
-  assert.equal(toggle.checked, true, '代理 IPv6 流量默认应为开启')
-  assert.equal(toggle.className.includes('eb-switch-input'), true, '开关样式未对齐标准滑动开关')
+  await until(() => ui.text().includes('IPv6 处理模式'), '设置页未显示 IPv6 处理模式')
+  assert.ok(ui.text().includes('默认接管并拦截 IPv6 以防 GPT 地区报错且兼容纯 IPv4 节点；有纯 IPv6 节点可选双栈代理'), '副标题不完整')
+  const select = ui.doc.querySelector('select[aria-label="IPv6 处理模式"]')
+  assert.ok(select, '未找到 IPv6 处理模式下拉')
+  assert.equal(select.value, 'block', 'IPv6 处理模式默认应为 block')
+  assert.equal(select.className.includes('eb-sel'), true, '下拉样式未对齐 TUN 协议栈模式')
+  const labels = [...select.options].map(opt => opt.textContent)
+  assert.equal(labels.includes('防泄漏 · 仅走 IPv4（推荐）'), true, '缺少 block 选项文案')
+  assert.equal(labels.includes('双栈代理（支持纯 IPv6 节点）'), true, '缺少 proxy 选项文案')
+  assert.equal(labels.includes('关闭接管（纯 IPv4 兼容）'), true, '缺少 off 选项文案')
 })
 
 test('v0.5.14 默认节点出站链方向为 默认节点 → 节点名', async t => {

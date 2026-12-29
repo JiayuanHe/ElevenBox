@@ -4,6 +4,17 @@
 - **状态**：已与老码对齐定稿，作为编码与验收唯一契约（后续任何变更须留痕并双方确认）
 - **兼容性原则**：所有新增字段均为可选或带安全默认值；不删除、不破坏 v0.4.9 已有 Wails 方法签名；旧版 `state.json` 必须无损迁移读取；**新增 UI/前端设置字段严禁透传至严格解码的 Helper 请求**（`internal/helper/server.go:222`，`StartRequest.UnmarshalJSON` 见 `internal/helper/protocol.go:186`）。
 
+### 变更记录（v0.5.15 · 2026-12-29）
+- `AppSettings` 新增可选字段 `ipv6Mode`（`omitempty`），取值 `block` / `proxy` / `off`。缺省或旧配置没有 `ipv6Mode` 时必须视为 `block`。旧字段 `proxyIPv6` 仅保留反序列化兼容，不得再把 `proxyIPv6=true` 当成默认双栈代理。
+- `block`（防泄漏 · 仅走 IPv4（推荐））：`tun-in` 保持双栈 IPv4 + IPv6 ULA，`auto_route: true`，`route_exclude_address` 保留原 IPv4 排除段以及 `fe80::/10`、`ff00::/8`。`dns-remote`、全部 `dns-scene-*`、`dns-direct` 使用 `strategy: ipv4_only`。`dns.servers` 增加 `{"tag":"dns-empty","address":"rcode://success"}`，经 TUN 的 AAAA 查询指向 `dns-empty` 且 `disable_cache: true`。国内直连 A 查询仍走 `dns-direct`。`route.rules` 在 `bypassLan` 与 direct 规则之后，对剩余 IPv6 目标使用 `action: reject`。生成配置不得再出现 sing-box 1.12+ 的 `action: predefined`。
+- `proxy`（双栈代理（支持纯 IPv6 节点））：`tun-in` 双栈接管 IPv6 ULA；DNS 保持 `prefer_ipv4`，不强杀 AAAA；首位路由仍是 `sniff`。
+- `off`（关闭接管（纯 IPv4 兼容））：`tun-in.address` 仅保留 IPv4 `172.23.<octet>.1/30`，不含 IPv6 ULA。
+- `block` 与 `proxy` 模式下，宿主禁用 IPv6 导致双栈 TUN 启动失败时，本地启动与 Helper 启动仍走 `RetryTUNStart`，降级纯 IPv4 重试一次。默认 TUN stack 仍为 `gvisor`。
+- 设置页将「代理 IPv6 流量」开关改为「IPv6 处理模式」下拉。已连接时切换该模式按现有设置变更路径重连生效。
+- Helper `ProtocolVersion` 从 7 升到 8。`legacySettings` 必须能解析 `ipv6Mode` 与旧 `proxyIPv6`。`DisallowUnknownFields` 保持不变，未知字段仍拒绝。
+- macOS 停止 sing-box / elevenbox-tun 时先 `SIGTERM`，最多等待 2.5 秒，超时再 `SIGKILL`。Windows 停止路径保持原样。急救 `CleanupOrphans` 在 Helper socket 可连且鉴权通过时，即使 `ProtocolVersion` 不匹配也要调用 `/v1/stop`。`cleanupStaleOwnCore` 同时识别残留的 `elevenbox-tun run -c stdin`。
+- macOS 网络急救检查活跃网络服务 DNS，若包含 ElevenBox TUN 私有段 `172.23.*` 或 `fdfe:dcba:9876:*`，则 `networksetup -setdnsservers <svc> Empty`。Helper 以 root 可用时再执行 `dscacheutil -flushcache` 与 `killall -HUP mDNSResponder`，参数直传，不拼接 shell。
+
 ### 变更记录（v0.5.14 · 2026-12-29）
 - `AppSettings` 新增可选字段 `proxyIPv6`。缺省或 `state.json` 无该字段时必须视为 `true`（开启），不得落成 Go 零值 `false`。设置页提供「代理 IPv6 流量」开关，默认开启。
 - 开启时：`dns-remote`、全部 `dns-scene-*` 与 `dns-direct` 保持 `prefer_ipv4`，不强杀 AAAA；依赖首位 `action: "sniff"` 透传域名，兼容纯 IPv4、纯 IPv6 与双栈节点。

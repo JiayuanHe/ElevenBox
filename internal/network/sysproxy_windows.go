@@ -164,6 +164,8 @@ func proxyServerMatches(current, expected string) bool {
 	return matched
 }
 
+func resetStaleElevenBoxDNS() []string { return nil }
+
 func flushDNSCache() error {
 	cmd := exec.Command("ipconfig", "/flushdns")
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}

@@ -10,14 +10,17 @@ import (
 	"elevenbox/internal/storage"
 )
 
-func compileIPv6State(t *testing.T, proxyIPv6 *bool, forceIPv4Only bool) map[string]any {
+func compileIPv6State(t *testing.T, mode string, forceIPv4Only bool) map[string]any {
 	t.Helper()
 	st := storage.DefaultState()
 	st.Settings.TunEnabled = true
-	st.Settings.ProxyIPv6 = proxyIPv6
+	st.Settings.IPv6Mode = mode
 	st.Routing.ServiceRoutes = []model.ServiceRouteRule{{
 		ServiceID: "chatgpt", NodeID: "n-ai", NodeName: "AI 专线", Enabled: true,
 	}}
+	st.Routing.CustomRules = append(st.Routing.CustomRules, model.RoutingRule{
+		ID: "rule-custom-proxy", Enabled: true, MatchType: model.RuleMatchDomainSuffix, Value: "example.net", Action: model.RuleActionProxy,
+	})
 	st.Nodes = []model.Node{
 		{ID: "n-default", Name: "默认", Protocol: "trojan", Server: "default.example", Port: 443, Password: "x"},
 		{ID: "n-ai", Name: "AI 专线", Protocol: "trojan", Server: "ai.example", Port: 443, Password: "x"},
@@ -25,6 +28,9 @@ func compileIPv6State(t *testing.T, proxyIPv6 *bool, forceIPv4Only bool) map[str
 	raw, err := CompileSingBoxWithOptions(st, st.Nodes[0], CompileOptions{ForceTunIPv4Only: forceIPv4Only})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"action": "predefined"`) || strings.Contains(string(raw), `"predefined"`) {
+		t.Fatalf("compiled config must not contain predefined DNS action: %s", raw)
 	}
 	var parsed map[string]any
 	if err := json.Unmarshal(raw, &parsed); err != nil {
@@ -70,6 +76,18 @@ func dnsRules(parsed map[string]any) []map[string]any {
 	return out
 }
 
+func routeRules(parsed map[string]any) []map[string]any {
+	route, _ := parsed["route"].(map[string]any)
+	raw, _ := route["rules"].([]any)
+	out := make([]map[string]any, 0, len(raw))
+	for _, item := range raw {
+		if rule, ok := item.(map[string]any); ok {
+			out = append(out, rule)
+		}
+	}
+	return out
+}
+
 func asStrings(v any) []string {
 	raw, _ := v.([]any)
 	out := make([]string, 0, len(raw))
@@ -99,62 +117,48 @@ func hasULA(addrs []string) bool {
 	return false
 }
 
-func TestCompileTUNDualStackRegardlessOfProxyIPv6(t *testing.T) {
-	on := true
-	off := false
-	for _, flag := range []*bool{nil, &on, &off} {
-		parsed := compileIPv6State(t, flag, false)
-		in := tunInbound(t, parsed)
-		addrs := asStrings(in["address"])
-		if len(addrs) != 2 || !hasULA(addrs) {
-			t.Fatalf("proxyIPv6=%v TUN address = %v, want IPv4 + ULA", flag, addrs)
-		}
-		if in["auto_route"] != true {
-			t.Fatalf("auto_route = %v", in["auto_route"])
-		}
-		excludes := asStrings(in["route_exclude_address"])
-		for _, want := range []string{"10.0.0.0/8", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", "ff00::/8"} {
-			if !containsStr(excludes, want) {
-				t.Fatalf("missing route_exclude_address %s in %v", want, excludes)
-			}
-		}
-		if in["stack"] != "gvisor" {
-			t.Fatalf("default TUN stack changed: %v", in["stack"])
-		}
-	}
-}
-
-func TestCompileProxyIPv6OnKeepsPreferIPv4WithoutAAAAKill(t *testing.T) {
-	on := true
-	parsed := compileIPv6State(t, &on, false)
-	dns, _ := parsed["dns"].(map[string]any)
-	if dns["strategy"] != "prefer_ipv4" {
-		t.Fatalf("dns.strategy = %v", dns["strategy"])
-	}
+func hasDNSEmpty(parsed map[string]any) bool {
 	for _, server := range dnsServers(parsed) {
-		tag, _ := server["tag"].(string)
-		if tag == "dns-remote" || tag == "dns-direct" || strings.HasPrefix(tag, "dns-scene-") {
-			if strategy, ok := server["strategy"]; ok && strategy == "ipv4_only" {
-				t.Fatalf("%s must not force ipv4_only when proxy IPv6 is on: %+v", tag, server)
-			}
-		}
-		if tag == "dns-direct" && server["strategy"] != "prefer_ipv4" {
-			t.Fatalf("dns-direct strategy = %v", server["strategy"])
+		if server["tag"] == "dns-empty" && server["address"] == "rcode://success" {
+			return true
 		}
 	}
-	for _, rule := range dnsRules(parsed) {
-		if rule["action"] == "predefined" && rule["rcode"] == "NOERROR" {
-			t.Fatalf("proxy IPv6 on must not install AAAA empty answers: %+v", rule)
-		}
+	return false
+}
+
+func TestMissingIPv6ModeDefaultsBlockCompile(t *testing.T) {
+	parsed := compileIPv6State(t, "", false)
+	in := tunInbound(t, parsed)
+	addrs := asStrings(in["address"])
+	if len(addrs) != 2 || !hasULA(addrs) {
+		t.Fatalf("default block TUN address = %v, want IPv4 + ULA", addrs)
+	}
+	if !hasDNSEmpty(parsed) {
+		t.Fatal("default block mode must install dns-empty rcode://success")
 	}
 }
 
-func TestCompileProxyIPv6OffKeepsTUNULAAndBlocksProxyAAAA(t *testing.T) {
-	off := false
-	parsed := compileIPv6State(t, &off, false)
+func TestCompileIPv6ModeBlockKeepsDualStackAndEmptyAAAA(t *testing.T) {
+	parsed := compileIPv6State(t, model.IPv6ModeBlock, false)
 	in := tunInbound(t, parsed)
-	if !hasULA(asStrings(in["address"])) {
-		t.Fatalf("closing proxy IPv6 must keep TUN IPv6 ULA: %v", in["address"])
+	addrs := asStrings(in["address"])
+	if len(addrs) != 2 || !hasULA(addrs) {
+		t.Fatalf("block TUN address = %v", addrs)
+	}
+	if in["auto_route"] != true {
+		t.Fatalf("auto_route = %v", in["auto_route"])
+	}
+	excludes := asStrings(in["route_exclude_address"])
+	for _, want := range []string{"10.0.0.0/8", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", "ff00::/8"} {
+		if !containsStr(excludes, want) {
+			t.Fatalf("missing route_exclude_address %s in %v", want, excludes)
+		}
+	}
+	if in["stack"] != "gvisor" {
+		t.Fatalf("default TUN stack changed: %v", in["stack"])
+	}
+	if !hasDNSEmpty(parsed) {
+		t.Fatal("block mode must install dns-empty")
 	}
 
 	foundRemote, foundDirect, foundScene := false, false, false
@@ -167,7 +171,7 @@ func TestCompileProxyIPv6OffKeepsTUNULAAndBlocksProxyAAAA(t *testing.T) {
 			}
 		case "dns-direct":
 			foundDirect = true
-			if server["strategy"] != "prefer_ipv4" {
+			if server["strategy"] != "ipv4_only" {
 				t.Fatalf("dns-direct strategy = %v", server["strategy"])
 			}
 		case "dns-scene-chatgpt":
@@ -181,18 +185,21 @@ func TestCompileProxyIPv6OffKeepsTUNULAAndBlocksProxyAAAA(t *testing.T) {
 		t.Fatalf("missing DNS servers remote=%v direct=%v scene=%v", foundRemote, foundDirect, foundScene)
 	}
 
-	foundSceneAAAA, foundCatchAllAAAA, foundCNDirect := false, false, false
+	foundSceneAAAA, foundCatchAllAAAA, foundTUNA, foundCNDirect := false, false, false, false
 	for _, rule := range dnsRules(parsed) {
 		qtypes := asStrings(rule["query_type"])
-		if containsStr(qtypes, "AAAA") && rule["action"] == "predefined" && rule["rcode"] == "NOERROR" {
+		if containsStr(qtypes, "AAAA") && rule["server"] == "dns-empty" {
+			if rule["disable_cache"] != true {
+				t.Fatalf("AAAA empty rule must disable cache: %+v", rule)
+			}
 			if containsStr(asStrings(rule["domain_suffix"]), "chatgpt.com") {
 				foundSceneAAAA = true
 			}
-			if rule["domain_suffix"] == nil && rule["domain"] == nil && rule["rule_set"] == nil {
-				foundCatchAllAAAA = true
+			if containsStr(asStrings(rule["inbound"]), "tun-in") {
+				foundTUNA = true
 			}
-			if rule["rcode"] == "REFUSED" {
-				t.Fatal("AAAA empty answer must not use REFUSED")
+			if rule["domain_suffix"] == nil && rule["domain"] == nil && rule["rule_set"] == nil && rule["inbound"] == nil {
+				foundCatchAllAAAA = true
 			}
 		}
 		if containsStr(asStrings(rule["domain_suffix"]), "baidu.com") && rule["server"] == "dns-direct" {
@@ -200,18 +207,95 @@ func TestCompileProxyIPv6OffKeepsTUNULAAndBlocksProxyAAAA(t *testing.T) {
 		}
 	}
 	if !foundSceneAAAA {
-		t.Fatal("proxy IPv6 off must return predefined NOERROR for chatgpt AAAA")
+		t.Fatal("block mode must send chatgpt AAAA to dns-empty")
+	}
+	if !foundTUNA {
+		t.Fatal("block mode must send TUN AAAA queries to dns-empty")
 	}
 	if !foundCatchAllAAAA {
-		t.Fatal("proxy IPv6 off must return predefined NOERROR for remaining proxy AAAA")
+		t.Fatal("block mode must send remaining AAAA queries to dns-empty")
 	}
 	if !foundCNDirect {
 		t.Fatal("domestic direct DNS must stay on dns-direct")
 	}
+
+	rules := routeRules(parsed)
+	if len(rules) == 0 || rules[0]["action"] != "sniff" {
+		t.Fatalf("first route rule must stay sniff: %+v", rules)
+	}
+	lanIdx, directIdx, rejectIdx := -1, -1, -1
+	for i, rule := range rules {
+		if rule["ip_is_private"] == true && rule["outbound"] == "direct" {
+			lanIdx = i
+		}
+		if rule["clash_mode"] == "direct" && rule["outbound"] == "direct" {
+			directIdx = i
+		}
+		if rule["ip_version"] == float64(6) && rule["action"] == "reject" {
+			rejectIdx = i
+		}
+	}
+	if lanIdx < 0 || directIdx < 0 || rejectIdx < 0 {
+		t.Fatalf("missing LAN/direct/IPv6 reject rules lan=%d direct=%d reject=%d", lanIdx, directIdx, rejectIdx)
+	}
+	if rejectIdx < lanIdx || rejectIdx < directIdx {
+		t.Fatalf("IPv6 reject must sit after bypassLan/direct, lan=%d direct=%d reject=%d", lanIdx, directIdx, rejectIdx)
+	}
+}
+
+func TestCompileIPv6ModeProxyKeepsPreferIPv4WithoutAAAAKill(t *testing.T) {
+	parsed := compileIPv6State(t, model.IPv6ModeProxy, false)
+	in := tunInbound(t, parsed)
+	if !hasULA(asStrings(in["address"])) {
+		t.Fatalf("proxy mode must keep TUN IPv6 ULA: %v", in["address"])
+	}
+	if hasDNSEmpty(parsed) {
+		t.Fatal("proxy mode must not install dns-empty")
+	}
+	dns, _ := parsed["dns"].(map[string]any)
+	if dns["strategy"] != "prefer_ipv4" {
+		t.Fatalf("dns.strategy = %v", dns["strategy"])
+	}
+	for _, server := range dnsServers(parsed) {
+		tag, _ := server["tag"].(string)
+		if tag == "dns-remote" || tag == "dns-direct" || strings.HasPrefix(tag, "dns-scene-") {
+			if server["strategy"] != "prefer_ipv4" {
+				t.Fatalf("%s strategy = %v, want prefer_ipv4", tag, server["strategy"])
+			}
+		}
+	}
+	for _, rule := range dnsRules(parsed) {
+		if rule["server"] == "dns-empty" {
+			t.Fatalf("proxy mode must not kill AAAA: %+v", rule)
+		}
+	}
+	rules := routeRules(parsed)
+	if len(rules) == 0 || rules[0]["action"] != "sniff" {
+		t.Fatalf("first route rule must stay sniff: %+v", rules)
+	}
+	for _, rule := range rules {
+		if rule["ip_version"] == float64(6) && rule["action"] == "reject" {
+			t.Fatal("proxy mode must not reject IPv6 literals")
+		}
+	}
+}
+
+func TestCompileIPv6ModeOffUsesIPv4OnlyTUN(t *testing.T) {
+	parsed := compileIPv6State(t, model.IPv6ModeOff, false)
+	addrs := asStrings(tunInbound(t, parsed)["address"])
+	if len(addrs) != 1 || hasULA(addrs) {
+		t.Fatalf("off mode TUN address = %v, want IPv4 only", addrs)
+	}
+	if !strings.HasPrefix(addrs[0], "172.23.") || !strings.HasSuffix(addrs[0], ".1/30") {
+		t.Fatalf("off mode TUN IPv4 address = %v", addrs)
+	}
+	if hasDNSEmpty(parsed) {
+		t.Fatal("off mode must not install dns-empty")
+	}
 }
 
 func TestCompileForceTunIPv4OnlyDropsULA(t *testing.T) {
-	parsed := compileIPv6State(t, nil, true)
+	parsed := compileIPv6State(t, model.IPv6ModeBlock, true)
 	addrs := asStrings(tunInbound(t, parsed)["address"])
 	if len(addrs) != 1 || hasULA(addrs) {
 		t.Fatalf("IPv4 fallback TUN address = %v", addrs)
