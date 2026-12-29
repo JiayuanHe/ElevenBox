@@ -674,3 +674,41 @@ func TestStaggeredConfigBackupRecoveryPreservesTraffic(t *testing.T) {
 		t.Fatalf("expected independent traffic.json preserved during config recovery, got %+v", st.TrafficHistory)
 	}
 }
+
+func TestLegacyStateWithoutServiceRoutesLoadsEmpty(t *testing.T) {
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "state.json")
+	legacy := `{
+  "selectedNodeId": "n1",
+  "nodes": [{"id":"n1","name":"旧节点","protocol":"trojan","server":"old.example","port":443,"password":"x","tls":true,"latencyMs":0,"speedBps":0}],
+  "subscriptions": [],
+  "routing": {"mode":"rule","bypassLan":true,"bypassCn":true,"blockAds":true,"customRules":[]},
+  "settings": {"mixedPort":7890,"clashApiPort":9090,"systemProxy":true,"tunEnabled":false,"tunStack":"gvisor","tunStrictRoute":false,"autoHealthCheck":true,"autoRollback":true,"autoFailover":true,"autoSelectBest":true,"minimizeToTray":true,"autoStart":false,"autoConnectOnStart":false,"autoCheckUpdate":true,"autoRefreshSubs":true,"allowLan":false,"corePath":"","theme":"light","logLevel":"info"},
+  "trafficHistory": []
+}`
+	if err := os.WriteFile(filePath, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := &Store{
+		defaultDir:    dir,
+		bootstrapPath: filepath.Join(dir, "bootstrap.json"),
+		baseDir:       dir,
+		filePath:      filePath,
+		state:         DefaultState(),
+	}
+	if err := s.load(); err != nil {
+		t.Fatal(err)
+	}
+	st := s.GetState()
+	if st.Routing.ServiceRoutes == nil {
+		t.Fatal("GetState must return a non-nil serviceRoutes slice")
+	}
+	if len(st.Routing.ServiceRoutes) != 0 {
+		t.Fatalf("legacy state should load empty serviceRoutes, got %+v", st.Routing.ServiceRoutes)
+	}
+	st.Routing.ServiceRoutes = append(st.Routing.ServiceRoutes, model.ServiceRouteRule{ServiceID: "chatgpt", Enabled: true})
+	again := s.GetState()
+	if len(again.Routing.ServiceRoutes) != 0 {
+		t.Fatal("GetState must deep-copy serviceRoutes")
+	}
+}

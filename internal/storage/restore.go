@@ -78,6 +78,9 @@ func (s *Store) Restore(next model.AppState, rulesOnly bool, expectedPath string
 	if err = json.Unmarshal(data, &checked); err != nil {
 		return "", err
 	}
+	if checked.Routing.ServiceRoutes == nil {
+		checked.Routing.ServiceRoutes = []model.ServiceRouteRule{}
+	}
 	normalizeTrafficHistory(&checked.TrafficHistory)
 
 	coldNext := checked

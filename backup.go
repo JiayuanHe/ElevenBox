@@ -91,6 +91,11 @@ func validRouting(r model.RoutingConfig) bool {
 			return false
 		}
 	}
+	for _, route := range r.ServiceRoutes {
+		if strings.TrimSpace(route.ServiceID) == "" {
+			return false
+		}
+	}
 	return true
 }
 func validState(s model.AppState) bool {

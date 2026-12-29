@@ -6,6 +6,8 @@ import type {
   AppState,
   BuiltinDomainGroup,
   ConnectionInfo,
+  ServicePreset,
+  ServiceRouteRule,
   DailyTrafficRecord,
   DataDirInfo,
   EmergencyResult,
@@ -79,6 +81,8 @@ interface WailsAppBinding {
   QuickAddRule: (rawHost: string, action: string) => Promise<void>
   TestDomainRoute: (input: string) => Promise<RouteTestResult>
   GetBuiltinCNDomainGroups: () => Promise<BuiltinDomainGroup[]>
+  GetBuiltinServicePresets?: () => Promise<ServicePreset[]>
+  SetServiceRouteNode?: (serviceID: string, nodeID: string) => Promise<void>
   ListRunningProcesses: () => Promise<string[]>
   UpdateSettings: (settings: AppSettings) => Promise<void>
   GetLocalLANIP: () => Promise<string>
@@ -240,6 +244,7 @@ const mockState: AppState = {
         note: '屏蔽常见广告追踪',
       },
     ],
+    serviceRoutes: [],
   },
   settings: {
     mixedPort: 7890,
@@ -322,6 +327,69 @@ const mockState: AppState = {
   ],
 }
 
+const PREVIEW_SERVICE_PRESETS: ServicePreset[] = [
+  { id: 'chatgpt', name: 'ChatGPT / OpenAI', badge: 'GPT', domains: ['openai.com', 'chatgpt.com', 'oaistatic.com', 'oaiusercontent.com', 'auth0.openai.com'] },
+  { id: 'claude', name: 'Claude / Anthropic', badge: 'CL', domains: ['claude.ai', 'anthropic.com', 'claudeusercontent.com'] },
+  { id: 'gemini', name: 'Gemini / AI Studio', badge: 'GM', domains: ['gemini.google.com', 'aistudio.google.com', 'generativelanguage.googleapis.com', 'notebooklm.google.com'] },
+  { id: 'cursor', name: 'Cursor / Copilot', badge: 'CU', domains: ['cursor.sh', 'cursor.com', 'githubcopilot.com', 'copilot.github.com'] },
+  { id: 'youtube', name: 'YouTube', badge: 'YT', domains: ['youtube.com', 'youtu.be', 'googlevideo.com', 'ytimg.com', 'ggpht.com'] },
+  { id: 'netflix', name: 'Netflix', badge: 'NF', domains: ['netflix.com', 'nflxvideo.net', 'nflximg.net', 'nflxext.com'] },
+  { id: 'telegram', name: 'Telegram', badge: 'TG', domains: ['telegram.org', 't.me', 'telegra.ph', 'tdesktop.com'] },
+  { id: 'x', name: 'X / Twitter', badge: 'X', domains: ['x.com', 'twitter.com', 'twimg.com', 't.co'] },
+  { id: 'github', name: 'GitHub', badge: 'GH', domains: ['github.com', 'githubusercontent.com', 'githubassets.com'] },
+]
+
+function domainMatchesSuffix(domain: string, suffix: string): boolean {
+  return domain === suffix || domain.endsWith('.' + suffix)
+}
+
+function matchPreviewServiceRoute(domain: string): RouteTestResult | null {
+  const routes = mockState.routing.serviceRoutes ?? []
+  for (const route of routes) {
+    if (!route.enabled) continue
+    const preset = PREVIEW_SERVICE_PRESETS.find((item) => item.id === route.serviceId)
+    if (!preset) continue
+    if (!preset.domains.some((suffix) => domainMatchesSuffix(domain, suffix))) continue
+    const bound = mockState.nodes.find((node) => node.id === route.nodeId)
+    const selected = mockState.nodes.find((node) => node.id === mockState.selectedNodeId)
+    const nodeName = bound?.name || (route.nodeId && route.nodeName ? `${route.nodeName}（已回退默认节点）` : selected?.name || '默认主节点')
+    return {
+      domain,
+      action: 'proxy',
+      reason: `专属线路 ${domain} · 命中「${preset.name}」→ 出口：${nodeName}`,
+      serviceId: preset.id,
+      serviceName: preset.name,
+      nodeName,
+    }
+  }
+  return null
+}
+
+function applyPreviewSceneFromQuery() {
+  if (typeof window === 'undefined' || isWailsRuntime()) return
+  const params = new URLSearchParams(window.location.search)
+  const scene = params.get('ebScene')
+  const theme = params.get('ebTheme')
+  if (theme === 'dark' || theme === 'light') mockState.settings.theme = theme
+  if (scene === 'empty') {
+    mockState.routing.serviceRoutes = []
+    return
+  }
+  if (scene === 'three' || scene === 'fallback') {
+    const routes: ServiceRouteRule[] = [
+      { serviceId: 'chatgpt', nodeId: 'demo-us-04', nodeName: '美国硅谷 AI 专线 04', subscriptionId: 'demo-sub-1', enabled: true },
+      { serviceId: 'claude', nodeId: 'demo-jp-02', nodeName: '日本东京 BGP 02', subscriptionId: 'demo-sub-1', enabled: true },
+      { serviceId: 'youtube', nodeId: 'demo-hk-01', nodeName: '香港 IEPL 极速 01', subscriptionId: 'demo-sub-1', enabled: true },
+    ]
+    if (scene === 'fallback') {
+      routes[1] = { serviceId: 'claude', nodeId: 'offline-claude', nodeName: '日本东京 BGP 02', subscriptionId: 'demo-sub-1', enabled: true }
+    }
+    mockState.routing.serviceRoutes = routes
+  }
+}
+
+applyPreviewSceneFromQuery()
+
 let mockConnected = false
 let mockStartedAt = 0
 let mockUploadTotal = 18 * 1024 * 1024
@@ -370,11 +438,14 @@ export const bridge = {
         routing: {
           ...s.routing,
           customRules: Array.isArray(s.routing?.customRules) ? s.routing.customRules : [],
+          serviceRoutes: Array.isArray(s.routing?.serviceRoutes) ? s.routing.serviceRoutes : [],
         },
         trafficHistory: Array.isArray(s.trafficHistory) ? s.trafficHistory : [],
       }
     }
-    return structuredClone(mockState)
+    const cloned = structuredClone(mockState)
+    cloned.routing.serviceRoutes = Array.isArray(cloned.routing.serviceRoutes) ? cloned.routing.serviceRoutes : []
+    return cloned
   },
 
   async getRuntimeStatus(): Promise<RuntimeStatus> {
@@ -875,12 +946,17 @@ export const bridge = {
     if (!domain) return { domain: '', action: 'unknown', reason: '请输入有效域名' }
     const { mode, customRules, bypassCn, ruleFinalAction } = mockState.routing
     if (mode === 'direct') return { domain, action: 'direct', reason: '仅直连模式' }
-    const match = customRules.find(r => r.enabled && (
+    const customMatch = (action?: string) => customRules.find(r => r.enabled && (!action || r.action === action) && (
       (r.matchType === 'domain_suffix' && (domain === r.value || domain.endsWith('.' + r.value))) ||
       (r.matchType === 'domain' && domain === r.value) ||
       (r.matchType === 'domain_keyword' && domain.includes(r.value))
     ))
-    if (match) return { domain, action: match.action, reason: '命中自定义规则' }
+    const highPriority = customMatch('direct') || customMatch('block')
+    if (highPriority) return { domain, action: highPriority.action, reason: '命中自定义规则' }
+    const serviceHit = matchPreviewServiceRoute(domain)
+    if (serviceHit) return serviceHit
+    const proxyMatch = customMatch('proxy')
+    if (proxyMatch) return { domain, action: proxyMatch.action, reason: '命中自定义规则' }
     if (mode === 'global') return { domain, action: 'proxy', reason: '全局代理模式' }
     const direct = ruleFinalAction === 'direct' || (bypassCn && /(^|\.)(cn|baidu\.com|qq\.com|qqmail\.com|tencent\.com)$/.test(domain))
     return { domain, action: direct ? 'direct' : 'proxy', reason: '预览模式估算' }
@@ -890,6 +966,25 @@ export const bridge = {
     const app = getWailsApp()
     if (app) return app.ListRunningProcesses()
     return ['chrome.exe', 'msedge.exe', 'Cursor.exe', 'Code.exe', 'git.exe', 'steam.exe']
+  },
+
+  async getBuiltinServicePresets(): Promise<ServicePreset[]> {
+    const app = getWailsApp()
+    if (app?.GetBuiltinServicePresets) return app.GetBuiltinServicePresets()
+    return PREVIEW_SERVICE_PRESETS.map((preset) => ({ ...preset, domains: [...preset.domains] }))
+  },
+
+  async setServiceRouteNode(serviceID: string, nodeID: string): Promise<void> {
+    const app = getWailsApp()
+    if (app?.SetServiceRouteNode) return app.SetServiceRouteNode(serviceID, nodeID)
+    const routes = mockState.routing.serviceRoutes ?? []
+    const route = routes.find((item) => item.serviceId === serviceID)
+    if (!route) throw new Error('尚未添加该专属线路')
+    const node = mockState.nodes.find((item) => item.id === nodeID)
+    if (nodeID && !node) throw new Error('未找到该节点')
+    route.nodeId = nodeID
+    route.nodeName = node?.name
+    route.subscriptionId = node?.subscriptionId
   },
 
   async getBuiltinCNDomainGroups(): Promise<BuiltinDomainGroup[]> {
@@ -1038,7 +1133,7 @@ export const bridge = {
   async getAppVersion(): Promise<string> {
     const app = getWailsApp()
     if (app) return app.GetAppVersion()
-    return 'v0.5.11'
+    return 'v0.5.12'
   },
 
   async getUpdateProgress(): Promise<UpdateProgress> {

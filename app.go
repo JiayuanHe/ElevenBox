@@ -324,6 +324,10 @@ func (a *App) shutdown(_ context.Context) {
 func (a *App) GetState() model.AppState {
 	state := a.store.GetState()
 	state.BaseValues = a.store.BaseValues()
+	state.Routing.ServiceRoutes = config.NormalizeServiceRoutes(state.Routing.ServiceRoutes)
+	if state.Routing.ServiceRoutes == nil {
+		state.Routing.ServiceRoutes = []model.ServiceRouteRule{}
+	}
 	return state
 }
 
@@ -574,6 +578,7 @@ func (a *App) connect(interactive bool) (result error) {
 	}
 
 	loadedTags := collectOutboundTags(selectedNode, effectiveState.Nodes)
+	loadedTags = append(loadedTags, collectSceneTags(effectiveState)...)
 	a.runner.AddLog("info", "app", fmt.Sprintf("正在连接节点：%s (%s, TUN: %v, 免提权服务: %v)", selectedNode.Name, strings.ToUpper(selectedNode.Protocol), effectiveState.Settings.TunEnabled, useHelper))
 	if err := a.runner.StartWithOptions(core.StartOptions{
 		CorePath:       effectiveState.Settings.CorePath,
@@ -847,6 +852,7 @@ func (a *App) importContentDetailed(name, content string, fromLink bool) (int, i
 		if s.SelectedNodeID == "" && len(s.Nodes) > 0 {
 			s.SelectedNodeID = s.Nodes[0].ID
 		}
+		config.RebindServiceRoutes(s)
 	})
 	if err != nil {
 		return 0, 0, err
@@ -1301,6 +1307,7 @@ func (a *App) DeleteSubscription(subID string) error {
 				s.SelectedNodeID = ""
 			}
 		}
+		config.RebindServiceRoutes(s)
 	})
 }
 
@@ -1360,6 +1367,7 @@ func (a *App) DeleteNode(nodeID string) error {
 				s.SelectedNodeID = ""
 			}
 		}
+		config.RebindServiceRoutes(s)
 	})
 }
 
@@ -1594,8 +1602,10 @@ func (a *App) UpdateRouting(cfg model.RoutingConfig) error {
 	for i := range cfg.CustomRules {
 		cfg.CustomRules[i].Value = config.SanitizeRuleValue(cfg.CustomRules[i].MatchType, cfg.CustomRules[i].Value)
 	}
+	cfg.ServiceRoutes = config.NormalizeServiceRoutes(cfg.ServiceRoutes)
 	if err := a.store.Update(func(s *model.AppState) {
 		s.Routing = cfg
+		config.RebindServiceRoutes(s)
 	}); err != nil {
 		return err
 	}
@@ -1607,26 +1617,93 @@ func (a *App) UpdateRouting(cfg model.RoutingConfig) error {
 
 // RouteTestResult describes how a domain will be routed under the current configuration.
 type RouteTestResult struct {
-	Domain string `json:"domain"`
-	Action string `json:"action"` // direct, proxy, block, unknown
-	Reason string `json:"reason"`
+	Domain      string `json:"domain"`
+	Action      string `json:"action"` // direct, proxy, block, unknown
+	Reason      string `json:"reason"`
+	ServiceID   string `json:"serviceId,omitempty"`
+	ServiceName string `json:"serviceName,omitempty"`
+	NodeName    string `json:"nodeName,omitempty"`
 }
 
 // TestDomainRoute lets the user verify immediately whether a domain hits whitelist, blacklist, or CN direct.
 func (a *App) TestDomainRoute(input string) RouteTestResult {
 	state := a.store.GetState()
 	domain := config.SanitizeRuleValue(model.RuleMatchDomainExact, input)
-	action, reason := config.SimulateDomainRoute(state.Routing, input)
+	sim := config.SimulateDomainRouteWithNodes(state.Routing, state.Nodes, state.SelectedNodeID, input)
 	return RouteTestResult{
-		Domain: domain,
-		Action: action,
-		Reason: reason,
+		Domain:      domain,
+		Action:      sim.Action,
+		Reason:      sim.Reason,
+		ServiceID:   sim.ServiceID,
+		ServiceName: sim.ServiceName,
+		NodeName:    sim.NodeName,
 	}
 }
 
 // GetBuiltinCNDomainGroups returns the categorized built-in Chinese direct-connect domain lists for UI inspection.
 func (a *App) GetBuiltinCNDomainGroups() []config.BuiltinDomainGroup {
 	return config.BuiltinCNDomainGroups
+}
+
+// GetBuiltinServicePresets returns the 9 builtin application/service route groups.
+func (a *App) GetBuiltinServicePresets() []config.ServicePreset {
+	return config.BuiltinServicePresets
+}
+
+// SetServiceRouteNode binds a service route to a node, or to the default proxy when nodeID is empty.
+// If the running core already has scene-<serviceId>, it hot-switches that selector; otherwise it reconnects.
+func (a *App) SetServiceRouteNode(serviceID, nodeID string) error {
+	preset, ok := config.LookupServicePreset(serviceID)
+	if !ok {
+		return errors.New("未知的专属服务")
+	}
+	state := a.store.GetState()
+	foundRoute := false
+	var bound model.Node
+	if strings.TrimSpace(nodeID) != "" {
+		var exists bool
+		bound, exists = findNodeByID(state.Nodes, nodeID)
+		if !exists {
+			return errors.New("未找到该节点")
+		}
+	}
+	if err := a.store.Update(func(s *model.AppState) {
+		for i := range s.Routing.ServiceRoutes {
+			if s.Routing.ServiceRoutes[i].ServiceID != preset.ID {
+				continue
+			}
+			foundRoute = true
+			s.Routing.ServiceRoutes[i].NodeID = strings.TrimSpace(nodeID)
+			if nodeID == "" {
+				s.Routing.ServiceRoutes[i].NodeName = ""
+				s.Routing.ServiceRoutes[i].SubscriptionID = ""
+			} else {
+				s.Routing.ServiceRoutes[i].NodeName = bound.Name
+				s.Routing.ServiceRoutes[i].SubscriptionID = bound.SubscriptionID
+			}
+			break
+		}
+	}); err != nil {
+		return err
+	}
+	if !foundRoute {
+		return errors.New("尚未添加该专属线路")
+	}
+	if !a.runner.IsRunning() {
+		return nil
+	}
+	sceneTag := config.ServiceSceneTag(preset.ID)
+	if a.runner.HasLoadedNodeTag(sceneTag) {
+		target := "proxy"
+		if nodeID != "" {
+			target = config.NodeOutboundTag(nodeID)
+		}
+		if err := a.runner.SwitchProxy(sceneTag, target); err == nil {
+			a.runner.AddLog("info", "routing", fmt.Sprintf("已无感热切换专属线路 %s", preset.Name))
+			return nil
+		}
+	}
+	return a.Connect()
 }
 
 // ListRunningProcesses returns unique running desktop application process names for process-based routing rules.
@@ -2266,6 +2343,29 @@ func collectOutboundTags(active model.Node, all []model.Node) []string {
 		}
 		seen[t] = struct{}{}
 		tags = append(tags, t)
+	}
+	return tags
+}
+
+func collectSceneTags(state model.AppState) []string {
+	var tags []string
+	seen := map[string]struct{}{}
+	for _, route := range state.Routing.ServiceRoutes {
+		if !route.Enabled || route.NodeID == "" {
+			continue
+		}
+		if _, ok := config.LookupServicePreset(route.ServiceID); !ok {
+			continue
+		}
+		if _, found := findNodeByID(state.Nodes, route.NodeID); !found {
+			continue
+		}
+		tag := config.ServiceSceneTag(route.ServiceID)
+		if _, exists := seen[tag]; exists {
+			continue
+		}
+		seen[tag] = struct{}{}
+		tags = append(tags, tag)
 	}
 	return tags
 }

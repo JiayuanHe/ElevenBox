@@ -292,33 +292,11 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 		},
 	)
 
-	// User custom domain rules take priority in rule and global modes
-	for _, r := range state.Routing.CustomRules {
-		if !r.Enabled {
-			continue
-		}
-		val := SanitizeRuleValue(r.MatchType, r.Value)
-		if val == "" {
-			continue
-		}
-		var server string
-		switch r.Action {
-		case model.RuleActionDirect:
-			server = "dns-direct"
-		case model.RuleActionProxy:
-			server = "dns-remote"
-		default:
-			continue
-		}
-		switch r.MatchType {
-		case model.RuleMatchDomainExact:
-			dnsRules = append(dnsRules, map[string]any{"domain": []string{val}, "server": server})
-		case model.RuleMatchDomainSuffix:
-			dnsRules = append(dnsRules, map[string]any{"domain_suffix": []string{val}, "server": server})
-		case model.RuleMatchDomainKeyword:
-			dnsRules = append(dnsRules, map[string]any{"domain_keyword": []string{val}, "server": server})
-		}
-	}
+	// Custom direct DNS stays above service routes. Custom proxy DNS sits below them
+	// so factory openai.com / github.com proxy rules cannot steal a bound scene.
+	dnsRules = append(dnsRules, compileCustomDNSRules(state.Routing.CustomRules, model.RuleActionDirect)...)
+	dnsRules = append(dnsRules, compileServiceRouteDNSRules(state)...)
+	dnsRules = append(dnsRules, compileCustomDNSRules(state.Routing.CustomRules, model.RuleActionProxy)...)
 
 	dnsRules = append(dnsRules, map[string]any{"clash_mode": "global", "server": "dns-remote"})
 
@@ -426,43 +404,15 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 		},
 	)
 
-	// User custom rules (Whitelist = direct, Blacklist = proxy, Block = reject) take priority in rule and global modes.
-	for _, r := range state.Routing.CustomRules {
-		if !r.Enabled {
-			continue
-		}
-		val := SanitizeRuleValue(r.MatchType, r.Value)
-		if val == "" {
-			continue
-		}
-		entry := map[string]any{}
-		switch r.MatchType {
-		case model.RuleMatchDomainExact:
-			entry["domain"] = []string{val}
-		case model.RuleMatchDomainSuffix:
-			entry["domain_suffix"] = []string{val}
-		case model.RuleMatchDomainKeyword:
-			entry["domain_keyword"] = []string{val}
-		case model.RuleMatchIPCIDR:
-			entry["ip_cidr"] = []string{val}
-		case model.RuleMatchProcessName:
-			entry["process_name"] = []string{val}
-		default:
-			continue
-		}
+	// Direct and block custom rules stay highest so a scene domain can still be forced direct or rejected.
+	routeRules = append(routeRules, compileCustomRouteRules(state.Routing.CustomRules, model.RuleActionDirect, model.RuleActionBlock)...)
 
-		switch r.Action {
-		case model.RuleActionDirect:
-			entry["outbound"] = "direct"
-		case model.RuleActionProxy:
-			entry["outbound"] = "proxy"
-		case model.RuleActionBlock:
-			entry["action"] = "reject"
-		default:
-			continue
-		}
-		routeRules = append(routeRules, entry)
-	}
+	sceneOutbounds := compileServiceRouteSelectors(state, selectorTags)
+	routeRules = append(routeRules, compileServiceRouteRules(state)...)
+
+	// Custom proxy rules apply only after enabled service routes, so default
+	// openai.com / github.com proxy entries cannot hijack a bound scene.
+	routeRules = append(routeRules, compileCustomRouteRules(state.Routing.CustomRules, model.RuleActionProxy)...)
 
 	routeRules = append(routeRules, map[string]any{"clash_mode": "global", "outbound": "proxy"})
 
@@ -537,8 +487,9 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 		"interrupt_exist_connections": false,
 	}
 
-	outbounds := make([]map[string]any, 0, len(nodeOutbounds)+2)
+	outbounds := make([]map[string]any, 0, len(nodeOutbounds)+2+len(sceneOutbounds))
 	outbounds = append(outbounds, selectorOutbound)
+	outbounds = append(outbounds, sceneOutbounds...)
 	outbounds = append(outbounds, nodeOutbounds...)
 	outbounds = append(outbounds, map[string]any{
 		"type": "direct",
@@ -581,19 +532,163 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 	return json.MarshalIndent(root, "", "  ")
 }
 
+// RouteSimulation is the detailed result of a domain route prediction.
+type RouteSimulation struct {
+	Action      string
+	Reason      string
+	ServiceID   string
+	ServiceName string
+	NodeName    string
+}
+
 // SimulateDomainRoute predicts how a domain will be routed under the current RoutingConfig.
 func SimulateDomainRoute(cfg model.RoutingConfig, rawInput string) (action string, reason string) {
+	sim := SimulateDomainRouteWithNodes(cfg, nil, "", rawInput)
+	return sim.Action, sim.Reason
+}
+
+// SimulateDomainRouteWithNodes predicts routing and reports the matched service and target node.
+func SimulateDomainRouteWithNodes(cfg model.RoutingConfig, nodes []model.Node, selectedNodeID, rawInput string) RouteSimulation {
 	domain := SanitizeRuleValue(model.RuleMatchDomainExact, rawInput)
 	if domain == "" {
-		return "unknown", "请输入有效域名"
+		return RouteSimulation{Action: "unknown", Reason: "请输入有效域名"}
 	}
 	if cfg.Mode == model.RoutingModeDirect {
-		return "direct", "当前处于「仅直连」模式"
+		return RouteSimulation{Action: "direct", Reason: "当前处于「仅直连」模式"}
 	}
 
-	// 1. Custom whitelist / blacklist / block rules first
-	for _, r := range cfg.CustomRules {
-		if !r.Enabled {
+	// 1. Custom direct / block rules stay highest.
+	if sim, ok := matchCustomDomainRule(cfg.CustomRules, domain, model.RuleActionDirect, model.RuleActionBlock); ok {
+		return sim
+	}
+
+	if route, preset, ok := MatchServicePreset(cfg.ServiceRoutes, domain); ok {
+		nodeName := selectedNodeName(nodes, selectedNodeID)
+		if bound, found := NodeByID(nodes, route.NodeID); found && bound.Name != "" {
+			nodeName = bound.Name
+		} else if route.NodeID != "" && route.NodeName != "" {
+			nodeName = route.NodeName + "（已回退默认节点）"
+		}
+		reason := fmt.Sprintf("专属线路 %s · 命中「%s」→ 出口：%s", domain, preset.Name, nodeName)
+		return RouteSimulation{
+			Action:      "proxy",
+			Reason:      reason,
+			ServiceID:   preset.ID,
+			ServiceName: preset.Name,
+			NodeName:    nodeName,
+		}
+	}
+
+	// 2. Custom proxy rules apply only after enabled service routes.
+	if sim, ok := matchCustomDomainRule(cfg.CustomRules, domain, model.RuleActionProxy); ok {
+		return sim
+	}
+
+	if cfg.Mode == model.RoutingModeGlobal {
+		return RouteSimulation{Action: "proxy", Reason: "当前处于「全局代理」模式（仅白名单直连）"}
+	}
+
+	if cfg.Mode == model.RoutingModeRule && cfg.RuleFinalAction == "direct" {
+		return RouteSimulation{Action: "direct", Reason: "智能分流当前为「默认直连」，未命中黑名单，自动直连"}
+	}
+
+	// 2. Built-in CN major domains & .cn check
+	if cfg.BypassCN {
+		for _, suffix := range BuiltinCNDomains {
+			if domain == suffix || strings.HasSuffix(domain, "."+suffix) {
+				return RouteSimulation{Action: "direct", Reason: fmt.Sprintf("命中内置国内大厂/CN 规则集（%s），自动直连不走代理", suffix)}
+			}
+		}
+	}
+
+	return RouteSimulation{Action: "proxy", Reason: "未命中白名单或国内直连规则，默认走代理节点"}
+}
+
+func selectedNodeName(nodes []model.Node, selectedNodeID string) string {
+	if node, ok := NodeByID(nodes, selectedNodeID); ok && node.Name != "" {
+		return node.Name
+	}
+	return "默认主节点"
+}
+
+func actionWanted(action model.RuleAction, wanted []model.RuleAction) bool {
+	for _, item := range wanted {
+		if action == item {
+			return true
+		}
+	}
+	return false
+}
+
+func compileCustomDNSRules(rules []model.RoutingRule, action model.RuleAction) []map[string]any {
+	var out []map[string]any
+	server := "dns-direct"
+	if action == model.RuleActionProxy {
+		server = "dns-remote"
+	}
+	for _, r := range rules {
+		if !r.Enabled || r.Action != action {
+			continue
+		}
+		val := SanitizeRuleValue(r.MatchType, r.Value)
+		if val == "" {
+			continue
+		}
+		switch r.MatchType {
+		case model.RuleMatchDomainExact:
+			out = append(out, map[string]any{"domain": []string{val}, "server": server})
+		case model.RuleMatchDomainSuffix:
+			out = append(out, map[string]any{"domain_suffix": []string{val}, "server": server})
+		case model.RuleMatchDomainKeyword:
+			out = append(out, map[string]any{"domain_keyword": []string{val}, "server": server})
+		}
+	}
+	return out
+}
+
+func compileCustomRouteRules(rules []model.RoutingRule, actions ...model.RuleAction) []map[string]any {
+	var out []map[string]any
+	for _, r := range rules {
+		if !r.Enabled || !actionWanted(r.Action, actions) {
+			continue
+		}
+		val := SanitizeRuleValue(r.MatchType, r.Value)
+		if val == "" {
+			continue
+		}
+		entry := map[string]any{}
+		switch r.MatchType {
+		case model.RuleMatchDomainExact:
+			entry["domain"] = []string{val}
+		case model.RuleMatchDomainSuffix:
+			entry["domain_suffix"] = []string{val}
+		case model.RuleMatchDomainKeyword:
+			entry["domain_keyword"] = []string{val}
+		case model.RuleMatchIPCIDR:
+			entry["ip_cidr"] = []string{val}
+		case model.RuleMatchProcessName:
+			entry["process_name"] = []string{val}
+		default:
+			continue
+		}
+		switch r.Action {
+		case model.RuleActionDirect:
+			entry["outbound"] = "direct"
+		case model.RuleActionProxy:
+			entry["outbound"] = "proxy"
+		case model.RuleActionBlock:
+			entry["action"] = "reject"
+		default:
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func matchCustomDomainRule(rules []model.RoutingRule, domain string, actions ...model.RuleAction) (RouteSimulation, bool) {
+	for _, r := range rules {
+		if !r.Enabled || !actionWanted(r.Action, actions) {
 			continue
 		}
 		val := SanitizeRuleValue(r.MatchType, r.Value)
@@ -609,36 +704,92 @@ func SimulateDomainRoute(cfg model.RoutingConfig, rawInput string) (action strin
 		case model.RuleMatchDomainKeyword:
 			matched = strings.Contains(domain, val)
 		}
-		if matched {
-			switch r.Action {
-			case model.RuleActionDirect:
-				return "direct", fmt.Sprintf("命中自定义白名单（%s: %s）", r.MatchType, val)
-			case model.RuleActionProxy:
-				return "proxy", fmt.Sprintf("命中自定义黑名单（%s: %s）", r.MatchType, val)
-			case model.RuleActionBlock:
-				return "block", fmt.Sprintf("命中自定义拦截规则（%s: %s）", r.MatchType, val)
-			}
+		if !matched {
+			continue
+		}
+		switch r.Action {
+		case model.RuleActionDirect:
+			return RouteSimulation{Action: "direct", Reason: fmt.Sprintf("命中自定义白名单（%s: %s）", r.MatchType, val)}, true
+		case model.RuleActionProxy:
+			return RouteSimulation{Action: "proxy", Reason: fmt.Sprintf("命中自定义黑名单（%s: %s）", r.MatchType, val)}, true
+		case model.RuleActionBlock:
+			return RouteSimulation{Action: "block", Reason: fmt.Sprintf("命中自定义拦截规则（%s: %s）", r.MatchType, val)}, true
 		}
 	}
+	return RouteSimulation{}, false
+}
 
-	if cfg.Mode == model.RoutingModeGlobal {
-		return "proxy", "当前处于「全局代理」模式（仅白名单直连）"
-	}
-
-	if cfg.Mode == model.RoutingModeRule && cfg.RuleFinalAction == "direct" {
-		return "direct", "智能分流当前为「默认直连」，未命中黑名单，自动直连"
-	}
-
-	// 2. Built-in CN major domains & .cn check
-	if cfg.BypassCN {
-		for _, suffix := range BuiltinCNDomains {
-			if domain == suffix || strings.HasSuffix(domain, "."+suffix) {
-				return "direct", fmt.Sprintf("命中内置国内大厂/CN 规则集（%s），自动直连不走代理", suffix)
+func compileServiceRouteRules(state model.AppState) []map[string]any {
+	var rules []map[string]any
+	for _, route := range state.Routing.ServiceRoutes {
+		if !route.Enabled {
+			continue
+		}
+		preset, ok := LookupServicePreset(route.ServiceID)
+		if !ok || len(preset.Domains) == 0 {
+			continue
+		}
+		outbound := "proxy"
+		if route.NodeID != "" {
+			if _, found := NodeByID(state.Nodes, route.NodeID); found {
+				outbound = ServiceSceneTag(preset.ID)
 			}
 		}
+		rules = append(rules, map[string]any{
+			"domain_suffix": append([]string{}, preset.Domains...),
+			"outbound":      outbound,
+		})
 	}
+	return rules
+}
 
-	return "proxy", "未命中白名单或国内直连规则，默认走代理节点"
+func compileServiceRouteDNSRules(state model.AppState) []map[string]any {
+	var rules []map[string]any
+	for _, route := range state.Routing.ServiceRoutes {
+		if !route.Enabled {
+			continue
+		}
+		preset, ok := LookupServicePreset(route.ServiceID)
+		if !ok || len(preset.Domains) == 0 {
+			continue
+		}
+		rules = append(rules, map[string]any{
+			"domain_suffix": append([]string{}, preset.Domains...),
+			"server":        "dns-remote",
+		})
+	}
+	return rules
+}
+
+func compileServiceRouteSelectors(state model.AppState, selectorTags []string) []map[string]any {
+	var out []map[string]any
+	members := append([]string{"proxy"}, selectorTags...)
+	seen := map[string]struct{}{}
+	for _, route := range state.Routing.ServiceRoutes {
+		if !route.Enabled || route.NodeID == "" {
+			continue
+		}
+		preset, ok := LookupServicePreset(route.ServiceID)
+		if !ok {
+			continue
+		}
+		if _, found := NodeByID(state.Nodes, route.NodeID); !found {
+			continue
+		}
+		tag := ServiceSceneTag(preset.ID)
+		if _, exists := seen[tag]; exists {
+			continue
+		}
+		seen[tag] = struct{}{}
+		out = append(out, map[string]any{
+			"type":                        "selector",
+			"tag":                         tag,
+			"outbounds":                   members,
+			"default":                     NodeOutboundTag(route.NodeID),
+			"interrupt_exist_connections": false,
+		})
+	}
+	return out
 }
 
 func buildProxyOutbound(n model.Node) (map[string]any, error) {

@@ -12,24 +12,31 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
+import { ServiceRoutesCard } from './ServiceRoutesCard'
 import type {
   BuiltinDomainGroup,
+  NodeItem,
   RouteTestResult,
   RoutingConfig,
   RoutingMode,
   RoutingRule,
   RuleAction,
   RuleMatchType,
+  ServicePreset,
 } from '../types'
 
 interface Props {
   routing: RoutingConfig
   tunEnabled: boolean
+  nodes: NodeItem[]
+  selectedNodeName: string
   onUpdateRouting: (mutate: (current: RoutingConfig) => RoutingConfig) => Promise<boolean>
   onChangeMode: (mode: RoutingMode) => void
   onTestDomain: (input: string) => Promise<RouteTestResult>
   onPreviewConfig: () => Promise<string>
   onLoadBuiltinCNDomains: () => Promise<BuiltinDomainGroup[]>
+  onLoadServicePresets: () => Promise<ServicePreset[]>
+  onSetServiceRouteNode: (serviceId: string, nodeId: string) => Promise<boolean>
   onListProcesses: () => Promise<string[]>
 }
 
@@ -77,11 +84,15 @@ function cleanInputPreview(matchType: RuleMatchType, raw: string): string {
 export function RoutingView({
   routing,
   tunEnabled,
+  nodes,
+  selectedNodeName,
   onUpdateRouting,
   onChangeMode,
   onTestDomain,
   onPreviewConfig,
   onLoadBuiltinCNDomains,
+  onLoadServicePresets,
+  onSetServiceRouteNode,
   onListProcesses,
 }: Props) {
   const [showAddRule, setShowAddRule] = useState(false)
@@ -95,6 +106,8 @@ export function RoutingView({
   const [previewError, setPreviewError] = useState(false)
   const [previewCopyNotice, setPreviewCopyNotice] = useState('')
   const [builtinGroups, setBuiltinGroups] = useState<BuiltinDomainGroup[] | null>(null)
+  const [servicePresets, setServicePresets] = useState<ServicePreset[]>([])
+  const [catalogTab, setCatalogTab] = useState<'services' | 'cn'>('services')
   const [builtinSearch, setBuiltinSearch] = useState('')
   const [processList, setProcessList] = useState<string[] | null>(null)
   const [processSearch, setProcessSearch] = useState('')
@@ -223,11 +236,19 @@ export function RoutingView({
     }
   }
 
+  useEffect(() => {
+    void onLoadServicePresets()
+      .then((presets) => setServicePresets(presets))
+      .catch(() => setServicePresets([]))
+  }, [onLoadServicePresets])
+
   const openBuiltinList = async (e: React.MouseEvent) => {
     e.stopPropagation()
     try {
-      const groups = await onLoadBuiltinCNDomains()
+      const [groups, presets] = await Promise.all([onLoadBuiltinCNDomains(), onLoadServicePresets()])
       setBuiltinSearch('')
+      setCatalogTab('services')
+      setServicePresets(presets)
       setBuiltinGroups(groups)
     } catch {
       setBuiltinGroups([])
@@ -235,6 +256,19 @@ export function RoutingView({
   }
 
   const trimmedBuiltinSearch = builtinSearch.trim().toLowerCase()
+  const filteredServicePresets = servicePresets
+    .map((preset) => {
+      if (!trimmedBuiltinSearch) return preset
+      const nameMatched =
+        preset.name.toLowerCase().includes(trimmedBuiltinSearch) ||
+        preset.id.toLowerCase().includes(trimmedBuiltinSearch) ||
+        preset.badge.toLowerCase().includes(trimmedBuiltinSearch)
+      const matchedDomains = nameMatched
+        ? preset.domains
+        : preset.domains.filter((d) => d.toLowerCase().includes(trimmedBuiltinSearch))
+      return { ...preset, domains: matchedDomains }
+    })
+    .filter((preset) => preset.domains.length > 0 || preset.name.toLowerCase().includes(trimmedBuiltinSearch))
   const filteredBuiltinGroups = (builtinGroups ?? [])
     .map((group) => {
       if (!trimmedBuiltinSearch) return group
@@ -442,6 +476,15 @@ export function RoutingView({
         })}
       </div>
 
+      <ServiceRoutesCard
+        routing={routing}
+        nodes={nodes}
+        selectedNodeName={selectedNodeName}
+        presets={servicePresets}
+        onUpdateRouting={onUpdateRouting}
+        onSetServiceRouteNode={onSetServiceRouteNode}
+      />
+
       {/* Instant Route Hit Tester Single-Line Bar */}
       <form
         onSubmit={handleTest}
@@ -483,17 +526,23 @@ export function RoutingView({
                         : 'var(--eb-ink-muted)',
                 }}
               />
-              {testResult.action === 'direct'
-                ? '直连（不走代理）'
-                : testResult.action === 'proxy'
-                  ? '走代理节点'
-                  : testResult.action === 'block'
-                    ? '拦截屏蔽'
-                    : '无法判断'}
-              {testResult.domain && <span className="font-mono font-normal">{testResult.domain}</span>}
-              <span className="font-normal" style={{ color: 'var(--eb-ink-sub)' }}>
-                · {testResult.reason}
-              </span>
+              {testResult.serviceName ? (
+                <span className="font-normal">{testResult.reason}</span>
+              ) : (
+                <>
+                  {testResult.action === 'direct'
+                    ? '直连（不走代理）'
+                    : testResult.action === 'proxy'
+                      ? '走代理节点'
+                      : testResult.action === 'block'
+                        ? '拦截屏蔽'
+                        : '无法判断'}
+                  {testResult.domain && <span className="font-mono font-normal">{testResult.domain}</span>}
+                  <span className="font-normal" style={{ color: 'var(--eb-ink-sub)' }}>
+                    · {testResult.reason}
+                  </span>
+                </>
+              )}
             </span>
           )}
         </div>
@@ -852,11 +901,13 @@ export function RoutingView({
             >
               <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--eb-ink)' }}>
                 <BookOpen className="h-4 w-4" />
-                内置国内大厂与大陆网站直连名单
+                查看内置名单
                 <span className="eb-kbd">
-                  {trimmedBuiltinSearch
-                    ? `${matchedBuiltinDomains} / ${totalBuiltinDomains} 项`
-                    : `显式域名 ${totalBuiltinDomains} 项`}
+                  {catalogTab === 'services'
+                    ? `${filteredServicePresets.length} / ${servicePresets.length || 9} 组`
+                    : trimmedBuiltinSearch
+                      ? `${matchedBuiltinDomains} / ${totalBuiltinDomains} 项`
+                      : `显式域名 ${totalBuiltinDomains} 项`}
                 </span>
               </div>
               <button
@@ -871,26 +922,81 @@ export function RoutingView({
             </div>
 
             <div className="space-y-2.5 border-b px-5 py-3" style={{ borderColor: 'var(--eb-border)' }}>
-              <div className="space-y-1 text-xs leading-relaxed" style={{ color: 'var(--eb-ink-sub)' }}>
-                <div>
-                  • <strong style={{ color: 'var(--eb-ink)' }}>第一层（全量规则集）</strong>：内嵌官方{' '}
-                  <code className="eb-kbd">geosite-cn.srs</code> + <code className="eb-kbd">geoip-cn.srs</code>
-                </div>
-                <div>
-                  • <strong style={{ color: 'var(--eb-ink)' }}>第二层（显式直连兜底表）</strong>：高频国内大厂与 CDN 域名清单（含子域名）。
-                </div>
+              <div className="eb-seg" role="tablist" aria-label="内置名单分类">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={catalogTab === 'services'}
+                  aria-pressed={catalogTab === 'services'}
+                  onClick={() => setCatalogTab('services')}
+                >
+                  专属服务预设（9 组）
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={catalogTab === 'cn'}
+                  aria-pressed={catalogTab === 'cn'}
+                  onClick={() => setCatalogTab('cn')}
+                >
+                  国内直连名单
+                </button>
               </div>
+              {catalogTab === 'cn' && (
+                <div className="space-y-1 text-xs leading-relaxed" style={{ color: 'var(--eb-ink-sub)' }}>
+                  <div>
+                    • <strong style={{ color: 'var(--eb-ink)' }}>第一层（全量规则集）</strong>：内嵌官方{' '}
+                    <code className="eb-kbd">geosite-cn.srs</code> + <code className="eb-kbd">geoip-cn.srs</code>
+                  </div>
+                  <div>
+                    • <strong style={{ color: 'var(--eb-ink)' }}>第二层（显式直连兜底表）</strong>：高频国内大厂与 CDN 域名清单（含子域名）。
+                  </div>
+                </div>
+              )}
               <input
                 type="text"
                 value={builtinSearch}
                 onChange={(e) => setBuiltinSearch(e.target.value)}
-                placeholder="搜索内置直连域名或分类（如 qq.com、腾讯、aliyun）"
+                placeholder={catalogTab === 'services' ? '搜索服务名或域名（如 ChatGPT、youtube.com）' : '搜索内置直连域名或分类（如 qq.com、腾讯、aliyun）'}
                 className="eb-inp w-full"
               />
             </div>
 
             <div className="space-y-4 overflow-y-auto p-5">
-              {filteredBuiltinGroups.length === 0 ? (
+              {catalogTab === 'services' ? (
+                filteredServicePresets.length === 0 ? (
+                  <div className="py-8 text-center text-xs" style={{ color: 'var(--eb-ink-muted)' }}>
+                    未找到匹配「{builtinSearch.trim()}」的专属服务预设
+                  </div>
+                ) : (
+                  filteredServicePresets.map((preset) => (
+                    <div key={preset.id} className="space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="inline-flex items-center gap-2 font-semibold" style={{ color: 'var(--eb-ink)' }}>
+                          <span className="eb-scene-badge eb-scene-badge-sm">{preset.badge}</span>
+                          {preset.name}
+                        </span>
+                        <span className="eb-kbd">{preset.domains.length}</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {preset.domains.map((domain) => (
+                          <span
+                            key={domain}
+                            className="rounded-md border px-2 py-0.5 font-mono text-[11px]"
+                            style={{
+                              background: 'var(--eb-surface-2)',
+                              borderColor: 'var(--eb-border)',
+                              color: 'var(--eb-ink-sub)',
+                            }}
+                          >
+                            .{domain}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))
+                )
+              ) : filteredBuiltinGroups.length === 0 ? (
                 <div className="py-8 text-center text-xs" style={{ color: 'var(--eb-ink-muted)' }}>
                   未在内置显式名单中找到匹配「{builtinSearch.trim()}」的域名
                 </div>

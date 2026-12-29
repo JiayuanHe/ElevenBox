@@ -588,6 +588,9 @@ func parseState(raw []byte) (model.AppState, error) {
 	if loaded.Routing.CustomRules == nil {
 		loaded.Routing.CustomRules = []model.RoutingRule{}
 	}
+	if loaded.Routing.ServiceRoutes == nil {
+		loaded.Routing.ServiceRoutes = []model.ServiceRouteRule{}
+	}
 	if loaded.TrafficHistory == nil {
 		loaded.TrafficHistory = []model.DailyTrafficRecord{}
 	}
@@ -646,6 +649,8 @@ func (s *Store) GetState() model.AppState {
 
 	cp.Routing.CustomRules = make([]model.RoutingRule, len(s.state.Routing.CustomRules))
 	copy(cp.Routing.CustomRules, s.state.Routing.CustomRules)
+	cp.Routing.ServiceRoutes = make([]model.ServiceRouteRule, len(s.state.Routing.ServiceRoutes))
+	copy(cp.Routing.ServiceRoutes, s.state.Routing.ServiceRoutes)
 
 	cp.TrafficHistory = make([]model.DailyTrafficRecord, len(s.state.TrafficHistory))
 	for i, rec := range s.state.TrafficHistory {

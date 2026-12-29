@@ -164,3 +164,74 @@ func TestDeepLinkQueue(t *testing.T) {
 		t.Fatal("expired item")
 	}
 }
+
+func TestServiceRouteAPIsRebindAndDomainHit(t *testing.T) {
+	a := isolatedApp(t)
+	presets := a.GetBuiltinServicePresets()
+	if len(presets) != 9 {
+		t.Fatalf("want 9 presets, got %d", len(presets))
+	}
+	if err := a.store.Update(func(s *model.AppState) {
+		s.Nodes = []model.Node{
+			{ID: "n-default", Name: "默认节点", Protocol: "trojan", Server: "default.example", Port: 443, Password: "x", SubscriptionID: "sub-1"},
+			{ID: "n-ai", Name: "AI 专线", Protocol: "trojan", Server: "ai.example", Port: 443, Password: "x", SubscriptionID: "sub-1"},
+		}
+		s.SelectedNodeID = "n-default"
+		s.Subscriptions = []model.Subscription{{ID: "sub-1", Name: "专线", URL: "https://sub.test/x"}}
+		s.Routing.ServiceRoutes = []model.ServiceRouteRule{
+			{ServiceID: "chatgpt", NodeID: "n-ai", NodeName: "AI 专线", SubscriptionID: "sub-1", Enabled: true},
+			{ServiceID: "youtube", NodeID: "gone", NodeName: "旧节点", SubscriptionID: "sub-1", Enabled: true},
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	hit := a.TestDomainRoute("chatgpt.com")
+	if hit.Action != "proxy" || hit.ServiceName != "ChatGPT / OpenAI" || hit.NodeName != "AI 专线" {
+		t.Fatalf("service hit = %+v", hit)
+	}
+
+	if err := a.SetServiceRouteNode("chatgpt", "n-default"); err != nil {
+		t.Fatal(err)
+	}
+	got := a.GetState().Routing.ServiceRoutes
+	if got[0].NodeID != "n-default" || got[0].NodeName != "默认节点" {
+		t.Fatalf("set node = %+v", got[0])
+	}
+
+	if err := a.DeleteNode("n-default"); err != nil {
+		t.Fatal(err)
+	}
+	afterDelete := a.GetState()
+	var chatgpt model.ServiceRouteRule
+	for _, route := range afterDelete.Routing.ServiceRoutes {
+		if route.ServiceID == "chatgpt" {
+			chatgpt = route
+		}
+	}
+	if chatgpt.NodeID != "n-default" {
+		t.Fatalf("deleted node should keep stale id for UI fallback, got %+v", chatgpt)
+	}
+	fallback := a.TestDomainRoute("chatgpt.com")
+	if fallback.Action != "proxy" || fallback.NodeName == "" {
+		t.Fatalf("offline node must fall back without error: %+v", fallback)
+	}
+
+	if err := a.store.Update(func(s *model.AppState) {
+		s.Nodes = []model.Node{
+			{ID: "n-ai-new", Name: "东京专线", Protocol: "trojan", Server: "ai2.example", Port: 443, Password: "x", SubscriptionID: "sub-1"},
+		}
+		s.Routing.ServiceRoutes = []model.ServiceRouteRule{
+			{ServiceID: "chatgpt", NodeID: "old-ai", NodeName: "东京专线", SubscriptionID: "sub-1", Enabled: true},
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.UpdateRouting(a.GetState().Routing); err != nil {
+		t.Fatal(err)
+	}
+	rebound := a.GetState().Routing.ServiceRoutes[0]
+	if rebound.NodeID != "n-ai-new" {
+		t.Fatalf("same subscription + name should rebind, got %+v", rebound)
+	}
+}

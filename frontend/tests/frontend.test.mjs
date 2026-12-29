@@ -1616,3 +1616,70 @@ test('v0.5.9 首页优选带文案，分流添加规则与内置名单位置调�
   assert.ok(switches.indexOf('国内大厂直连') < switches.indexOf('局域网直连'))
   assert.ok(builtin.querySelector('button').textContent.includes('查看内置名单') || [...builtin.querySelectorAll('button')].some(b => b.textContent.includes('查看内置名单')))
 })
+
+test('v0.5.12 专属线路空态、快捷添加、隐藏已添加预设且无 emoji', async t => {
+  const ui = await mount(t, {
+    GetBuiltinServicePresets: async () => ([
+      { id: 'chatgpt', name: 'ChatGPT / OpenAI', badge: 'GPT', domains: ['openai.com', 'chatgpt.com'] },
+      { id: 'claude', name: 'Claude / Anthropic', badge: 'CL', domains: ['claude.ai'] },
+      { id: 'youtube', name: 'YouTube', badge: 'YT', domains: ['youtube.com'] },
+    ]),
+  })
+  ui.app.UpdateRouting = async routing => { ui.state.routing = routing }
+  ui.app.SetServiceRouteNode = async (serviceId, nodeId) => {
+    const route = ui.state.routing.serviceRoutes.find(item => item.serviceId === serviceId)
+    route.nodeId = nodeId
+  }
+  ui.state.routing.serviceRoutes = []
+  await ui.click('可视化分流')
+  const card = [...ui.doc.querySelectorAll('.eb-card')].find(el => el.textContent.includes('应用 / 服务专属线路'))
+  assert.ok(card, '未找到专属线路卡片')
+  assert.match(card.textContent, /为指定服务单独分配出口节点，其余走默认节点/)
+  assert.match(card.textContent, /默认主节点/)
+  assert.equal(/[\u{1F300}-\u{1FAFF}]/u.test(card.textContent), false)
+  assert.ok(ui.button('ChatGPT / OpenAI') || [...card.querySelectorAll('button')].some(b => b.textContent.includes('ChatGPT / OpenAI')))
+  const addChat = [...card.querySelectorAll('button')].find(b => b.textContent.includes('ChatGPT / OpenAI'))
+  addChat.click()
+  await delay(20)
+  await until(() => (ui.state.routing.serviceRoutes || []).some(r => r.serviceId === 'chatgpt'), '未添加 ChatGPT 专属线路')
+  await until(() => ![...ui.doc.querySelectorAll('button')].some(b => b.textContent.includes('ChatGPT / OpenAI') && b.className.includes('eb-scene-chip')), '已添加预设仍显示在快捷添加带')
+})
+
+test('v0.5.12 节点下线回退提示、仅直连暂停、命中检测与双 Tab 名单', async t => {
+  const ui = await mount(t, {
+    GetBuiltinServicePresets: async () => ([
+      { id: 'chatgpt', name: 'ChatGPT / OpenAI', badge: 'GPT', domains: ['chatgpt.com'] },
+      { id: 'claude', name: 'Claude / Anthropic', badge: 'CL', domains: ['claude.ai'] },
+    ]),
+    GetBuiltinCNDomainGroups: async () => ([{ category: '百度系', domains: ['baidu.com'] }]),
+    TestDomainRoute: async input => ({
+      domain: input, action: 'proxy', reason: '专属线路 chatgpt.com · 命中「ChatGPT / OpenAI」→ 出口：node',
+      serviceName: 'ChatGPT / OpenAI', nodeName: 'node',
+    }),
+    SetRoutingMode: async mode => { ui.state.routing.mode = mode },
+  })
+  ui.state.nodes = [
+    { id: 'a', name: 'node', protocol: 'ss', subscriptionId: '1', port: 80 },
+  ]
+  ui.state.routing.serviceRoutes = [
+    { serviceId: 'chatgpt', nodeId: 'a', nodeName: 'node', enabled: true },
+    { serviceId: 'claude', nodeId: 'gone', nodeName: '旧节点', enabled: true },
+  ]
+  await ui.click('可视化分流')
+  assert.match(ui.text(), /原绑定节点「旧节点」已下线，已自动回退至默认节点/)
+  const tester = ui.doc.querySelector('input[placeholder*="测试任意网站走向"]')
+  ui.enter(tester, 'chatgpt.com')
+  await ui.click('估算域名走向')
+  await until(() => ui.text().includes('专属线路 chatgpt.com · 命中「ChatGPT / OpenAI」→ 出口：node'), '未显示专属线路命中结果')
+  assert.equal((ui.text().match(/专属线路 chatgpt.com · 命中「ChatGPT \/ OpenAI」→ 出口：node/g) || []).length, 1, '专属线路命中结果重复展示')
+  assert.equal(ui.text().includes('走代理节点 chatgpt.com'), false, '命中专属线路时仍重复展示动作和域名')
+  const directCard = [...ui.doc.querySelectorAll('button')].find(el => el.textContent.includes('仅直连') && el.textContent.includes('所有流量直接访问本地网络'))
+  assert.ok(directCard, '未找到仅直连模式卡')
+  directCard.click()
+  await delay(20)
+  await until(() => ui.text().includes('专属线路已暂停'), '仅直连未提示专属线路暂停')
+  await ui.click('查看内置名单')
+  await until(() => ui.text().includes('专属服务预设（9 组）') && ui.text().includes('国内直连名单'), '未打开双 Tab 内置名单')
+  await ui.click('国内直连名单')
+  await until(() => ui.text().includes('baidu.com'), '国内直连名单 Tab 未显示')
+})

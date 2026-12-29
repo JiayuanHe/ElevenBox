@@ -2,7 +2,37 @@
 
 - **版本**：`v0.5.5`（在 `v0.5.4` 基础上追加订阅节点覆写编辑兼容扩展）
 - **状态**：已与老码对齐定稿，作为编码与验收唯一契约（后续任何变更须留痕并双方确认）
-- **兼容性原则**：所有新增字段均为可选或带安全默认值；不删除、不破坏 v0.4.9 已有 Wails 方法签名；旧版 `state.json` 必须无损迁移读取；**新增 UI/前端设置字段严禁透传至严格解码的 Helper 请求**（`internal/helper/server.go:152`）。
+- **兼容性原则**：所有新增字段均为可选或带安全默认值；不删除、不破坏 v0.4.9 已有 Wails 方法签名；旧版 `state.json` 必须无损迁移读取；**新增 UI/前端设置字段严禁透传至严格解码的 Helper 请求**（`internal/helper/server.go:222`，`StartRequest.UnmarshalJSON` 见 `internal/helper/protocol.go:186`）。
+
+### 变更记录（v0.5.12 · 2026-12-29）
+- 新增「应用 / 服务专属线路」：`model.RoutingConfig` 增加可选字段 `serviceRoutes`（`omitempty`；未配置时 JSON 不带该字段）。`ServiceRouteRule` 字段为 `serviceId`、`nodeId`（空串表示跟随默认主节点）、`nodeName`（omitempty）、`subscriptionId`（omitempty）、`enabled`（缺省 true）。不改 `model.RoutingRule`。`serviceRoutes` 只存在 `state.json` 的 `Routing` 中，不进 `traffic.json`。读取时补默认值；`GetState` 深拷贝新切片；备份校验把缺省空值视为合法。
+- 后端是 9 组预设的唯一数据源。新增只读方法 `GetBuiltinServicePresets()`，返回 chatgpt / claude / gemini / cursor / youtube / netflix / telegram / x / github 及其域名。国内 AI（DeepSeek / Kimi / 豆包等）继续留在现有国内直连名单。
+- 每条启用且绑定了明确节点的专属线路编译轻量 selector，tag 为 `scene-<serviceId>`，复用已编译的 `node-<id>` 池，default 指向绑定节点；节点失效时编译与运行都回退 `"proxy"`，不得报错断网。
+- 规则优先级：sniff → hijack-dns → TUN 防回环 → 节点服务器直连 → bypassLan → clash_mode direct → CustomRules 的 direct / block → 已启用 ServiceRoutes → CustomRules 的 proxy → clash_mode global → 广告拦截 → 国内直连 → clash_mode rule。强制直连和屏蔽拦截仍高于专属线路；已启用且绑定有效节点的专属线路命中后走 `scene-<serviceId>`，因此出厂默认和用户自加的强制代理（如 `openai.com`、`github.com`）不能再把已绑定节点的专属线路截去默认主节点。未绑定节点或节点已失效的专属线路按现有回退语义走默认主节点，不得断网。仅直连时暂停专属线路。对应 DNS 规则同样是：自定义直连 → 专属线路远端 DNS → 自定义代理。已启用专属线路的域名同步走远端 DNS。
+- 新增 `SetServiceRouteNode(serviceID, nodeID)`：若运行内核已有 `scene-<serviceId>`，走 `runner.SwitchProxy("scene-"+serviceID, targetTag)` 零断流热切；仅当该出站组尚未编译时才平滑重连。添加或移除专属线路走现有 `UpdateRouting` 并平滑生效。
+- 订阅刷新时，若原 `nodeId` 失效，优先在同一 `subscriptionId` 下按 `nodeName` 续绑新 `nodeId`。仍找不到或节点被删除时回退默认主节点。前端在该行下方显示「原绑定节点「xxx」已下线，已自动回退至默认节点」。
+- `TestDomainRoute` 识别专属线路，返回命中的服务名和实际目标节点名（`serviceId` / `serviceName` / `nodeName`）。命中专属线路时 `reason` 收成一行，例如：`专属线路 openai.com · 命中「ChatGPT / OpenAI」→ 出口：美国硅谷 AI 专线 04`，前端不再把服务名和节点名重复展示。
+- Helper `ProtocolVersion` 从 4 升到 5。旧 Helper 判定不兼容并走现有重装路径。`StartRequest` 继续携带 `RoutingConfig`；Helper 自己编译配置，因此必须认识 `serviceRoutes`。严格解码仍在 `internal/helper/server.go:222` 与 `internal/helper/protocol.go:186`。未配置时 `serviceRoutes` 因 `omitempty` 不出现在 JSON 中。
+
+```ts
+export interface ServiceRouteRule {
+  serviceId: string
+  nodeId: string            // 空串表示跟随默认主节点
+  nodeName?: string
+  subscriptionId?: string
+  enabled: boolean          // 缺省 true
+}
+
+export interface ServicePreset {
+  id: string
+  name: string
+  badge: string
+  domains: string[]
+}
+
+GetBuiltinServicePresets(): Promise<ServicePreset[]>
+SetServiceRouteNode(serviceID: string, nodeID: string): Promise<void>
+```
 
 ### 变更记录（v0.5.5 · 2026-12-24）
 - 支持编辑所有节点（含订阅分组与手动导入节点）的优选域名/服务器地址、端口、名称、TLS SNI、传输 Host，采用 `AppState.nodeOverrides` 独立覆写层 + 有效节点投影向后兼容架构，不修改 `model.Node` 核心持久结构，不触碰 Helper 严格解码边界：
@@ -301,7 +331,7 @@ export interface AppSettings {
   associateClashScheme?: boolean      // 默认 false
   hotkeys?: HotkeySettings
 }
-// 契约红线：上述 UI/桌面偏好字段严禁透传进 Helper 严格解码请求（internal/helper/server.go:152）。
+// 契约红线：上述 UI/桌面偏好字段严禁透传进 Helper 严格解码请求（internal/helper/server.go:222）。
 ```
 
 ### 5.2 窗口可见性与系统电源事件

@@ -98,6 +98,21 @@ export interface RoutingRule {
   note?: string
 }
 
+export interface ServiceRouteRule {
+  serviceId: string
+  nodeId: string
+  nodeName?: string
+  subscriptionId?: string
+  enabled: boolean
+}
+
+export interface ServicePreset {
+  id: string
+  name: string
+  badge: string
+  domains: string[]
+}
+
 export interface RoutingConfig {
   mode: RoutingMode
   ruleFinalAction?: 'proxy' | 'direct'
@@ -105,6 +120,7 @@ export interface RoutingConfig {
   bypassCn: boolean
   blockAds: boolean
   customRules: RoutingRule[]
+  serviceRoutes?: ServiceRouteRule[]
 }
 
 export type AccentColor = 'swiss' | 'glacier' | 'emerald'
@@ -369,6 +385,9 @@ export interface RouteTestResult {
   domain: string
   action: 'direct' | 'proxy' | 'block' | 'unknown'
   reason: string
+  serviceId?: string
+  serviceName?: string
+  nodeName?: string
 }
 
 export interface BuiltinDomainGroup {

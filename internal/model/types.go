@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 )
@@ -90,14 +91,49 @@ type RoutingRule struct {
 	Note      string        `json:"note,omitempty"`
 }
 
+// ServiceRouteRule binds one builtin service preset to an optional outbound node.
+// Empty NodeID means the route follows the current default proxy selector.
+type ServiceRouteRule struct {
+	ServiceID      string `json:"serviceId"`
+	NodeID         string `json:"nodeId"`
+	NodeName       string `json:"nodeName,omitempty"`
+	SubscriptionID string `json:"subscriptionId,omitempty"`
+	Enabled        bool   `json:"enabled"`
+}
+
+// UnmarshalJSON defaults a missing enabled flag to true so older or partial
+// payloads keep the route active unless the user explicitly turns it off.
+func (r *ServiceRouteRule) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		ServiceID      string `json:"serviceId"`
+		NodeID         string `json:"nodeId"`
+		NodeName       string `json:"nodeName,omitempty"`
+		SubscriptionID string `json:"subscriptionId,omitempty"`
+		Enabled        *bool  `json:"enabled"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	r.ServiceID = raw.ServiceID
+	r.NodeID = raw.NodeID
+	r.NodeName = raw.NodeName
+	r.SubscriptionID = raw.SubscriptionID
+	r.Enabled = true
+	if raw.Enabled != nil {
+		r.Enabled = *raw.Enabled
+	}
+	return nil
+}
+
 // RoutingConfig holds user-friendly routing preferences without exposing raw JSON.
 type RoutingConfig struct {
-	Mode            RoutingMode   `json:"mode"`
-	RuleFinalAction string        `json:"ruleFinalAction,omitempty"` // "proxy" (default) or "direct" (only blacklist uses proxy)
-	BypassLAN       bool          `json:"bypassLan"`
-	BypassCN        bool          `json:"bypassCn"`
-	BlockAds        bool          `json:"blockAds"`
-	CustomRules     []RoutingRule `json:"customRules"`
+	Mode            RoutingMode        `json:"mode"`
+	RuleFinalAction string             `json:"ruleFinalAction,omitempty"` // "proxy" (default) or "direct" (only blacklist uses proxy)
+	BypassLAN       bool               `json:"bypassLan"`
+	BypassCN        bool               `json:"bypassCn"`
+	BlockAds        bool               `json:"blockAds"`
+	CustomRules     []RoutingRule      `json:"customRules"`
+	ServiceRoutes   []ServiceRouteRule `json:"serviceRoutes,omitempty"`
 }
 
 // AppSettings holds runtime and safety settings.

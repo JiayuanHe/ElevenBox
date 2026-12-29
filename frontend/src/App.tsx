@@ -50,7 +50,12 @@ const EMPTY_STATUS: RuntimeStatus = {
 }
 
 export default function App() {
-  const [tab, setTab] = useState<NavTab>('dashboard')
+  const [tab, setTab] = useState<NavTab>(() => {
+    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('ebTab') === 'routing') {
+      return 'routing'
+    }
+    return 'dashboard'
+  })
   const [state, setState] = useState<AppState | null>(null)
   const [status, setStatus] = useState<RuntimeStatus>(EMPTY_STATUS)
   const [connections, setConnections] = useState<ConnectionInfo[]>([])
@@ -536,6 +541,19 @@ export default function App() {
     }
   })
 
+  const handleSetServiceRouteNode = (serviceId: string, nodeId: string) => write(async () => {
+    try {
+      await bridge.setServiceRouteNode(serviceId, nodeId)
+      notify('ok', '专属线路出口已更新')
+      return true
+    } catch (err) {
+      notify('err', displayError(err))
+      return false
+    } finally {
+      await refreshState()
+    }
+  })
+
   const handleQuickAddRule = async (host: string, action: 'direct' | 'proxy' | 'block') => {
     try {
       await write(() => bridge.quickAddRule(host, action))
@@ -944,11 +962,19 @@ export default function App() {
             <RoutingView
               routing={state.routing}
               tunEnabled={state.settings.tunEnabled}
+              nodes={state.nodes}
+              selectedNodeName={
+                state.nodes.find((node) => node.id === state.selectedNodeId)?.name ||
+                status.activeNodeName ||
+                '未选择'
+              }
               onUpdateRouting={handleUpdateRouting}
               onChangeMode={handleChangeMode}
               onTestDomain={(input) => bridge.testDomainRoute(input)}
               onPreviewConfig={() => bridge.exportSingBoxPreview()}
               onLoadBuiltinCNDomains={() => bridge.getBuiltinCNDomainGroups()}
+              onLoadServicePresets={() => bridge.getBuiltinServicePresets()}
+              onSetServiceRouteNode={handleSetServiceRouteNode}
               onListProcesses={() => bridge.listRunningProcesses()}
             />
           )}
