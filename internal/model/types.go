@@ -168,6 +168,7 @@ type AppSettings struct {
 	TunEnabled         bool   `json:"tunEnabled"`
 	TunStack           string `json:"tunStack"` // gvisor, mixed, system
 	TunStrictRoute     bool   `json:"tunStrictRoute"`
+	ProxyIPv6          *bool  `json:"proxyIPv6,omitempty"` // 代理 IPv6 流量；缺省 true
 	AutoHealthCheck    bool   `json:"autoHealthCheck"`    // 防断网健康自检
 	AutoRollback       bool   `json:"autoRollback"`       // 自检失败自动回滚网络
 	AutoFailover       bool   `json:"autoFailover"`       // 运行中节点掉线自动故障转移
@@ -181,6 +182,12 @@ type AppSettings struct {
 	CorePath           string `json:"corePath"`
 	Theme              string `json:"theme"` // system, dark, light
 	LogLevel           string `json:"logLevel"`
+}
+
+// ProxyIPv6Enabled reports whether proxied traffic may use IPv6.
+// A missing field defaults to true so upgraded state.json files stay dual-stack compatible.
+func (s AppSettings) ProxyIPv6Enabled() bool {
+	return s.ProxyIPv6 == nil || *s.ProxyIPv6
 }
 
 // GroupTrafficBucket records traffic usage for a single subscription/group on a given day.

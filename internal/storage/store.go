@@ -131,6 +131,7 @@ func DefaultState() model.AppState {
 			TunEnabled:         false,
 			TunStack:           "gvisor",
 			TunStrictRoute:     false,
+			ProxyIPv6:          boolPtr(true),
 			AutoHealthCheck:    true,
 			AutoRollback:       true,
 			AutoFailover:       true,
@@ -558,6 +559,9 @@ func parseState(raw []byte) (model.AppState, error) {
 	if loaded.Settings.AutoProbeExitInfo == nil {
 		loaded.Settings.AutoProbeExitInfo = def.Settings.AutoProbeExitInfo
 	}
+	if loaded.Settings.ProxyIPv6 == nil {
+		loaded.Settings.ProxyIPv6 = def.Settings.ProxyIPv6
+	}
 	if loaded.Settings.MixedPort == 0 {
 		loaded.Settings.MixedPort = def.Settings.MixedPort
 	}
@@ -636,6 +640,9 @@ func (s *Store) GetState() model.AppState {
 	}
 	if cp.Settings.AutoProbeExitInfo != nil {
 		cp.Settings.AutoProbeExitInfo = boolPtr(*cp.Settings.AutoProbeExitInfo)
+	}
+	if cp.Settings.ProxyIPv6 != nil {
+		cp.Settings.ProxyIPv6 = boolPtr(*cp.Settings.ProxyIPv6)
 	}
 	cp.Nodes = make([]model.Node, len(s.state.Nodes))
 	copy(cp.Nodes, s.state.Nodes)

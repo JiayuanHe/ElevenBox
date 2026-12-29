@@ -225,12 +225,25 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	site, ip := embedded.EnsureRuleSets(helperBaseDir())
-	raw, err := req.compile(config.RuleSetPaths{GeositeCN: site, GeoipCN: ip})
-	if err != nil {
+	paths := config.RuleSetPaths{GeositeCN: site, GeoipCN: ip}
+	if _, err := req.compile(paths); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	pid, err := s.startCore(raw)
+	var pid int
+	err := config.RetryTUNStart(func(forceIPv4Only bool) error {
+		raw, compileErr := req.compileMode(paths, forceIPv4Only)
+		if compileErr != nil {
+			return compileErr
+		}
+		var startErr error
+		pid, startErr = s.startCore(raw)
+		return startErr
+	}, func(msg string) {
+		s.mu.Lock()
+		s.appendLogLocked("warn", msg)
+		s.mu.Unlock()
+	})
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return

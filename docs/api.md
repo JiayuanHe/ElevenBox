@@ -4,6 +4,15 @@
 - **状态**：已与老码对齐定稿，作为编码与验收唯一契约（后续任何变更须留痕并双方确认）
 - **兼容性原则**：所有新增字段均为可选或带安全默认值；不删除、不破坏 v0.4.9 已有 Wails 方法签名；旧版 `state.json` 必须无损迁移读取；**新增 UI/前端设置字段严禁透传至严格解码的 Helper 请求**（`internal/helper/server.go:222`，`StartRequest.UnmarshalJSON` 见 `internal/helper/protocol.go:186`）。
 
+### 变更记录（v0.5.14 · 2026-12-29）
+- `AppSettings` 新增可选字段 `proxyIPv6`。缺省或 `state.json` 无该字段时必须视为 `true`（开启），不得落成 Go 零值 `false`。设置页提供「代理 IPv6 流量」开关，默认开启。
+- 开启时：`dns-remote`、全部 `dns-scene-*` 与 `dns-direct` 保持 `prefer_ipv4`，不强杀 AAAA；依赖首位 `action: "sniff"` 透传域名，兼容纯 IPv4、纯 IPv6 与双栈节点。
+- 关闭时：`dns-remote` 与全部 `dns-scene-*` 显式 `"strategy": "ipv4_only"`；对代理与专属线路域名的显式 `query_type: ["AAAA"]` 返回 `action: "predefined"`、`rcode: "NOERROR"` 空应答。`dns-direct` 仍保持 `prefer_ipv4`，国内直连不受影响。
+- 无论该开关开或关，TUN 入站 `tun-in` 都必须双栈接管 IPv6：`address` 同时包含原 IPv4 `/30` 与私有 ULA `/126`（形如 `fdfe:dcba:9876:<hex>::1/126`），`auto_route: true`，`route_exclude_address` 保留 `10.0.0.0/8`、`192.168.0.0/16`、`169.254.0.0/16` 并补充 `fe80::/10`、`ff00::/8`。关闭开关不得撤掉 TUN IPv6 接管。
+- 仅当宿主禁用 IPv6 导致双栈 TUN 初始化或路由失败时，本地启动与 Helper 启动两条路径才自动降级为仅 IPv4 `address` 重试一次，并写诊断日志。默认 TUN stack 仍为 `gvisor`。
+- Helper `ProtocolVersion` 从 6 升到 7。旧 Helper 判定不兼容并走现有重装路径。`proxyIPv6` 属于 Helper 编译所需运行设置，经 `legacySettings` 进入严格解码的 `StartRequest`；缺省仍按 `true` 处理。`DisallowUnknownFields` 与全部安全校验保持不变。严格解码仍在 `internal/helper/server.go:222` 与 `internal/helper/protocol.go` 的 `StartRequest.UnmarshalJSON`。
+- 实时诊断默认主节点出站链文案统一为「默认节点 → <节点名>」，与专属线路「ChatGPT / OpenAI 专线 → <节点名>」同一箭头方向。不改 `NodeOutboundTag`。
+
 ### 变更记录（v0.5.13 · 2026-12-29）
 - 后端仍是预设唯一数据源，`GetBuiltinServicePresets()` 现返回 11 组：chatgpt / claude / gemini / grok / google / cursor / youtube / netflix / telegram / x / github。快捷添加带与「查看内置名单」双 Tab 弹窗全部同步这 11 组。
 - 新增 `grok` · Grok / xAI，徽标 GK，域名 `grok.com`、`x.ai`。与 `x` · X / Twitter 相互独立，互不抢流。

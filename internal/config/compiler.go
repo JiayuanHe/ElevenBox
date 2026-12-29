@@ -25,8 +25,9 @@ type RuleSetPaths struct {
 
 // CompileOptions configures optional compilation inputs such as rulesets and Clash API authentication.
 type CompileOptions struct {
-	RuleSets       RuleSetPaths
-	ClashAPISecret string
+	RuleSets         RuleSetPaths
+	ClashAPISecret   string
+	ForceTunIPv4Only bool
 }
 
 // NodeOutboundTag returns the deterministic sing-box outbound tag for a saved node ID.
@@ -247,11 +248,15 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 		ifName := tunInterfaceName(runtime.GOOS, randBytes)
 		octet := int(randBytes[2]%200) + 10
 		tunAddr := fmt.Sprintf("172.23.%d.1/30", octet)
+		tunAddrs := []string{tunAddr}
+		if !opts.ForceTunIPv4Only {
+			tunAddrs = append(tunAddrs, tunIPv6ULA(randBytes))
+		}
 
 		tunInbound := map[string]any{
 			"type":         "tun",
 			"tag":          "tun-in",
-			"address":      []string{tunAddr},
+			"address":      tunAddrs,
 			"mtu":          1400,
 			"auto_route":   true,
 			"strict_route": state.Settings.TunStrictRoute,
@@ -260,6 +265,8 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 				"10.0.0.0/8",
 				"192.168.0.0/16",
 				"169.254.0.0/16",
+				"fe80::/10",
+				"ff00::/8",
 			},
 		}
 		if ifName != "" {
@@ -295,6 +302,9 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 	// Custom direct DNS stays above service routes. Custom proxy DNS sits below them
 	// so factory openai.com / github.com proxy rules cannot steal a bound scene.
 	dnsRules = append(dnsRules, compileCustomDNSRules(state.Routing.CustomRules, model.RuleActionDirect)...)
+	if !state.Settings.ProxyIPv6Enabled() {
+		dnsRules = append(dnsRules, compileProxyAAAAEmptyRules(state)...)
+	}
 	dnsRules = append(dnsRules, compileServiceRouteDNSRules(state)...)
 	dnsRules = append(dnsRules, compileCustomDNSRules(state.Routing.CustomRules, model.RuleActionProxy)...)
 
@@ -302,6 +312,7 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 
 	// The fallback for rule mode must be independent of the initial mode.
 	isRuleDefaultDirect := state.Routing.RuleFinalAction == "direct"
+	proxyIPv6 := state.Settings.ProxyIPv6Enabled()
 
 	if state.Routing.BypassCN && !isRuleDefaultDirect {
 		if hasGeositeCN {
@@ -315,6 +326,13 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 			"server":        "dns-direct",
 		})
 	}
+	if !proxyIPv6 && !isRuleDefaultDirect {
+		dnsRules = append(dnsRules, map[string]any{
+			"query_type": []string{"AAAA"},
+			"action":     "predefined",
+			"rcode":      "NOERROR",
+		})
+	}
 
 	// In TUN mode, avoid "local" OS resolver to prevent Windows TUN -> OS DNS -> TUN recursion loop.
 	directDNSAddr := "local"
@@ -322,16 +340,21 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 		directDNSAddr = "https://223.5.5.5/dns-query"
 	}
 
+	remoteDNS := map[string]any{
+		"tag":     "dns-remote",
+		"address": "https://1.1.1.1/dns-query",
+		"detour":  "proxy",
+	}
+	if !proxyIPv6 {
+		remoteDNS["strategy"] = "ipv4_only"
+	}
 	dnsServers := []map[string]any{
+		remoteDNS,
 		{
-			"tag":     "dns-remote",
-			"address": "https://1.1.1.1/dns-query",
-			"detour":  "proxy",
-		},
-		{
-			"tag":     "dns-direct",
-			"address": directDNSAddr,
-			"detour":  "direct",
+			"tag":      "dns-direct",
+			"address":  directDNSAddr,
+			"detour":   "direct",
+			"strategy": "prefer_ipv4",
 		},
 	}
 	dnsServers = append(dnsServers, compileServiceRouteDNSServers(state)...)
@@ -767,11 +790,15 @@ func compileServiceRouteDNSServers(state model.AppState) []map[string]any {
 			continue
 		}
 		seen[tag] = struct{}{}
-		servers = append(servers, map[string]any{
+		server := map[string]any{
 			"tag":     tag,
 			"address": "https://1.1.1.1/dns-query",
 			"detour":  ServiceSceneTag(preset.ID),
-		})
+		}
+		if !state.Settings.ProxyIPv6Enabled() {
+			server["strategy"] = "ipv4_only"
+		}
+		servers = append(servers, server)
 	}
 	return servers
 }
@@ -1080,6 +1107,55 @@ func defaultStr(v, fb string) string {
 		return fb
 	}
 	return v
+}
+
+func tunIPv6ULA(randBytes [3]byte) string {
+	return fmt.Sprintf("fdfe:dcba:9876:%02x%02x::1/126", randBytes[0], randBytes[1])
+}
+
+func compileProxyAAAAEmptyRules(state model.AppState) []map[string]any {
+	var rules []map[string]any
+	emptyAAAA := func(match map[string]any) map[string]any {
+		rule := map[string]any{
+			"query_type": []string{"AAAA"},
+			"action":     "predefined",
+			"rcode":      "NOERROR",
+		}
+		for key, value := range match {
+			rule[key] = value
+		}
+		return rule
+	}
+	for _, route := range OrderedServiceRoutes(state.Routing.ServiceRoutes) {
+		if !route.Enabled {
+			continue
+		}
+		preset, ok := LookupServicePreset(route.ServiceID)
+		if !ok || len(preset.Domains) == 0 {
+			continue
+		}
+		rules = append(rules, emptyAAAA(map[string]any{
+			"domain_suffix": append([]string{}, preset.Domains...),
+		}))
+	}
+	for _, r := range state.Routing.CustomRules {
+		if !r.Enabled || r.Action != model.RuleActionProxy {
+			continue
+		}
+		val := SanitizeRuleValue(r.MatchType, r.Value)
+		if val == "" {
+			continue
+		}
+		switch r.MatchType {
+		case model.RuleMatchDomainExact:
+			rules = append(rules, emptyAAAA(map[string]any{"domain": []string{val}}))
+		case model.RuleMatchDomainSuffix:
+			rules = append(rules, emptyAAAA(map[string]any{"domain_suffix": []string{val}}))
+		case model.RuleMatchDomainKeyword:
+			rules = append(rules, emptyAAAA(map[string]any{"domain_keyword": []string{val}}))
+		}
+	}
+	return rules
 }
 
 func tunInterfaceName(goos string, randBytes [3]byte) string {

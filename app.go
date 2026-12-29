@@ -565,13 +565,19 @@ func (a *App) connect(interactive bool) (result error) {
 		helperRequest = &helper.StartRequest{Selected: selectedNode.ID, Nodes: effectiveState.Nodes, Settings: effectiveState.Settings, Routing: effectiveState.Routing, Secret: clashSecret}
 	}
 	geositeCN, geoipCN := core.EnsureRuleSets(a.store.BaseDir())
-	compiledJSON, err := config.CompileSingBoxWithOptions(effectiveState, selectedNode, config.CompileOptions{
+	compileOpts := config.CompileOptions{
 		RuleSets: config.RuleSetPaths{
 			GeositeCN: geositeCN,
 			GeoipCN:   geoipCN,
 		},
 		ClashAPISecret: clashSecret,
-	})
+	}
+	compileConfig := func(forceIPv4Only bool) ([]byte, error) {
+		opts := compileOpts
+		opts.ForceTunIPv4Only = forceIPv4Only
+		return config.CompileSingBoxWithOptions(effectiveState, selectedNode, opts)
+	}
+	compiledJSON, err := compileConfig(false)
 	if err != nil {
 		a.setError(err.Error())
 		return err
@@ -580,17 +586,36 @@ func (a *App) connect(interactive bool) (result error) {
 	loadedTags := collectOutboundTags(selectedNode, effectiveState.Nodes)
 	loadedTags = append(loadedTags, collectSceneTags(effectiveState)...)
 	a.runner.AddLog("info", "app", fmt.Sprintf("正在连接节点：%s (%s, TUN: %v, 免提权服务: %v)", selectedNode.Name, strings.ToUpper(selectedNode.Protocol), effectiveState.Settings.TunEnabled, useHelper))
-	if err := a.runner.StartWithOptions(core.StartOptions{
-		CorePath:       effectiveState.Settings.CorePath,
-		ConfigJSON:     compiledJSON,
-		ClashAPIPort:   effectiveState.Settings.ClashAPIPort,
-		ClashAPISecret: clashSecret,
-		IsTun:          effectiveState.Settings.TunEnabled,
-		HelperRequest:  helperRequest,
-		LoadedNodeTags: loadedTags,
-	}); err != nil {
-		a.setError(err.Error())
-		return err
+	startCore := func(forceIPv4Only bool) error {
+		cfg := compiledJSON
+		if forceIPv4Only {
+			var compileErr error
+			cfg, compileErr = compileConfig(true)
+			if compileErr != nil {
+				return compileErr
+			}
+		}
+		return a.runner.StartWithOptions(core.StartOptions{
+			CorePath:       effectiveState.Settings.CorePath,
+			ConfigJSON:     cfg,
+			ClashAPIPort:   effectiveState.Settings.ClashAPIPort,
+			ClashAPISecret: clashSecret,
+			IsTun:          effectiveState.Settings.TunEnabled,
+			HelperRequest:  helperRequest,
+			LoadedNodeTags: loadedTags,
+		})
+	}
+	var startErr error
+	if effectiveState.Settings.TunEnabled && !useHelper {
+		startErr = config.RetryTUNStart(startCore, func(msg string) {
+			a.runner.AddLog("warn", "guard", msg)
+		})
+	} else {
+		startErr = startCore(false)
+	}
+	if startErr != nil {
+		a.setError(startErr.Error())
+		return startErr
 	}
 
 	sysProxyOn := false
@@ -1753,6 +1778,7 @@ func (a *App) UpdateSettings(settings model.AppSettings) error {
 		prev.TunEnabled != settings.TunEnabled ||
 		prev.TunStack != settings.TunStack ||
 		prev.TunStrictRoute != settings.TunStrictRoute ||
+		prev.ProxyIPv6Enabled() != settings.ProxyIPv6Enabled() ||
 		prev.AllowLAN != settings.AllowLAN ||
 		prev.CorePath != settings.CorePath ||
 		prev.LogLevel != settings.LogLevel

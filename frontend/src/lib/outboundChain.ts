@@ -52,7 +52,7 @@ export function formatOutboundChain(
     else if (hop.startsWith('node-')) nodeHops.push(label)
     else rest.push(label)
   }
-  const ordered = [...scene, ...nodeHops, ...rest]
+  const ordered = [...scene, ...rest, ...nodeHops]
   const text = (ordered.length > 0 ? ordered : hops.map((hop) => hopLabel(hop, nodes, presets))).join(' → ')
   return text.replace(/node-node-/g, '')
 }

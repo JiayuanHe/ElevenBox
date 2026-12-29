@@ -202,6 +202,7 @@ export interface AppSettings {
   tunEnabled: boolean
   tunStack: 'gvisor' | 'mixed' | 'system'
   tunStrictRoute: boolean
+  proxyIPv6?: boolean
   autoHealthCheck: boolean
   autoRollback: boolean
   autoFailover: boolean

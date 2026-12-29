@@ -464,6 +464,24 @@ export function SettingsView({
         <label className="eb-set-row cursor-pointer">
           <div>
             <div className="text-[13px] font-medium" style={{ color: 'var(--eb-ink)' }}>
+              代理 IPv6 流量
+            </div>
+            <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--eb-ink-sub)' }}>
+              默认开启以兼容纯 IPv6 节点；关闭后代理流量仅走 IPv4，仍会防止本机 IPv6 泄漏
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={settings.proxyIPv6 !== false}
+            onChange={(e) => patch({ proxyIPv6: e.target.checked })}
+            className="eb-switch-input"
+            aria-label="代理 IPv6 流量"
+          />
+        </label>
+
+        <label className="eb-set-row cursor-pointer">
+          <div>
+            <div className="text-[13px] font-medium" style={{ color: 'var(--eb-ink)' }}>
               TUN 协议栈模式
             </div>
             <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--eb-ink-sub)' }}>

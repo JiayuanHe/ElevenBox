@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	ProtocolVersion    = 6 // v6: 专属线路增强（独立 DNS / 断旧连接）；旧 helper 会被判定不兼容并自动重装
+	ProtocolVersion    = 7 // v7: TUN 双栈接管 IPv6 与代理 IPv6 开关；旧 helper 会被判定不兼容并自动重装
 	ServiceName        = "ElevenBoxHelper"
 	ServiceDisplayName = "ElevenBox Privileged TUN Helper"
 	DarwinSocketPath   = "/var/run/elevenbox-helper.sock"
@@ -144,6 +144,7 @@ func (req StartRequest) MarshalJSON() ([]byte, error) {
 		TunEnabled:         req.Settings.TunEnabled,
 		TunStack:           req.Settings.TunStack,
 		TunStrictRoute:     req.Settings.TunStrictRoute,
+		ProxyIPv6:          req.Settings.ProxyIPv6,
 		AutoHealthCheck:    req.Settings.AutoHealthCheck,
 		AutoRollback:       req.Settings.AutoRollback,
 		AutoFailover:       req.Settings.AutoFailover,
@@ -168,6 +169,7 @@ type legacySettings struct {
 	TunEnabled         bool   `json:"tunEnabled"`
 	TunStack           string `json:"tunStack"` // gvisor, mixed, system
 	TunStrictRoute     bool   `json:"tunStrictRoute"`
+	ProxyIPv6          *bool  `json:"proxyIPv6,omitempty"`
 	AutoHealthCheck    bool   `json:"autoHealthCheck"`    // 防断网健康自检
 	AutoRollback       bool   `json:"autoRollback"`       // 自检失败自动回滚网络
 	AutoFailover       bool   `json:"autoFailover"`       // 运行中节点掉线自动故障转移
@@ -198,6 +200,7 @@ func (req *StartRequest) UnmarshalJSON(data []byte) error {
 		TunEnabled:         packet.Settings.TunEnabled,
 		TunStack:           packet.Settings.TunStack,
 		TunStrictRoute:     packet.Settings.TunStrictRoute,
+		ProxyIPv6:          packet.Settings.ProxyIPv6,
 		AutoHealthCheck:    packet.Settings.AutoHealthCheck,
 		AutoRollback:       packet.Settings.AutoRollback,
 		AutoFailover:       packet.Settings.AutoFailover,
@@ -216,13 +219,17 @@ func (req *StartRequest) UnmarshalJSON(data []byte) error {
 }
 
 func (req StartRequest) compile(paths config.RuleSetPaths) ([]byte, error) {
+	return req.compileMode(paths, false)
+}
+
+func (req StartRequest) compileMode(paths config.RuleSetPaths, forceTunIPv4Only bool) ([]byte, error) {
 	st := req.Settings
 	if !st.TunEnabled || st.CorePath != "" || len(req.Secret) < 32 || st.ClashAPIPort < 1 || st.ClashAPIPort > 65535 || st.MixedPort < 1 || st.MixedPort > 65535 || st.MixedPort == st.ClashAPIPort {
 		return nil, errors.New("invalid TUN settings")
 	}
 	for _, node := range req.Nodes {
 		if node.ID != "" && node.ID == req.Selected {
-			return config.CompileSingBoxWithOptions(model.AppState{Nodes: req.Nodes, Routing: req.Routing, Settings: st}, node, config.CompileOptions{RuleSets: paths, ClashAPISecret: req.Secret})
+			return config.CompileSingBoxWithOptions(model.AppState{Nodes: req.Nodes, Routing: req.Routing, Settings: st}, node, config.CompileOptions{RuleSets: paths, ClashAPISecret: req.Secret, ForceTunIPv4Only: forceTunIPv4Only})
 		}
 	}
 	return nil, errors.New("missing selected node")

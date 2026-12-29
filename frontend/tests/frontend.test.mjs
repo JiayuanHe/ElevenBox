@@ -1724,3 +1724,29 @@ test('v0.5.13 实时诊断出站链显示服务名和节点名且无裸 node-nod
   await until(() => ui.text().includes('出站链') && ui.text().includes('ChatGPT / OpenAI 专线 → 美国硅谷 AI 专线 04'), '详情抽屉未显示可读出站链')
   assert.equal(ui.text().includes('node-node-'), false, '详情抽屉仍出现裸 node-node-')
 })
+
+test('v0.5.14 设置页代理 IPv6 开关默认开启且文案完整', async t => {
+  const ui = await mount(t)
+  await ui.click('安全与设置')
+  await until(() => ui.text().includes('代理 IPv6 流量'), '设置页未显示代理 IPv6 流量')
+  assert.ok(ui.text().includes('默认开启以兼容纯 IPv6 节点；关闭后代理流量仅走 IPv4，仍会防止本机 IPv6 泄漏'), '副标题不完整')
+  const toggle = ui.doc.querySelector('input[aria-label="代理 IPv6 流量"]')
+  assert.ok(toggle, '未找到代理 IPv6 流量开关')
+  assert.equal(toggle.checked, true, '代理 IPv6 流量默认应为开启')
+  assert.equal(toggle.className.includes('eb-switch-input'), true, '开关样式未对齐标准滑动开关')
+})
+
+test('v0.5.14 默认节点出站链方向为 默认节点 → 节点名', async t => {
+  const ui = await mount(t, {
+    GetBuiltinServicePresets: async () => ([
+      { id: 'chatgpt', name: 'ChatGPT / OpenAI', badge: 'GPT', domains: ['chatgpt.com'] },
+    ]),
+    GetConnections: async () => ([
+      { id: 'c-default', host: 'api.github.com', destination: '140.82.114.6:443', network: 'TCP', rule: 'proxy', chain: 'node-a → proxy', download: 10, upload: 2, start: 'now' },
+      { id: 'c-scene', host: 'chatgpt.com', destination: '104.18.32.47:443', network: 'TCP', rule: 'domain_suffix', chain: 'node-a → scene-chatgpt', download: 8, upload: 1, start: 'now' },
+    ]),
+  })
+  await ui.click('实时诊断')
+  await until(() => ui.text().includes('默认节点 → node') && ui.text().includes('ChatGPT / OpenAI 专线 → node'), '出站链方向未与专属线路对齐')
+  assert.equal(ui.text().includes('node → 默认节点'), false, '默认节点出站链仍是旧方向')
+})
