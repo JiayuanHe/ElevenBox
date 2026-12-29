@@ -16,6 +16,7 @@ import {
   type RoutingConfig,
   type RoutingMode,
   type RuntimeStatus,
+  type ServicePreset,
   type UpdateProgress,
 } from './types'
 import { bridge, getWailsApp } from './lib/bridge'
@@ -133,6 +134,7 @@ export default function App() {
   }, [state?.settings.accentColor, state?.settings.reducedMotion])
   const speed = useSpeedProgress(refreshState, testingMode !== 'idle', foreground)
   const [showLogs, setShowLogs] = useState(false)
+  const [servicePresets, setServicePresets] = useState<ServicePreset[]>([])
   const refreshMetadata = useCallback(async () => {
     const revision = ++version.current
     const [dir, ver, ip] = await Promise.all([
@@ -178,6 +180,10 @@ export default function App() {
     }
     return current
   }), [tab, sample, notify])
+
+  useEffect(() => {
+    void bridge.getBuiltinServicePresets().then(setServicePresets).catch(() => setServicePresets([]))
+  }, [])
 
   useEffect(() => {
     if (!foreground) return
@@ -987,6 +993,8 @@ export default function App() {
               error={statusError || monitorError}
               connections={connections}
               logs={logs}
+              nodes={state.nodes}
+              presets={servicePresets}
               onQuickAddRule={handleQuickAddRule}
             />
           )}

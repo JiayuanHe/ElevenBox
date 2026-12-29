@@ -322,19 +322,21 @@ func CompileSingBoxWithOptions(state model.AppState, activeNode model.Node, opts
 		directDNSAddr = "https://223.5.5.5/dns-query"
 	}
 
-	dnsConfig := map[string]any{
-		"servers": []map[string]any{
-			{
-				"tag":     "dns-remote",
-				"address": "https://1.1.1.1/dns-query",
-				"detour":  "proxy",
-			},
-			{
-				"tag":     "dns-direct",
-				"address": directDNSAddr,
-				"detour":  "direct",
-			},
+	dnsServers := []map[string]any{
+		{
+			"tag":     "dns-remote",
+			"address": "https://1.1.1.1/dns-query",
+			"detour":  "proxy",
 		},
+		{
+			"tag":     "dns-direct",
+			"address": directDNSAddr,
+			"detour":  "direct",
+		},
+	}
+	dnsServers = append(dnsServers, compileServiceRouteDNSServers(state)...)
+	dnsConfig := map[string]any{
+		"servers":  dnsServers,
 		"rules":    dnsRules,
 		"final":    "dns-remote",
 		"strategy": "prefer_ipv4",
@@ -719,9 +721,17 @@ func matchCustomDomainRule(rules []model.RoutingRule, domain string, actions ...
 	return RouteSimulation{}, false
 }
 
+func serviceRouteBound(state model.AppState, route model.ServiceRouteRule) bool {
+	if !route.Enabled || strings.TrimSpace(route.NodeID) == "" {
+		return false
+	}
+	_, found := NodeByID(state.Nodes, route.NodeID)
+	return found
+}
+
 func compileServiceRouteRules(state model.AppState) []map[string]any {
 	var rules []map[string]any
-	for _, route := range state.Routing.ServiceRoutes {
+	for _, route := range OrderedServiceRoutes(state.Routing.ServiceRoutes) {
 		if !route.Enabled {
 			continue
 		}
@@ -730,10 +740,8 @@ func compileServiceRouteRules(state model.AppState) []map[string]any {
 			continue
 		}
 		outbound := "proxy"
-		if route.NodeID != "" {
-			if _, found := NodeByID(state.Nodes, route.NodeID); found {
-				outbound = ServiceSceneTag(preset.ID)
-			}
+		if serviceRouteBound(state, route) {
+			outbound = ServiceSceneTag(preset.ID)
 		}
 		rules = append(rules, map[string]any{
 			"domain_suffix": append([]string{}, preset.Domains...),
@@ -743,9 +751,34 @@ func compileServiceRouteRules(state model.AppState) []map[string]any {
 	return rules
 }
 
+func compileServiceRouteDNSServers(state model.AppState) []map[string]any {
+	var servers []map[string]any
+	seen := map[string]struct{}{}
+	for _, route := range OrderedServiceRoutes(state.Routing.ServiceRoutes) {
+		if !serviceRouteBound(state, route) {
+			continue
+		}
+		preset, ok := LookupServicePreset(route.ServiceID)
+		if !ok {
+			continue
+		}
+		tag := ServiceSceneDNSTag(preset.ID)
+		if _, exists := seen[tag]; exists {
+			continue
+		}
+		seen[tag] = struct{}{}
+		servers = append(servers, map[string]any{
+			"tag":     tag,
+			"address": "https://1.1.1.1/dns-query",
+			"detour":  ServiceSceneTag(preset.ID),
+		})
+	}
+	return servers
+}
+
 func compileServiceRouteDNSRules(state model.AppState) []map[string]any {
 	var rules []map[string]any
-	for _, route := range state.Routing.ServiceRoutes {
+	for _, route := range OrderedServiceRoutes(state.Routing.ServiceRoutes) {
 		if !route.Enabled {
 			continue
 		}
@@ -753,9 +786,13 @@ func compileServiceRouteDNSRules(state model.AppState) []map[string]any {
 		if !ok || len(preset.Domains) == 0 {
 			continue
 		}
+		server := "dns-remote"
+		if serviceRouteBound(state, route) {
+			server = ServiceSceneDNSTag(preset.ID)
+		}
 		rules = append(rules, map[string]any{
 			"domain_suffix": append([]string{}, preset.Domains...),
-			"server":        "dns-remote",
+			"server":        server,
 		})
 	}
 	return rules
@@ -765,15 +802,12 @@ func compileServiceRouteSelectors(state model.AppState, selectorTags []string) [
 	var out []map[string]any
 	members := append([]string{"proxy"}, selectorTags...)
 	seen := map[string]struct{}{}
-	for _, route := range state.Routing.ServiceRoutes {
-		if !route.Enabled || route.NodeID == "" {
+	for _, route := range OrderedServiceRoutes(state.Routing.ServiceRoutes) {
+		if !serviceRouteBound(state, route) {
 			continue
 		}
 		preset, ok := LookupServicePreset(route.ServiceID)
 		if !ok {
-			continue
-		}
-		if _, found := NodeByID(state.Nodes, route.NodeID); !found {
 			continue
 		}
 		tag := ServiceSceneTag(preset.ID)
@@ -786,7 +820,7 @@ func compileServiceRouteSelectors(state model.AppState, selectorTags []string) [
 			"tag":                         tag,
 			"outbounds":                   members,
 			"default":                     NodeOutboundTag(route.NodeID),
-			"interrupt_exist_connections": false,
+			"interrupt_exist_connections": true,
 		})
 	}
 	return out

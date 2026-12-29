@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	ProtocolVersion    = 5 // v5: 专属线路写入 RoutingConfig.serviceRoutes；旧 helper 会被判定不兼容并自动重装
+	ProtocolVersion    = 6 // v6: 专属线路增强（独立 DNS / 断旧连接）；旧 helper 会被判定不兼容并自动重装
 	ServiceName        = "ElevenBoxHelper"
 	ServiceDisplayName = "ElevenBox Privileged TUN Helper"
 	DarwinSocketPath   = "/var/run/elevenbox-helper.sock"

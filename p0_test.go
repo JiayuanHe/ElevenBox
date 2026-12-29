@@ -168,8 +168,8 @@ func TestDeepLinkQueue(t *testing.T) {
 func TestServiceRouteAPIsRebindAndDomainHit(t *testing.T) {
 	a := isolatedApp(t)
 	presets := a.GetBuiltinServicePresets()
-	if len(presets) != 9 {
-		t.Fatalf("want 9 presets, got %d", len(presets))
+	if len(presets) != 11 {
+		t.Fatalf("want 11 presets, got %d", len(presets))
 	}
 	if err := a.store.Update(func(s *model.AppState) {
 		s.Nodes = []model.Node{

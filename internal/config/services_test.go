@@ -10,13 +10,15 @@ import (
 )
 
 func TestBuiltinServicePresetsAreComplete(t *testing.T) {
-	if len(BuiltinServicePresets) != 9 {
-		t.Fatalf("want 9 presets, got %d", len(BuiltinServicePresets))
+	if len(BuiltinServicePresets) != 11 {
+		t.Fatalf("want 11 presets, got %d", len(BuiltinServicePresets))
 	}
 	want := map[string][]string{
-		"chatgpt":  {"openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "auth0.openai.com"},
+		"chatgpt":  {"openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "oai.com", "sora.com", "chatgpt.livekit.cloud", "turn.livekit.cloud", "featuregates.org", "statsigapi.net"},
 		"claude":   {"claude.ai", "anthropic.com", "claudeusercontent.com"},
 		"gemini":   {"gemini.google.com", "aistudio.google.com", "generativelanguage.googleapis.com", "notebooklm.google.com"},
+		"grok":     {"grok.com", "x.ai"},
+		"google":   {"google.com", "googleapis.com", "gstatic.com", "googleusercontent.com", "g.co", "goo.gl", "google.com.hk"},
 		"cursor":   {"cursor.sh", "cursor.com", "githubcopilot.com", "copilot.github.com"},
 		"youtube":  {"youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "ggpht.com"},
 		"netflix":  {"netflix.com", "nflxvideo.net", "nflximg.net", "nflxext.com"},
@@ -32,10 +34,24 @@ func TestBuiltinServicePresetsAreComplete(t *testing.T) {
 		if strings.Join(preset.Domains, ",") != strings.Join(domains, ",") {
 			t.Fatalf("%s domains = %v", preset.ID, preset.Domains)
 		}
+		for _, domain := range preset.Domains {
+			if domain != strings.ToLower(domain) || strings.HasPrefix(domain, ".") {
+				t.Fatalf("%s domain %q must be lowercase and without a leading dot", preset.ID, domain)
+			}
+		}
+	}
+	chatgpt, _ := LookupServicePreset("chatgpt")
+	if len(chatgpt.Domains) != 10 {
+		t.Fatalf("chatgpt domains = %d, want 10", len(chatgpt.Domains))
+	}
+	for _, domain := range chatgpt.Domains {
+		if domain == "auth0.openai.com" {
+			t.Fatal("auth0.openai.com is already covered by openai.com")
+		}
 	}
 }
 
-func TestCompileAllNineServicePresets(t *testing.T) {
+func TestCompileAllElevenServicePresets(t *testing.T) {
 	st := storage.DefaultState()
 	st.Nodes = []model.Node{
 		{ID: "n-default", Name: "默认", Protocol: "trojan", Server: "default.example", Port: 443, Password: "x"},
@@ -102,6 +118,12 @@ func TestCompileServiceRoutesPriorityAndDNS(t *testing.T) {
 			if ob["default"] != "node-n-ai" {
 				t.Fatalf("scene-chatgpt default = %v", ob["default"])
 			}
+			if ob["interrupt_exist_connections"] != true {
+				t.Fatalf("scene-chatgpt interrupt_exist_connections = %v, want true", ob["interrupt_exist_connections"])
+			}
+		}
+		if ob["tag"] == "proxy" && ob["interrupt_exist_connections"] != false {
+			t.Fatalf("proxy interrupt_exist_connections = %v, want false", ob["interrupt_exist_connections"])
 		}
 		if ob["tag"] == "scene-youtube" {
 			t.Fatal("missing node must not compile a scene selector")
@@ -145,12 +167,12 @@ func TestCompileServiceRoutesPriorityAndDNS(t *testing.T) {
 
 	dnsService := false
 	for _, rule := range cfg.DNS.Rules {
-		if domains, ok := rule["domain_suffix"].([]any); ok && containsAny(domains, "chatgpt.com") && rule["server"] == "dns-remote" {
+		if domains, ok := rule["domain_suffix"].([]any); ok && containsAny(domains, "chatgpt.com") && rule["server"] == "dns-scene-chatgpt" {
 			dnsService = true
 		}
 	}
 	if !dnsService {
-		t.Fatal("enabled service route domains must use remote DNS")
+		t.Fatal("bound service route domains must use dns-scene-chatgpt")
 	}
 }
 
@@ -236,7 +258,7 @@ func TestCustomProxyDoesNotHijackBoundServiceRoutes(t *testing.T) {
 
 	dnsChatGPT, dnsOpenAIProxy := -1, -1
 	for i, rule := range cfg.DNS.Rules {
-		if domains, ok := rule["domain_suffix"].([]any); ok && containsAny(domains, "chatgpt.com") && rule["server"] == "dns-remote" {
+		if domains, ok := rule["domain_suffix"].([]any); ok && containsAny(domains, "chatgpt.com") && rule["server"] == "dns-scene-chatgpt" {
 			dnsChatGPT = i
 		}
 		if domains, ok := rule["domain_suffix"].([]any); ok && containsAny(domains, "openai.com") && rule["server"] == "dns-remote" && !containsAny(domains, "chatgpt.com") {
@@ -358,6 +380,208 @@ func TestRebindServiceRoutesBySubscriptionAndName(t *testing.T) {
 	RebindServiceRoutes(&state)
 	if state.Routing.ServiceRoutes[0].NodeID != "new-id" {
 		t.Fatalf("expected rebound node, got %+v", state.Routing.ServiceRoutes[0])
+	}
+}
+
+func TestGeminiAndYouTubeBeatGoogleRegardlessOfAddOrder(t *testing.T) {
+	st := storage.DefaultState()
+	st.Nodes = []model.Node{
+		{ID: "n-default", Name: "默认", Protocol: "trojan", Server: "default.example", Port: 443, Password: "x"},
+		{ID: "n-google", Name: "Google 节点", Protocol: "trojan", Server: "google.example", Port: 443, Password: "x"},
+		{ID: "n-gemini", Name: "Gemini 节点", Protocol: "trojan", Server: "gemini.example", Port: 443, Password: "x"},
+		{ID: "n-yt", Name: "YouTube 节点", Protocol: "trojan", Server: "yt.example", Port: 443, Password: "x"},
+	}
+	st.SelectedNodeID = "n-default"
+	st.Routing.ServiceRoutes = []model.ServiceRouteRule{
+		{ServiceID: "google", NodeID: "n-google", NodeName: "Google 节点", Enabled: true},
+		{ServiceID: "gemini", NodeID: "n-gemini", NodeName: "Gemini 节点", Enabled: true},
+		{ServiceID: "youtube", NodeID: "n-yt", NodeName: "YouTube 节点", Enabled: true},
+	}
+	raw, err := CompileSingBox(st, st.Nodes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		DNS struct {
+			Servers []map[string]any `json:"servers"`
+			Rules   []map[string]any `json:"rules"`
+		} `json:"dns"`
+		Outbounds []map[string]any `json:"outbounds"`
+		Route     struct {
+			Rules []map[string]any `json:"rules"`
+		} `json:"route"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	geminiIdx, youtubeIdx, googleIdx := -1, -1, -1
+	for i, rule := range cfg.Route.Rules {
+		domains, ok := rule["domain_suffix"].([]any)
+		if !ok {
+			continue
+		}
+		if containsAny(domains, "gemini.google.com") {
+			geminiIdx = i
+			if rule["outbound"] != "scene-gemini" {
+				t.Fatalf("gemini outbound = %v", rule["outbound"])
+			}
+		}
+		if containsAny(domains, "youtube.com") {
+			youtubeIdx = i
+			if rule["outbound"] != "scene-youtube" {
+				t.Fatalf("youtube outbound = %v", rule["outbound"])
+			}
+		}
+		if containsAny(domains, "google.com") && !containsAny(domains, "gemini.google.com") {
+			googleIdx = i
+			if rule["outbound"] != "scene-google" {
+				t.Fatalf("google outbound = %v", rule["outbound"])
+			}
+		}
+	}
+	if geminiIdx < 0 || youtubeIdx < 0 || googleIdx < 0 {
+		t.Fatalf("missing compiled rules gemini=%d youtube=%d google=%d", geminiIdx, youtubeIdx, googleIdx)
+	}
+	if !(geminiIdx < googleIdx && youtubeIdx < googleIdx) {
+		t.Fatalf("specific services must precede google gemini=%d youtube=%d google=%d", geminiIdx, youtubeIdx, googleIdx)
+	}
+
+	dnsGemini, dnsGoogle := -1, -1
+	for i, rule := range cfg.DNS.Rules {
+		domains, ok := rule["domain_suffix"].([]any)
+		if !ok {
+			continue
+		}
+		if containsAny(domains, "gemini.google.com") && rule["server"] == "dns-scene-gemini" {
+			dnsGemini = i
+		}
+		if containsAny(domains, "google.com") && !containsAny(domains, "gemini.google.com") && rule["server"] == "dns-scene-google" {
+			dnsGoogle = i
+		}
+	}
+	if dnsGemini < 0 || dnsGoogle < 0 || dnsGemini >= dnsGoogle {
+		t.Fatalf("DNS priority broken gemini=%d google=%d", dnsGemini, dnsGoogle)
+	}
+
+	foundGeminiDNS, foundGoogleDNS := false, false
+	for _, server := range cfg.DNS.Servers {
+		if server["tag"] == "dns-scene-gemini" {
+			foundGeminiDNS = true
+			if server["address"] != "https://1.1.1.1/dns-query" || server["detour"] != "scene-gemini" {
+				t.Fatalf("dns-scene-gemini = %+v", server)
+			}
+		}
+		if server["tag"] == "dns-scene-google" {
+			foundGoogleDNS = true
+			if server["detour"] != "scene-google" {
+				t.Fatalf("dns-scene-google detour = %v", server["detour"])
+			}
+		}
+		if server["tag"] == "dns-remote" && server["detour"] != "proxy" {
+			t.Fatalf("dns-remote detour changed: %v", server["detour"])
+		}
+	}
+	if !foundGeminiDNS || !foundGoogleDNS {
+		t.Fatal("bound scenes must compile dedicated dns-scene servers")
+	}
+
+	nodes := st.Nodes
+	geminiHit := SimulateDomainRouteWithNodes(st.Routing, nodes, "n-default", "gemini.google.com")
+	if geminiHit.ServiceID != "gemini" || geminiHit.NodeName != "Gemini 节点" {
+		t.Fatalf("gemini.google.com stolen: %+v", geminiHit)
+	}
+	googleHit := SimulateDomainRouteWithNodes(st.Routing, nodes, "n-default", "google.com")
+	if googleHit.ServiceID != "google" || googleHit.NodeName != "Google 节点" {
+		t.Fatalf("google.com = %+v", googleHit)
+	}
+	aiStudio := SimulateDomainRouteWithNodes(st.Routing, nodes, "n-default", "generativelanguage.googleapis.com")
+	if aiStudio.ServiceID != "gemini" {
+		t.Fatalf("generativelanguage.googleapis.com = %+v", aiStudio)
+	}
+}
+
+func TestGrokIndependentFromXAndChatGPTNewDomains(t *testing.T) {
+	cfg := model.RoutingConfig{
+		Mode: model.RoutingModeRule,
+		ServiceRoutes: []model.ServiceRouteRule{
+			{ServiceID: "x", NodeID: "n-x", NodeName: "X 节点", Enabled: true},
+			{ServiceID: "grok", NodeID: "n-grok", NodeName: "Grok 节点", Enabled: true},
+			{ServiceID: "chatgpt", NodeID: "n-ai", NodeName: "AI 专线", Enabled: true},
+			{ServiceID: "google", NodeID: "n-google", NodeName: "Google 节点", Enabled: true},
+			{ServiceID: "gemini", NodeID: "n-gemini", NodeName: "Gemini 节点", Enabled: true},
+		},
+	}
+	nodes := []model.Node{
+		{ID: "n-x", Name: "X 节点"},
+		{ID: "n-grok", Name: "Grok 节点"},
+		{ID: "n-ai", Name: "AI 专线"},
+		{ID: "n-google", Name: "Google 节点"},
+		{ID: "n-gemini", Name: "Gemini 节点"},
+		{ID: "n-default", Name: "默认节点"},
+	}
+	grok := SimulateDomainRouteWithNodes(cfg, nodes, "n-default", "grok.com")
+	if grok.ServiceID != "grok" || grok.ServiceName != "Grok / xAI" || grok.NodeName != "Grok 节点" {
+		t.Fatalf("grok.com = %+v", grok)
+	}
+	xai := SimulateDomainRouteWithNodes(cfg, nodes, "n-default", "x.ai")
+	if xai.ServiceID != "grok" {
+		t.Fatalf("x.ai = %+v", xai)
+	}
+	twitter := SimulateDomainRouteWithNodes(cfg, nodes, "n-default", "x.com")
+	if twitter.ServiceID != "x" || twitter.NodeName != "X 节点" {
+		t.Fatalf("x.com must stay on X / Twitter, got %+v", twitter)
+	}
+	for _, domain := range []string{"sora.com", "oai.com", "chatgpt.livekit.cloud", "turn.livekit.cloud", "featuregates.org", "statsigapi.net"} {
+		hit := SimulateDomainRouteWithNodes(cfg, nodes, "n-default", domain)
+		if hit.ServiceID != "chatgpt" {
+			t.Fatalf("%s = %+v", domain, hit)
+		}
+	}
+	gemini := SimulateDomainRouteWithNodes(cfg, nodes, "n-default", "gemini.google.com")
+	if gemini.ServiceID != "gemini" {
+		t.Fatalf("gemini.google.com = %+v", gemini)
+	}
+	google := SimulateDomainRouteWithNodes(cfg, nodes, "n-default", "google.com")
+	if google.ServiceID != "google" {
+		t.Fatalf("google.com = %+v", google)
+	}
+}
+
+func TestSceneSelectorsInterruptConnectionsAndProxyDoesNot(t *testing.T) {
+	st := storage.DefaultState()
+	st.Nodes = []model.Node{
+		{ID: "n-default", Name: "默认", Protocol: "trojan", Server: "default.example", Port: 443, Password: "x"},
+		{ID: "n-ai", Name: "AI 专线", Protocol: "trojan", Server: "ai.example", Port: 443, Password: "x"},
+	}
+	st.SelectedNodeID = "n-default"
+	st.Routing.ServiceRoutes = []model.ServiceRouteRule{
+		{ServiceID: "chatgpt", NodeID: "n-ai", NodeName: "AI 专线", Enabled: true},
+	}
+	raw, err := CompileSingBox(st, st.Nodes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Outbounds []map[string]any `json:"outbounds"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	sceneOK, proxyOK := false, false
+	for _, ob := range cfg.Outbounds {
+		if ob["tag"] == "scene-chatgpt" {
+			sceneOK = ob["interrupt_exist_connections"] == true
+		}
+		if ob["tag"] == "proxy" {
+			proxyOK = ob["interrupt_exist_connections"] == false
+		}
+	}
+	if !sceneOK {
+		t.Fatal("scene-chatgpt must interrupt existing connections")
+	}
+	if !proxyOK {
+		t.Fatal("proxy selector must keep interrupt_exist_connections false")
 	}
 }
 

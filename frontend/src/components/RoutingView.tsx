@@ -904,7 +904,7 @@ export function RoutingView({
                 查看内置名单
                 <span className="eb-kbd">
                   {catalogTab === 'services'
-                    ? `${filteredServicePresets.length} / ${servicePresets.length || 9} 组`
+                    ? `${filteredServicePresets.length} / ${servicePresets.length || 11} 组`
                     : trimmedBuiltinSearch
                       ? `${matchedBuiltinDomains} / ${totalBuiltinDomains} 项`
                       : `显式域名 ${totalBuiltinDomains} 项`}
@@ -930,7 +930,7 @@ export function RoutingView({
                   aria-pressed={catalogTab === 'services'}
                   onClick={() => setCatalogTab('services')}
                 >
-                  专属服务预设（9 组）
+                  专属服务预设（{servicePresets.length || 11} 组）
                 </button>
                 <button
                   type="button"

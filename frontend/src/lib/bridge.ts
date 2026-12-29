@@ -328,9 +328,11 @@ const mockState: AppState = {
 }
 
 const PREVIEW_SERVICE_PRESETS: ServicePreset[] = [
-  { id: 'chatgpt', name: 'ChatGPT / OpenAI', badge: 'GPT', domains: ['openai.com', 'chatgpt.com', 'oaistatic.com', 'oaiusercontent.com', 'auth0.openai.com'] },
+  { id: 'chatgpt', name: 'ChatGPT / OpenAI', badge: 'GPT', domains: ['openai.com', 'chatgpt.com', 'oaistatic.com', 'oaiusercontent.com', 'oai.com', 'sora.com', 'chatgpt.livekit.cloud', 'turn.livekit.cloud', 'featuregates.org', 'statsigapi.net'] },
   { id: 'claude', name: 'Claude / Anthropic', badge: 'CL', domains: ['claude.ai', 'anthropic.com', 'claudeusercontent.com'] },
   { id: 'gemini', name: 'Gemini / AI Studio', badge: 'GM', domains: ['gemini.google.com', 'aistudio.google.com', 'generativelanguage.googleapis.com', 'notebooklm.google.com'] },
+  { id: 'grok', name: 'Grok / xAI', badge: 'GK', domains: ['grok.com', 'x.ai'] },
+  { id: 'google', name: 'Google', badge: 'GG', domains: ['google.com', 'googleapis.com', 'gstatic.com', 'googleusercontent.com', 'g.co', 'goo.gl', 'google.com.hk'] },
   { id: 'cursor', name: 'Cursor / Copilot', badge: 'CU', domains: ['cursor.sh', 'cursor.com', 'githubcopilot.com', 'copilot.github.com'] },
   { id: 'youtube', name: 'YouTube', badge: 'YT', domains: ['youtube.com', 'youtu.be', 'googlevideo.com', 'ytimg.com', 'ggpht.com'] },
   { id: 'netflix', name: 'Netflix', badge: 'NF', domains: ['netflix.com', 'nflxvideo.net', 'nflximg.net', 'nflxext.com'] },
@@ -343,8 +345,25 @@ function domainMatchesSuffix(domain: string, suffix: string): boolean {
   return domain === suffix || domain.endsWith('.' + suffix)
 }
 
+function previewPresetMoreSpecific(a: ServicePreset, b: ServicePreset): boolean {
+  return a.domains.some((da) => b.domains.some((db) => da !== db && domainMatchesSuffix(da, db)))
+}
+
+function orderedPreviewRoutes(routes: ServiceRouteRule[]): ServiceRouteRule[] {
+  return [...routes].sort((left, right) => {
+    const a = PREVIEW_SERVICE_PRESETS.find((item) => item.id === left.serviceId)
+    const b = PREVIEW_SERVICE_PRESETS.find((item) => item.id === right.serviceId)
+    if (!a || !b) return 0
+    if (previewPresetMoreSpecific(a, b)) return -1
+    if (previewPresetMoreSpecific(b, a)) return 1
+    if (a.id === 'google' && (b.id === 'gemini' || b.id === 'youtube')) return 1
+    if (b.id === 'google' && (a.id === 'gemini' || a.id === 'youtube')) return -1
+    return 0
+  })
+}
+
 function matchPreviewServiceRoute(domain: string): RouteTestResult | null {
-  const routes = mockState.routing.serviceRoutes ?? []
+  const routes = orderedPreviewRoutes(mockState.routing.serviceRoutes ?? [])
   for (const route of routes) {
     if (!route.enabled) continue
     const preset = PREVIEW_SERVICE_PRESETS.find((item) => item.id === route.serviceId)
@@ -492,7 +511,9 @@ export const bridge = {
       return list
     }
     if (!mockConnected) return []
-    const active = mockState.nodes.find((n) => n.id === mockState.selectedNodeId)?.name ?? 'proxy'
+    const selectedId = mockState.selectedNodeId
+    const chatgptRoute = (mockState.routing.serviceRoutes ?? []).find((route) => route.serviceId === 'chatgpt' && route.enabled)
+    const chatgptNodeId = chatgptRoute?.nodeId || selectedId
     return [
       {
         id: 'c-1',
@@ -500,7 +521,7 @@ export const bridge = {
         destination: '140.82.114.6:443',
         network: 'TCP',
         rule: 'domain_suffix: github.com',
-        chain: active,
+        chain: `node-${selectedId} → proxy`,
         upload: 128_400,
         download: 2_840_200,
         start: new Date().toISOString(),
@@ -511,7 +532,7 @@ export const bridge = {
         destination: '104.18.32.47:443',
         network: 'TCP',
         rule: 'domain_suffix: openai.com',
-        chain: active,
+        chain: chatgptRoute?.nodeId ? `node-${chatgptNodeId} → scene-chatgpt` : `node-${selectedId} → proxy`,
         upload: 64_100,
         download: 1_120_000,
         start: new Date().toISOString(),
@@ -1133,7 +1154,7 @@ export const bridge = {
   async getAppVersion(): Promise<string> {
     const app = getWailsApp()
     if (app) return app.GetAppVersion()
-    return 'v0.5.12'
+    return 'v0.5.13'
   },
 
   async getUpdateProgress(): Promise<UpdateProgress> {

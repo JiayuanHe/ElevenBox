@@ -1,5 +1,6 @@
 import { getWailsApp } from '../lib/bridge'
-import type { DiagnosticList, DnsRecord, ConnectionInfo, LogEntry } from '../types'
+import type { DiagnosticList, DnsRecord, ConnectionInfo, LogEntry, NodeItem, ServicePreset } from '../types'
+import { formatOutboundChain, isDirectChain } from '../lib/outboundChain'
 import { useMemo, useState, useEffect, useRef } from 'react'
 import { copyText, displayError } from '../lib/safety'
 import { Activity, Check, Copy, Search, X } from 'lucide-react'
@@ -33,6 +34,8 @@ interface Props {
   error: string
   connections: ConnectionInfo[]
   logs: LogEntry[]
+  nodes: NodeItem[]
+  presets: ServicePreset[]
   onQuickAddRule: (host: string, action: 'direct' | 'proxy' | 'block') => Promise<void>
 }
 
@@ -42,6 +45,8 @@ export function MonitorView({
   error,
   connections: live,
   logs,
+  nodes,
+  presets,
   onQuickAddRule,
   initialLogs,
   connected,
@@ -123,9 +128,10 @@ export function MonitorView({
         c.destination.toLowerCase().includes(q) ||
         (c.rule || 'default').toLowerCase().includes(q) ||
         c.chain.toLowerCase().includes(q) ||
+        formatOutboundChain(c.chain, nodes, presets).toLowerCase().includes(q) ||
         c.network.toLowerCase().includes(q),
     )
-  }, [displayedLive, q])
+  }, [displayedLive, q, nodes, presets])
 
   const filteredFailed = useMemo(() => {
     if (!q) return failedRows
@@ -425,7 +431,8 @@ export function MonitorView({
                 <tbody>
                   {filteredActive.map((c) => {
                     const targetHost = validTarget(c.host) ? c.host : ''
-                    const isDirect = c.chain === 'direct'
+                    const isDirect = isDirectChain(c.chain)
+                    const readableChain = formatOutboundChain(c.chain, nodes, presets)
                     return (
                       <tr key={c.id} onClick={() => setSelected(c)} className="cursor-pointer">
                         <td className="font-semibold">
@@ -447,9 +454,9 @@ export function MonitorView({
                           </span>
                         </td>
                         <td className="max-w-[108px] truncate" title={c.rule || 'default'} style={{ color: 'var(--eb-ink-sub)' }}>{c.rule || 'default'}</td>
-                        <td className="whitespace-nowrap">
-                          <span className={isDirect ? 'eb-badge-direct' : 'eb-badge-proxy'} title={isDirect ? '直连' : `代理 · ${c.chain}`}>
-                            {isDirect ? '直连' : `代理 · ${c.chain}`}
+                        <td>
+                          <span className={isDirect ? 'eb-badge-direct' : 'eb-badge-proxy eb-chain-label'} title={readableChain}>
+                            {readableChain}
                           </span>
                         </td>
                         <td className="whitespace-nowrap text-right font-mono tabular-nums" style={{ color: 'var(--eb-ink-sub)' }}>
@@ -699,7 +706,7 @@ export function MonitorView({
               规则 <span style={{ color: 'var(--eb-ink)' }}>{selected.rule || '未知'}</span> {selected.rulePayload}
             </p>
             <p>
-              出站链 <span style={{ color: 'var(--eb-ink)' }}>{selected.chain || '未知'}</span>
+              出站链 <span style={{ color: 'var(--eb-ink)' }}>{formatOutboundChain(selected.chain, nodes, presets)}</span>
             </p>
             <p>
               进程 <span style={{ color: 'var(--eb-ink)' }}>{selected.processName || '未知'}</span>{' '}

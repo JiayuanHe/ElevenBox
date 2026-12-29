@@ -1,6 +1,7 @@
 package config
 
 import (
+	"sort"
 	"strings"
 
 	"elevenbox/internal/model"
@@ -14,11 +15,13 @@ type ServicePreset struct {
 	Domains []string `json:"domains"`
 }
 
-// BuiltinServicePresets is the single source of truth for the 9 service route groups.
+// BuiltinServicePresets is the single source of truth for the 11 service route groups.
 var BuiltinServicePresets = []ServicePreset{
-	{ID: "chatgpt", Name: "ChatGPT / OpenAI", Badge: "GPT", Domains: []string{"openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "auth0.openai.com"}},
+	{ID: "chatgpt", Name: "ChatGPT / OpenAI", Badge: "GPT", Domains: []string{"openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "oai.com", "sora.com", "chatgpt.livekit.cloud", "turn.livekit.cloud", "featuregates.org", "statsigapi.net"}},
 	{ID: "claude", Name: "Claude / Anthropic", Badge: "CL", Domains: []string{"claude.ai", "anthropic.com", "claudeusercontent.com"}},
 	{ID: "gemini", Name: "Gemini / AI Studio", Badge: "GM", Domains: []string{"gemini.google.com", "aistudio.google.com", "generativelanguage.googleapis.com", "notebooklm.google.com"}},
+	{ID: "grok", Name: "Grok / xAI", Badge: "GK", Domains: []string{"grok.com", "x.ai"}},
+	{ID: "google", Name: "Google", Badge: "GG", Domains: []string{"google.com", "googleapis.com", "gstatic.com", "googleusercontent.com", "g.co", "goo.gl", "google.com.hk"}},
 	{ID: "cursor", Name: "Cursor / Copilot", Badge: "CU", Domains: []string{"cursor.sh", "cursor.com", "githubcopilot.com", "copilot.github.com"}},
 	{ID: "youtube", Name: "YouTube", Badge: "YT", Domains: []string{"youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "ggpht.com"}},
 	{ID: "netflix", Name: "Netflix", Badge: "NF", Domains: []string{"netflix.com", "nflxvideo.net", "nflximg.net", "nflxext.com"}},
@@ -30,6 +33,11 @@ var BuiltinServicePresets = []ServicePreset{
 // ServiceSceneTag returns the lightweight selector tag for a service route.
 func ServiceSceneTag(serviceID string) string {
 	return "scene-" + serviceID
+}
+
+// ServiceSceneDNSTag returns the dedicated remote DNS server tag for a bound service route.
+func ServiceSceneDNSTag(serviceID string) string {
+	return "dns-scene-" + serviceID
 }
 
 // LookupServicePreset finds a builtin preset by id.
@@ -53,9 +61,11 @@ func DomainMatchesSuffix(domain, suffix string) bool {
 	return domain == suffix || strings.HasSuffix(domain, "."+suffix)
 }
 
-// MatchServicePreset returns the first enabled service route whose preset domains match the host.
+// MatchServicePreset returns the enabled service route whose preset domains match the host.
+// More specific presets such as gemini and youtube are evaluated before the broader google group,
+// regardless of the order in which the user added those routes.
 func MatchServicePreset(routes []model.ServiceRouteRule, domain string) (model.ServiceRouteRule, ServicePreset, bool) {
-	for _, route := range routes {
+	for _, route := range OrderedServiceRoutes(routes) {
 		if !route.Enabled {
 			continue
 		}
@@ -70,6 +80,50 @@ func MatchServicePreset(routes []model.ServiceRouteRule, domain string) (model.S
 		}
 	}
 	return model.ServiceRouteRule{}, ServicePreset{}, false
+}
+
+// OrderedServiceRoutes returns a copy of routes sorted so more specific services compile and match first.
+func OrderedServiceRoutes(routes []model.ServiceRouteRule) []model.ServiceRouteRule {
+	if len(routes) == 0 {
+		return nil
+	}
+	out := append([]model.ServiceRouteRule{}, routes...)
+	sort.SliceStable(out, func(i, j int) bool {
+		return serviceRouteBefore(out[i], out[j])
+	})
+	return out
+}
+
+func serviceRouteBefore(a, b model.ServiceRouteRule) bool {
+	pa, oka := LookupServicePreset(a.ServiceID)
+	pb, okb := LookupServicePreset(b.ServiceID)
+	if !oka || !okb {
+		return false
+	}
+	if presetMoreSpecific(pa, pb) {
+		return true
+	}
+	if presetMoreSpecific(pb, pa) {
+		return false
+	}
+	if pa.ID == "google" && (pb.ID == "gemini" || pb.ID == "youtube") {
+		return false
+	}
+	if pb.ID == "google" && (pa.ID == "gemini" || pa.ID == "youtube") {
+		return true
+	}
+	return false
+}
+
+func presetMoreSpecific(a, b ServicePreset) bool {
+	for _, da := range a.Domains {
+		for _, db := range b.Domains {
+			if da != db && DomainMatchesSuffix(da, db) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // NodeByID finds a node in the given list.

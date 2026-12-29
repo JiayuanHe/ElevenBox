@@ -1645,7 +1645,7 @@ func (a *App) GetBuiltinCNDomainGroups() []config.BuiltinDomainGroup {
 	return config.BuiltinCNDomainGroups
 }
 
-// GetBuiltinServicePresets returns the 9 builtin application/service route groups.
+// GetBuiltinServicePresets returns the 11 builtin application/service route groups.
 func (a *App) GetBuiltinServicePresets() []config.ServicePreset {
 	return config.BuiltinServicePresets
 }
@@ -1699,8 +1699,10 @@ func (a *App) SetServiceRouteNode(serviceID, nodeID string) error {
 			target = config.NodeOutboundTag(nodeID)
 		}
 		if err := a.runner.SwitchProxy(sceneTag, target); err == nil {
-			a.runner.AddLog("info", "routing", fmt.Sprintf("已无感热切换专属线路 %s", preset.Name))
+			a.runner.AddLog("info", "routing", fmt.Sprintf("已切换专属线路 %s，并断开该服务旧连接", preset.Name))
 			return nil
+		} else {
+			a.runner.AddLog("error", "routing", fmt.Sprintf("专属线路 %s 热切换失败，将重新连接: %v", preset.Name, err))
 		}
 	}
 	return a.Connect()

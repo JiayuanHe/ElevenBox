@@ -4,6 +4,18 @@
 - **状态**：已与老码对齐定稿，作为编码与验收唯一契约（后续任何变更须留痕并双方确认）
 - **兼容性原则**：所有新增字段均为可选或带安全默认值；不删除、不破坏 v0.4.9 已有 Wails 方法签名；旧版 `state.json` 必须无损迁移读取；**新增 UI/前端设置字段严禁透传至严格解码的 Helper 请求**（`internal/helper/server.go:222`，`StartRequest.UnmarshalJSON` 见 `internal/helper/protocol.go:186`）。
 
+### 变更记录（v0.5.13 · 2026-12-29）
+- 后端仍是预设唯一数据源，`GetBuiltinServicePresets()` 现返回 11 组：chatgpt / claude / gemini / grok / google / cursor / youtube / netflix / telegram / x / github。快捷添加带与「查看内置名单」双 Tab 弹窗全部同步这 11 组。
+- 新增 `grok` · Grok / xAI，徽标 GK，域名 `grok.com`、`x.ai`。与 `x` · X / Twitter 相互独立，互不抢流。
+- 新增 `google` · Google，徽标 GG，域名 `google.com`、`googleapis.com`、`gstatic.com`、`googleusercontent.com`、`g.co`、`goo.gl`、`google.com.hk`。
+- 编译与 `TestDomainRoute` 匹配时，更具体的 gemini（`gemini.google.com` / `aistudio.google.com` / `generativelanguage.googleapis.com` / `notebooklm.google.com`）与 youtube（`youtube.com` / `googlevideo.com` 等）始终排在宽泛的 google 之前。无论用户添加顺序如何，规则都按「具体服务优先于 google」生成。同时开启 Gemini 到节点 A、Google 到节点 B 时，`gemini.google.com` 不得被 `google.com` / `googleapis.com` 抢走。
+- chatgpt 预设去掉已被 `openai.com` 覆盖的 `auth0.openai.com`，补齐 `oai.com`、`sora.com`、`chatgpt.livekit.cloud`、`turn.livekit.cloud`、`featuregates.org`、`statsigapi.net`。最终共 10 个域名，无前导点、全小写。
+- 实时诊断把出站链译成可读名称：`scene-chatgpt` 显示为「ChatGPT / OpenAI 专线」，其他 `scene-<serviceId>` 显示为预设服务名加「专线」；`node-<id>` 匹配 `state.Nodes` 显示真实节点名，并兼容 `node-node-...` 的单层去前缀。`proxy` 显示为默认节点，`direct` 显示为直连，`block` 显示为拦截。不改 `NodeOutboundTag` 规则。列表与详情抽屉都不得再出现裸 `node-node-`。
+- `compileServiceRouteSelectors` 生成的 `scene-*` selector 将 `interrupt_exist_connections` 设为 true；主 `proxy` selector 仍为 false。切换 ChatGPT 节点只断开 ChatGPT 自己的旧长连接。`SetServiceRouteNode` 在 `SwitchProxy` 失败并回退 `Connect()` 时补打错误日志。
+- 每条已启用且绑定有效节点的专属线路编译独立远程 DNS：tag `dns-scene-<serviceId>`，address `https://1.1.1.1/dns-query`，detour `scene-<serviceId>`。对应服务域名指向该 DNS。`dns-remote` 继续供其他代理流量使用。
+- 规则优先级保持：自定义 direct/block 高于专属线路，专属线路高于自定义 proxy。仅直连模式暂停专属线路。未绑定或节点失效时回退默认主节点。
+- Helper `ProtocolVersion` 从 5 升到 6。旧 Helper 判定不兼容并走现有重装路径。`DisallowUnknownFields` 与全部安全校验保持不变。严格解码仍在 `internal/helper/server.go:222` 与 `internal/helper/protocol.go:186`。
+
 ### 变更记录（v0.5.12 · 2026-12-29）
 - 新增「应用 / 服务专属线路」：`model.RoutingConfig` 增加可选字段 `serviceRoutes`（`omitempty`；未配置时 JSON 不带该字段）。`ServiceRouteRule` 字段为 `serviceId`、`nodeId`（空串表示跟随默认主节点）、`nodeName`（omitempty）、`subscriptionId`（omitempty）、`enabled`（缺省 true）。不改 `model.RoutingRule`。`serviceRoutes` 只存在 `state.json` 的 `Routing` 中，不进 `traffic.json`。读取时补默认值；`GetState` 深拷贝新切片；备份校验把缺省空值视为合法。
 - 后端是 9 组预设的唯一数据源。新增只读方法 `GetBuiltinServicePresets()`，返回 chatgpt / claude / gemini / cursor / youtube / netflix / telegram / x / github 及其域名。国内 AI（DeepSeek / Kimi / 豆包等）继续留在现有国内直连名单。

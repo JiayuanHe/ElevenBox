@@ -1679,7 +1679,48 @@ test('v0.5.12 节点下线回退提示、仅直连暂停、命中检测与双 Ta
   await delay(20)
   await until(() => ui.text().includes('专属线路已暂停'), '仅直连未提示专属线路暂停')
   await ui.click('查看内置名单')
-  await until(() => ui.text().includes('专属服务预设（9 组）') && ui.text().includes('国内直连名单'), '未打开双 Tab 内置名单')
+  await until(() => ui.text().includes('专属服务预设（2 组）') && ui.text().includes('国内直连名单'), '未打开双 Tab 内置名单')
   await ui.click('国内直连名单')
   await until(() => ui.text().includes('baidu.com'), '国内直连名单 Tab 未显示')
+})
+
+test('v0.5.13 十一组预设含 Google 与 Grok，快捷带与名单同步', async t => {
+  const ui = await mount(t)
+  await ui.click('可视化分流')
+  await until(() => ui.text().includes('Grok / xAI') && ui.text().includes('Google'), '未展示 Google / Grok 预设')
+  const card = [...ui.doc.querySelectorAll('.eb-card')].find(el => el.textContent.includes('应用 / 服务专属线路'))
+  assert.ok(card, '未找到专属线路卡片')
+  const chips = [...card.querySelectorAll('.eb-scene-chip')].map(el => el.textContent)
+  for (const name of ['ChatGPT / OpenAI', 'Claude / Anthropic', 'Gemini / AI Studio', 'Grok / xAI', 'Google', 'Cursor / Copilot', 'YouTube', 'Netflix', 'Telegram', 'X / Twitter', 'GitHub']) {
+    assert.ok(chips.some(text => text.includes(name)), '快捷添加带缺少 ' + name)
+  }
+  assert.equal(chips.length, 11, '快捷添加带预设数量不是 11')
+  await ui.click('查看内置名单')
+  await until(() => ui.text().includes('专属服务预设（11 组）'), '名单未显示 11 组预设')
+  assert.ok(ui.text().includes('grok.com') && ui.text().includes('google.com') && ui.text().includes('sora.com'), '名单未列出新增域名')
+})
+
+test('v0.5.13 实时诊断出站链显示服务名和节点名且无裸 node-node-', async t => {
+  const ui = await mount(t, {
+    GetBuiltinServicePresets: async () => ([
+      { id: 'chatgpt', name: 'ChatGPT / OpenAI', badge: 'GPT', domains: ['chatgpt.com'] },
+    ]),
+    GetConnections: async () => ([
+      { id: 'c-scene', host: 'chatgpt.com', destination: '104.18.32.47:443', network: 'TCP', rule: 'domain_suffix', chain: 'node-node-abc123 → scene-chatgpt', download: 10, upload: 2, start: 'now' },
+      { id: 'c-direct', host: 'www.bilibili.com', destination: '119.29.29.29:443', network: 'TCP', rule: 'CN', chain: 'direct', download: 8, upload: 1, start: 'now' },
+    ]),
+  })
+  ui.state.nodes = [
+    { id: 'node-abc123', name: '美国硅谷 AI 专线 04', protocol: 'ss', subscriptionId: '1', port: 80 },
+  ]
+  if (ui.window.tick) await ui.window.tick()
+  await delay(20)
+  await ui.click('实时诊断')
+  await until(() => ui.text().includes('ChatGPT / OpenAI 专线') && ui.text().includes('美国硅谷 AI 专线 04'), '列表未显示可读出站链')
+  assert.equal(ui.text().includes('node-node-'), false, '列表仍出现裸 node-node-')
+  const row = [...ui.doc.querySelectorAll('tr')].find(el => el.textContent.includes('chatgpt.com'))
+  assert.ok(row, '未找到 ChatGPT 连接行')
+  row.click()
+  await until(() => ui.text().includes('出站链') && ui.text().includes('ChatGPT / OpenAI 专线 → 美国硅谷 AI 专线 04'), '详情抽屉未显示可读出站链')
+  assert.equal(ui.text().includes('node-node-'), false, '详情抽屉仍出现裸 node-node-')
 })
