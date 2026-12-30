@@ -22,6 +22,7 @@ import {
 import { bridge, getWailsApp } from './lib/bridge'
 import { pickBestNodeId } from './lib/format'
 import { DashboardView } from './components/DashboardView'
+import { useActionConfirm } from './components/ActionConfirm'
 import { NodesView } from './components/NodesView'
 import { RoutingView } from './components/RoutingView'
 import { MonitorView } from './components/MonitorView'
@@ -128,6 +129,7 @@ export default function App() {
 
   const foreground = useForeground()
   useEscape()
+  const { ask, confirmation } = useActionConfirm()
   useEffect(() => {
     document.documentElement.dataset.accent = normalizeAccentColor(state?.settings.accentColor)
     document.documentElement.dataset.motion = state?.settings.reducedMotion || 'system'
@@ -256,8 +258,13 @@ export default function App() {
     setBusy(true)
     try {
       await bridge.setProxyTakeoverMode(mode)
-      await Promise.all([refreshState(), pollTelemetry()])
-      notify('ok', mode === 'tun' ? '已切换为 TUN 全局接管模式' : '已切换为系统代理模式')
+      const [, runtime] = await Promise.all([refreshState(), pollTelemetry()])
+      if (mode === 'tun') {
+        if (!runtime) return notify('err', '无法确认 TUN 状态，请查看实时诊断')
+        if (runtime.tunActive) notify('ok', 'TUN 已接管流量')
+        else if (!runtime.connected) notify('ok', '已选择 TUN 模式，连接后生效')
+        else notify('err', runtime.tunError || 'TUN 尚未接管流量，请重新连接')
+      } else notify('ok', '已切换为系统代理模式')
     } catch (err) {
       await Promise.all([refreshState(), pollTelemetry()])
       notify('err', err instanceof Error ? err.message : String(err))
@@ -268,8 +275,16 @@ export default function App() {
 
   const runServiceAction = async (action: () => Promise<void>, success: string) => {
     if (busy || serviceBusy.current) return
-    if (status.connected && !window.confirm('为了之后启动、切换模式和断开都不用再输密码，现在需要一次系统授权。操作可能先断开当前连接，取消系统授权也可能需要手动重连。确定继续？')) return
-    if (!status.connected && action === bridge.installTunHelper && !window.confirm('为了之后启动、系统代理与 TUN 互切及断开都不用再输密码，现在需要一次系统授权。授权完成后，日常使用将全程免密。确定继续？')) return
+    const uninstall = action === bridge.uninstallTunHelper
+    if (uninstall || status.connected || action === bridge.installTunHelper) {
+      const warning = status.connected ? '操作可能先断开当前连接，取消系统授权后也可能需要手动重连。' : ''
+      if (!await ask({
+        title: uninstall ? '卸载后台免密授权服务？' : '需要系统授权',
+        message: warning + (uninstall ? '卸载后系统代理与 TUN 可能需要重新授权。' : '继续后将请求系统授权。'),
+        action: uninstall ? '确认卸载' : '继续授权',
+        danger: uninstall,
+      })) return
+    }
     serviceBusy.current = true
     setBusy(true)
     try {
@@ -286,7 +301,6 @@ export default function App() {
 
   const handleInstallTunHelper = () => runServiceAction(bridge.installTunHelper, '后台免密授权服务已就绪')
   const handleUninstallTunHelper = async () => {
-    if (!window.confirm('确定卸载后台免密授权服务？卸载后系统代理与 TUN 可能需要重新授权。')) return
     await runServiceAction(bridge.uninstallTunHelper, '已卸载后台免密授权服务')
   }
   const handleRelaunchAsAdmin = () => runServiceAction(bridge.relaunchAsAdmin, '正在以管理员权限重启 ElevenBox…')
@@ -378,7 +392,12 @@ export default function App() {
   }
 
   const handleDeleteSub = async (subId: string) => {
-    if (!window.confirm('确定删除整组节点？此操作无法撤销。')) return false
+    const group = state?.subscriptions.find(sub => sub.id === subId)
+    const count = state?.nodes.filter(node => node.subscriptionId === subId).length ?? 0
+    if (!await ask({
+      title: '删除分组？', action: '确认删除', danger: true,
+      message: `将删除分组「${group?.name || '未命名'}」及其中的 ${count} 个节点。此操作无法撤销。`,
+    })) return false
     try {
       await checkActiveNode(node => node.subscriptionId === subId)
       await bridge.deleteSubscription(subId)
@@ -419,11 +438,16 @@ export default function App() {
   }
 
   const handleDeleteNode = async (id: string) => {
-    if (!window.confirm('确定删除此节点？此操作无法撤销。')) return
+    const node = state?.nodes.find(item => item.id === id)
+    if (!await ask({
+      title: '删除节点？', action: '确认删除', danger: true,
+      message: `将删除节点「${node?.name || '未命名'}」。此操作无法撤销。`,
+    })) return
     try {
       await checkActiveNode(node => node.id === id)
       await bridge.deleteNode(id)
       await refreshState()
+      notify('ok', '已删除该节点')
     } catch (err) {
       notify('err', displayError(err))
     }
@@ -1035,6 +1059,7 @@ export default function App() {
           )}
         </div>
 
+        {confirmation}
         {/* Floating Toast */}
         {toast && (
           <div

@@ -48,6 +48,7 @@ type App struct {
 	connecting           bool
 	systemProxyOn        bool
 	tunActive            bool
+	tunRoute             *network.TUNRoute
 	activeMixedPort      int
 	activeNode           string
 	proxyError, tunError string
@@ -425,11 +426,20 @@ func (a *App) GetLogs() []model.LogEntry {
 // Connect performs one-click connection with optional auto-best node selection and anti-disconnect self-check.
 func (a *App) Connect() error { return a.connect(true) }
 
-func (a *App) connect(interactive bool) (result error) {
+func (a *App) connect(interactive bool) error {
+	return a.connectSession(interactive, nil)
+}
+
+// A watchdog repair may only replace the very session it checked.
+func (a *App) connectSession(interactive bool, repair *network.TUNRoute) (result error) {
 	a.mu.Lock()
 	if a.connecting || a.quitting {
 		a.mu.Unlock()
 		return errors.New("正在连接中，请稍候")
+	}
+	if repair != nil && a.tunRoute != repair {
+		a.mu.Unlock()
+		return nil
 	}
 	a.connecting = true
 	a.lastError = ""
@@ -442,6 +452,9 @@ func (a *App) connect(interactive bool) (result error) {
 	}()
 
 	state := a.store.GetState()
+	if repair != nil && (!state.Settings.TunEnabled || !state.Settings.AutoFailover) {
+		return nil
+	}
 	if len(state.Nodes) == 0 {
 		return errors.New("请先导入订阅链接或节点后再开启代理")
 	}
@@ -488,9 +501,15 @@ func (a *App) connect(interactive bool) (result error) {
 			}
 		}()
 	}
-	if state.Settings.TunEnabled && !alreadyTUN {
+	if state.Settings.TunEnabled && !alreadyTUN && repair == nil {
 		path, _ := a.runner.ResolveCorePath(state.Settings.CorePath)
 		if err := network.CheckTUNConflicts(a.ctx, path, interactive); err != nil {
+			a.runner.AddLog("warn", "guard", err.Error())
+			return fmt.Errorf("%w: %w", errTUNPreflight, err)
+		}
+	}
+	if runtime.GOOS == "darwin" && state.Settings.TunEnabled {
+		if err := network.CheckDarwinTUNConflict(); err != nil {
 			a.runner.AddLog("warn", "guard", err.Error())
 			return fmt.Errorf("%w: %w", errTUNPreflight, err)
 		}
@@ -498,7 +517,7 @@ func (a *App) connect(interactive bool) (result error) {
 	isAdmin := network.IsAdmin()
 	useHelper := false
 	if state.Settings.TunEnabled && !isAdmin {
-		if installed, ready := a.probeHelperStatus(true); installed && !ready {
+		if installed, ready := a.probeHelperStatus(true); installed && !ready && repair == nil {
 			if err := a.InstallTunHelper(); err != nil {
 				return err
 			}
@@ -518,7 +537,11 @@ func (a *App) connect(interactive bool) (result error) {
 	defer a.sessionMu.Unlock()
 	a.mu.RLock()
 	quitting := a.quitting
+	staleRepair := repair != nil && a.tunRoute != repair
 	a.mu.RUnlock()
+	if staleRepair {
+		return nil
+	}
 	if quitting {
 		return errors.New("应用正在退出")
 	}
@@ -605,13 +628,25 @@ func (a *App) connect(interactive bool) (result error) {
 			LoadedNodeTags: loadedTags,
 		})
 	}
+	start := func() error {
+		if effectiveState.Settings.TunEnabled && !useHelper && effectiveState.Settings.ResolvedIPv6Mode() != model.IPv6ModeOff {
+			return config.RetryTUNStart(startCore, func(msg string) {
+				a.runner.AddLog("warn", "guard", msg)
+			})
+		}
+		return startCore(false)
+	}
+	var tunRoute *network.TUNRoute
 	var startErr error
-	if effectiveState.Settings.TunEnabled && !useHelper && effectiveState.Settings.ResolvedIPv6Mode() != model.IPv6ModeOff {
-		startErr = config.RetryTUNStart(startCore, func(msg string) {
+	if runtime.GOOS == "darwin" && effectiveState.Settings.TunEnabled {
+		tunRoute, startErr = network.StartDarwinTUN(start, a.runner.Stop, func(msg string) {
 			a.runner.AddLog("warn", "guard", msg)
 		})
+		if tunRoute != nil {
+			a.runner.AddLog("info", "guard", "已确认 macOS 公网 IPv4 路由由 TUN 接管："+tunRoute.Name)
+		}
 	} else {
-		startErr = startCore(false)
+		startErr = start()
 	}
 	if startErr != nil {
 		a.setError(startErr.Error())
@@ -649,7 +684,7 @@ func (a *App) connect(interactive bool) (result error) {
 			attempts = 2
 		}
 		for i := 0; i < attempts; i++ {
-			checkErr = a.guard.CheckConnectivity(effectiveState.Settings.MixedPort)
+			checkErr = a.guard.CheckConnectivity(effectiveState.Settings.MixedPort, tunRoute != nil)
 			if checkErr == nil {
 				break
 			}
@@ -683,6 +718,7 @@ func (a *App) connect(interactive bool) (result error) {
 	a.mu.Lock()
 	a.systemProxyOn = sysProxyOn
 	a.tunActive = state.Settings.TunEnabled
+	a.tunRoute = tunRoute
 	a.activeMixedPort = effectiveState.Settings.MixedPort
 	a.activeNode = selectedNode.ID
 	a.tunError = ""
@@ -1111,6 +1147,39 @@ func (a *App) autoRefreshStaleSubscriptions() {
 	}
 }
 
+func (a *App) checkTUNSession(expected *network.TUNRoute, repair bool) bool {
+	current, err := network.WaitDarwinTUNRoute()
+	if err == nil && *current != *expected {
+		err = errors.New("TUN 路由接口已更换，请重新连接")
+	}
+	a.mu.Lock()
+	if a.tunRoute != expected || a.connecting || a.quitting {
+		a.mu.Unlock()
+		return false
+	}
+	if err == nil {
+		if !a.tunActive {
+			a.tunActive = true
+			a.tunError = ""
+			a.healthStatus = "healthy"
+		}
+		a.mu.Unlock()
+		return true
+	}
+	a.tunActive = false
+	a.tunError = err.Error()
+	a.healthStatus = "degraded"
+	a.mu.Unlock()
+	a.runner.AddLog("warn", "guard", err.Error())
+	if repair && !errors.Is(err, network.ErrOtherTunnel) {
+		a.runner.AddLog("warn", "guard", "TUN 路由失效，正在用当前节点重建连接")
+		if err := a.connectSession(false, expected); err != nil {
+			a.runner.AddLog("warn", "guard", "TUN 重连失败："+err.Error())
+		}
+	}
+	return false
+}
+
 func (a *App) runFailoverWatchdog() {
 	ticker := time.NewTicker(45 * time.Second)
 	defer ticker.Stop()
@@ -1120,6 +1189,7 @@ func (a *App) runFailoverWatchdog() {
 		a.mu.RLock()
 		quitting := a.quitting
 		connecting := a.connecting
+		tunRoute := a.tunRoute
 		a.mu.RUnlock()
 		if quitting {
 			return
@@ -1130,6 +1200,10 @@ func (a *App) runFailoverWatchdog() {
 		}
 
 		state := a.store.GetState()
+		if tunRoute != nil && !a.checkTUNSession(tunRoute, state.Settings.AutoFailover) {
+			consecutiveFails = 0
+			continue
+		}
 		if !state.Settings.AutoFailover || state.Routing.Mode == model.RoutingModeDirect {
 			consecutiveFails = 0
 			continue
@@ -1140,7 +1214,7 @@ func (a *App) runFailoverWatchdog() {
 			continue
 		}
 
-		if err := a.guard.CheckConnectivity(port); err == nil {
+		if err := a.guard.CheckConnectivity(port, tunRoute != nil); err == nil {
 			consecutiveFails = 0
 			a.mu.Lock()
 			if a.healthStatus == "degraded" {

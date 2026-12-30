@@ -345,13 +345,49 @@ test('取消删除及在用节点保护都阻止整组删除', async t => {
   const group = [...ui.doc.querySelectorAll('button[aria-pressed]')].find(button => button.textContent.includes('group1'))
   assert.ok(group)
   group.click()
-  ui.window.confirm = () => false
+  ui.window.confirm = () => { throw Error('WKWebView 不支持 confirm') }
   await ui.click('删除整组')
+  assert.match(ui.find('[role="alertdialog"]').textContent, /group1.*1 个节点/)
+  await ui.click('取消')
   assert.equal(deletes, 0)
-  ui.window.confirm = () => true
   await ui.click('删除整组')
+  await ui.click('确认删除')
   assert.equal(deletes, 0)
   assert.match(ui.text(), /删除正在使用的节点/)
+})
+
+test('分组删除失败有提示，重试成功后刷新分组和节点', async t => {
+  const ui = await mount(t)
+  ui.runtime.connected = false
+  ui.window.confirm = () => false
+  await ui.click('节点与订阅')
+  const group = () => [...ui.doc.querySelectorAll('button[aria-pressed]')].find(b => b.textContent.includes('group1'))
+  group().click()
+  ui.app.DeleteSubscription = async () => { throw Error('写入配置失败') }
+  await ui.click('删除整组')
+  await ui.click('确认删除')
+  assert.match(ui.text(), /写入配置失败/)
+  assert.ok(group())
+  const calls = []
+  ui.app.DeleteSubscription = async id => {
+    calls.push(id)
+    ui.state.subscriptions = ui.state.subscriptions.filter(sub => sub.id !== id)
+    ui.state.nodes = []
+  }
+  await ui.click('删除整组')
+  await ui.click('确认删除')
+  assert.deepEqual(calls, ['1'])
+  assert.equal(group(), undefined)
+  assert.match(ui.text(), /已删除该分组及其节点/)
+})
+
+test('未连接时选择 TUN 只提示连接后生效', async t => {
+  const ui = await mount(t, {
+    GetRuntimeStatus: async () => ({ connected: false, canUseTun: true, tunActive: false }),
+    SetProxyTakeoverMode: async () => {},
+  })
+  await ui.click('TUN 全局')
+  assert.match(ui.text(), /已选择 TUN 模式，连接后生效/)
 })
 
 test('设置写入失败后队列继续，后续变更保留', async t => {
@@ -409,18 +445,25 @@ test('04 连接中取消服务操作时不调用桌面接口', async t => {
   ui.app.UninstallTunHelper = async () => { actions.push('uninstall') }
   ui.app.RelaunchAsAdmin = async () => { actions.push('relaunch') }
   const prompts = []
-  ui.window.confirm = message => { prompts.push(message); return false }
+  const cancelPrompt = async () => {
+    await until(() => ui.find('[role="alertdialog"]'), '未显示服务操作确认')
+    prompts.push(ui.find('[role="alertdialog"]').textContent)
+    await ui.click('取消')
+  }
   await ui.click('安全与设置')
   const helperRow = () => [...ui.doc.querySelectorAll('.eb-set-row')].find(el => el.textContent.includes('后台免密授权服务'))
   await until(() => helperRow()?.querySelector('button'), '未找到后台免密授权服务')
   helperRow().querySelector('button').click()
-  await delay(15)
+  await cancelPrompt()
   await ui.click('以管理员重启（备用）')
+  await cancelPrompt()
   ui.runtime.helperInstalled = true
   await ui.click('一键总览')
   await ui.click('安全与设置')
   await ui.click('修复重装')
+  await cancelPrompt()
   await ui.click('卸载')
+  await cancelPrompt()
   assert.equal(prompts.length, 4)
   assert.ok(prompts.slice(0, 3).every(message => message.includes('断开当前连接')))
   assert.match(prompts[3], /卸载后台免密授权服务/)
@@ -452,16 +495,16 @@ test('05 重复订阅链接保留编辑，单节点删除须确认且保护在�
   assert.equal(url.value, ui.state.subscriptions[1].url)
   await ui.click('取消')
   const remove = () => ui.find('button[title="删除节点"]').click()
-  ui.window.confirm = () => false
   remove()
-  await delay(20)
+  await ui.click('取消')
   assert.deepEqual(deleted, [])
-  ui.window.confirm = () => true
   remove()
+  await ui.click('确认删除')
   await until(() => ui.text().includes('删除正在使用的节点'), '未提示在用节点保护')
   assert.deepEqual(deleted, [])
   ui.runtime.connected = false
   remove()
+  await ui.click('确认删除')
   await until(() => ui.state.nodes.length === 0 && !ui.find('button[title="删除节点"]'), '未刷新删除结果')
   assert.deepEqual(deleted, ['a'])
 })
@@ -1584,15 +1627,13 @@ test('v0.5.9 清空失败与 DNS、卸载服务均需二次确认，术语与分
   ui.runtime.helperInstalled = true
   ui.runtime.helperRunning = true
   ui.app.GetRuntimeStatus = async () => ({ ...ui.runtime })
-  const prompts = []
-  ui.window.confirm = message => { prompts.push(message); return false }
   await ui.window.tick()
   await ui.click('安全与设置')
   await until(() => ui.button('卸载'), '未显示卸载')
   await ui.click('卸载')
   assert.equal(uninstalls, 0)
-  assert.equal(prompts.length, 1)
-  assert.match(prompts[0], /卸载后台免密授权服务/)
+  assert.match(ui.find('[role="alertdialog"]').textContent, /卸载后台免密授权服务/)
+  await ui.click('取消')
   assert.doesNotMatch(ui.find('aside').textContent, /显示正常连接状态/)
   assert.equal(ui.find('input[aria-label="显示正常连接状态"]')?.className.includes('eb-switch-input'), true)
   const exportBtn = ui.button('导出完整备份')

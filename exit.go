@@ -42,6 +42,7 @@ func (e *exitCache) invalidate() {
 	*e = exitCache{}
 }
 func (a *App) clearActiveLocked() {
+	a.tunRoute = nil
 	a.activeMixedPort = 0
 	a.activeNode = ""
 	a.exit.invalidate()

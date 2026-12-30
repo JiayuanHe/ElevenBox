@@ -4,6 +4,12 @@
 - **状态**：已与老码对齐定稿，作为编码与验收唯一契约（后续任何变更须留痕并双方确认）
 - **兼容性原则**：所有新增字段均为可选或带安全默认值；不删除、不破坏 v0.4.9 已有 Wails 方法签名；旧版 `state.json` 必须无损迁移读取；**新增 UI/前端设置字段严禁透传至严格解码的 Helper 请求**（`internal/helper/server.go:222`，`StartRequest.UnmarshalJSON` 见 `internal/helper/protocol.go:186`）。
 
+### 变更记录（v0.5.16）
+
+- macOS 在切换到 TUN 之前检查两个公网 IPv4 目标的路由。遇到其他 VPN 接管时保留当前连接并返回冲突提示。启动后等待两条路由都指向同一张符合 ElevenBox 地址规则的 utun 网卡，再报告 `tunActive`。如果路由未就绪，最多重建一次。
+- macOS 的 TUN 连通性测试通过系统 IPv4 路由发出，不指定本地 HTTP 代理。后台每 45 秒核对原网卡、索引和地址。路由失效时设置 `tunActive=false`、`healthStatus=degraded` 和 `tunError`。开启自动故障转移且无其他 VPN 冲突时，尝试用当前节点重新连接。Helper 协议仍为 v8。
+- 分组、节点删除及后台服务操作使用应用内确认框。分组确认展示组名和节点数。确认后重新读取连接状态，拒绝删除正在使用的节点及其分组。
+
 ### 变更记录（v0.5.15 · 2026-12-29）
 - `AppSettings` 新增可选字段 `ipv6Mode`（`omitempty`），取值 `block` / `proxy` / `off`。缺省或旧配置没有 `ipv6Mode` 时必须视为 `block`。旧字段 `proxyIPv6` 仅保留反序列化兼容，不得再把 `proxyIPv6=true` 当成默认双栈代理。
 - `block`（防泄漏 · 仅走 IPv4（推荐））：`tun-in` 保持双栈 IPv4 + IPv6 ULA，`auto_route: true`，`route_exclude_address` 保留原 IPv4 排除段以及 `fe80::/10`、`ff00::/8`。`dns-remote`、全部 `dns-scene-*`、`dns-direct` 使用 `strategy: ipv4_only`。`dns.servers` 增加 `{"tag":"dns-empty","address":"rcode://success"}`，经 TUN 的 AAAA 查询指向 `dns-empty` 且 `disable_cache: true`。国内直连 A 查询仍走 `dns-direct`。`route.rules` 在 `bypassLan` 与 direct 规则之后，对剩余 IPv6 目标使用 `action: reject`。生成配置不得再出现 sing-box 1.12+ 的 `action: predefined`。

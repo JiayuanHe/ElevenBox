@@ -1,9 +1,11 @@
 package network
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -159,19 +161,24 @@ func (g *Guard) fallbackClear(changed bool, cause error) (bool, error) {
 	return true, nil
 }
 
-// CheckConnectivity verifies that the local proxy port is actually forwarding traffic
-// and that the machine has not lost internet access (critical for TUN anti-disconnect protection).
-func (g *Guard) CheckConnectivity(mixedPort int) error {
-	proxyURL, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", mixedPort))
-	if err != nil {
-		return err
+// A macOS TUN probe must traverse the OS routing table. An explicit mixed
+// proxy or HTTP_PROXY from the environment would bypass the TUN inbound.
+func connectivityTransport(mixedPort int, viaTUN bool) *http.Transport {
+	t := &http.Transport{DisableKeepAlives: true}
+	if viaTUN {
+		t.DialContext = func(ctx context.Context, _, address string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp4", address)
+		}
+	} else {
+		t.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", mixedPort)})
 	}
+	return t
+}
 
+func (g *Guard) CheckConnectivity(mixedPort int, viaTUN bool) error {
 	client := &http.Client{
-		Transport: &http.Transport{
-			Proxy: http.ProxyURL(proxyURL),
-		},
-		Timeout: 5 * time.Second,
+		Transport: connectivityTransport(mixedPort, viaTUN),
+		Timeout:   5 * time.Second,
 	}
 
 	// Probe lightweight 204 endpoints sequentially until one succeeds.
