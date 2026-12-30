@@ -1795,3 +1795,83 @@ test('v0.5.14 默认节点出站链方向为 默认节点 → 节点名', async 
   await until(() => ui.text().includes('默认节点 → node') && ui.text().includes('ChatGPT / OpenAI 专线 → node'), '出站链方向未与专属线路对齐')
   assert.equal(ui.text().includes('node → 默认节点'), false, '默认节点出站链仍是旧方向')
 })
+
+test('活跃连接保持已有行顺序，悬停不增减提示行，移开后一次合并', async t => {
+  const row = id => ({ id, host: id + '.test', destination: '127.0.0.1', network: 'TCP',
+    rule: 'rule', chain: 'direct', upload: 0, download: 0, start: 'now' })
+  let rows = [row('a'), row('b')]
+  const ui = await mount(t, { GetConnections: async () => rows })
+  await ui.click('实时诊断')
+  const table = ui.find('.eb-active-table')
+  const list = table.parentElement
+  const hint = list.previousElementSibling
+  const hosts = () => [...table.querySelectorAll('tbody td:nth-child(2) button')].map(b => b.textContent)
+  const first = table.querySelector('tbody tr')
+  assert.deepEqual(hosts(), ['a.test', 'b.test'])
+  list.dispatchEvent(new ui.window.MouseEvent('mouseover', { bubbles: true }))
+  await until(() => hint.textContent.includes('移开恢复'), '悬停时应原位更新提示')
+  assert.equal(list.previousElementSibling, hint)
+  rows = [row('c'), row('b'), { ...row('a'), rule: 'updated' }]
+  await ui.window.tick()
+  await delay(15)
+  assert.deepEqual(hosts(), ['a.test', 'b.test'])
+  assert.ok(ui.button('活跃连接 (2)'))
+  list.dispatchEvent(new ui.window.MouseEvent('mouseout', { bubbles: true }))
+  await until(() => ui.button('活跃连接 (3)'), '移开没有合并数据')
+  assert.deepEqual(hosts(), ['a.test', 'b.test', 'c.test'])
+  assert.equal(table.querySelector('tbody tr'), first)
+  assert.match(first.textContent, /updated/)
+  rows = [row('c'), row('b')]
+  await ui.window.tick()
+  await until(() => hosts().length === 2, '已关闭的连接未移除')
+  assert.deepEqual(hosts(), ['b.test', 'c.test'])
+})
+
+test('活跃连接读取失败保留上次快照，日志失败不影响连接，正常空快照清除旧行', async t => {
+  const row = { id: 'x', host: 'active.test', destination: '127.0.0.1', network: 'TCP',
+    rule: 'rule', chain: 'direct', upload: 1, download: 2, start: 'now' }
+  const ui = await mount(t, { GetConnections: async () => [row] })
+  await ui.click('实时诊断')
+  const table = ui.find('.eb-active-table')
+  assert.match(table.textContent, /active\.test/)
+  ui.app.GetConnections = async () => { throw Error('读取超时') }
+  await ui.window.tick()
+  await until(() => ui.text().includes('读取超时'), '没有显示快照错误')
+  assert.match(ui.text(), /显示上次快照/)
+  assert.equal(ui.find('.eb-active-table'), table)
+  assert.match(table.textContent, /active\.test/)
+  ui.runtime.telemetryError = '内核暂不可用'
+  ui.app.GetConnections = async () => []
+  await ui.click('重试')
+  assert.match(ui.text(), /内核暂不可用/)
+  assert.match(table.textContent, /active\.test/)
+  ui.runtime.telemetryError = ''
+  ui.app.GetLogs = async () => { throw Error('日志读取失败') }
+  ui.app.GetConnections = async () => [{ ...row, host: 'updated.test' }]
+  await ui.window.tick()
+  await until(() => table.textContent.includes('updated.test'), '日志失败阻塞了连接刷新')
+  assert.doesNotMatch(ui.text(), /日志读取失败|显示上次快照/)
+  ui.app.GetConnections = async () => []
+  await ui.window.tick()
+  await until(() => table.textContent.includes('暂无连接数据'), '正常空列表仍在显示旧连接')
+  assert.equal(ui.find('.eb-active-table'), table)
+  await ui.click('运行日志 (0)')
+  assert.match(ui.text(), /日志读取失败/)
+})
+
+test('断开时解除暂停并清空活跃连接，重新连接不复用旧快照', async t => {
+  const row = { id: 'x', host: 'old.test', destination: '127.0.0.1', network: 'TCP',
+    rule: 'rule', chain: 'direct', upload: 1, download: 2, start: 'now' }
+  const ui = await mount(t, { GetConnections: async () => [row] })
+  await ui.click('实时诊断')
+  await ui.click('暂停采样')
+  ui.runtime.connected = false
+  await ui.window.tick()
+  await until(() => ui.button('暂停采样')?.disabled, '断开后未复位')
+  assert.doesNotMatch(ui.text(), /old\.test/)
+  ui.runtime.connected = true
+  ui.app.GetConnections = async () => { throw Error('等待新数据') }
+  await ui.window.tick()
+  await until(() => ui.text().includes('等待新数据'), '未显示重新连接后的读取错误')
+  assert.doesNotMatch(ui.text(), /old\.test|显示上次快照|暂无连接数据/)
+})

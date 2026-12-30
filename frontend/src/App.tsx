@@ -51,6 +51,22 @@ const EMPTY_STATUS: RuntimeStatus = {
   downloadTotal: 0,
 }
 
+// Keep surviving connections in place even when the core changes enumeration order.
+// Only rows from the new snapshot survive, with fresh counters and metadata.
+function updateConnections(previous: ConnectionInfo[] | undefined, incoming: ConnectionInfo[]) {
+  if (!previous?.length || !incoming.length) return incoming
+  const pending = new Map(incoming.map(row => [row.id, row]))
+  const rows: ConnectionInfo[] = []
+  for (const old of previous) {
+    const current = pending.get(old.id)
+    if (current) {
+      rows.push(current)
+      pending.delete(old.id)
+    }
+  }
+  return rows.concat([...pending.values()])
+}
+
 export default function App() {
   const [tab, setTab] = useState<NavTab>(() => {
     if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('ebTab') === 'routing') {
@@ -60,7 +76,7 @@ export default function App() {
   })
   const [state, setState] = useState<AppState | null>(null)
   const [status, setStatus] = useState<RuntimeStatus>(EMPTY_STATUS)
-  const [connections, setConnections] = useState<ConnectionInfo[]>([])
+  const [connections, setConnections] = useState<ConnectionInfo[]>()
   const [logs, setLogs] = useState<LogEntry[]>([])
   const [trafficHistory, setTrafficHistory] = useState<DailyTrafficRecord[]>([])
   const [dataDirInfo, setDataDirInfo] = useState<DataDirInfo | null>(null)
@@ -69,6 +85,7 @@ export default function App() {
   const [loadError, setLoadError] = useState('')
   const [statusError, setStatusError] = useState('正在读取运行状态')
   const [monitorError, setMonitorError] = useState('')
+  const [logError, setLogError] = useState('')
   const [directoryNotice, setDirectoryNotice] = useState('')
   const [refreshFailures, setRefreshFailures] = useState<string[]>([])
   const [write] = useState(serialQueue)
@@ -156,6 +173,10 @@ export default function App() {
     try {
       current = await bridge.getRuntimeStatus()
       setStatus(current)
+      if (!current.connected) {
+        setConnections(undefined)
+        setMonitorError('')
+      }
       setStatusError('')
       const { downloadSpeed, uploadSpeed } = current
       setDownHistory(prev => [...prev.slice(1), downloadSpeed])
@@ -168,17 +189,29 @@ export default function App() {
     } catch {
       setUpdateProgress(prev => ({ ...prev, status: 'error', error: '无法读取更新进度' }))
     }
-    try {
-      if (tab === 'dashboard') setTrafficHistory(await bridge.getTrafficHistory())
-      if (tab === 'monitor') {
-        const [connections, logs] = await Promise.all([bridge.getConnections(), bridge.getLogs()])
-        setConnections(connections)
-        setLogs(logs)
-        setMonitorError(current?.telemetryError || '')
+    if (tab === 'dashboard') {
+      try {
+        setTrafficHistory(await bridge.getTrafficHistory())
+      } catch {
+        notify('err', '无法刷新流量统计')
       }
-    } catch (err) {
-      if (tab === 'monitor') setMonitorError(displayError(err))
-      else notify('err', '无法刷新流量统计')
+    }
+    if (tab === 'monitor') {
+      const [rows, logs] = await Promise.allSettled([bridge.getConnections(), bridge.getLogs()])
+      if (current?.connected) {
+        if (rows.status === 'fulfilled') {
+          const snapshot = rows.value
+          // Sample() keeps the previous good snapshot on a transient Clash API error.
+          if (!current.telemetryError || snapshot.length) {
+            setConnections(previous => updateConnections(previous, snapshot))
+          }
+          setMonitorError('')
+        } else setMonitorError(displayError(rows.reason))
+      }
+      if (logs.status === 'fulfilled') {
+        setLogs(logs.value)
+        setLogError('')
+      } else setLogError(displayError(logs.reason))
     }
     return current
   }), [tab, sample, notify])
@@ -779,7 +812,7 @@ export default function App() {
             const topAlertParts =
               tab === 'dashboard'
                 ? [loadError, statusError].filter(Boolean)
-                : [loadError, statusError, status.lastError].filter(Boolean)
+                : [loadError, tab !== 'monitor' && statusError, status.lastError].filter(Boolean)
             const dashboardLastError = isRedundantLastError(status.lastError) ? '' : status.lastError
             const dashboardSysProxyError = hasSysProxyWarning ? '' : status.systemProxyError
             const dashboardTunError = hasTunWarning ? '' : status.tunError
@@ -1014,7 +1047,8 @@ export default function App() {
               initialLogs={showLogs}
               retry={pollTelemetry}
               lastOK={status.telemetryLastOkAt}
-              error={statusError || monitorError}
+              error={statusError || monitorError || status.telemetryError || ''}
+              logError={logError}
               connections={connections}
               logs={logs}
               nodes={state.nodes}

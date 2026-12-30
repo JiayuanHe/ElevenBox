@@ -32,7 +32,8 @@ interface Props {
   retry: () => Promise<unknown>
   lastOK?: string
   error: string
-  connections: ConnectionInfo[]
+  logError: string
+  connections?: ConnectionInfo[]
   logs: LogEntry[]
   nodes: NodeItem[]
   presets: ServicePreset[]
@@ -43,6 +44,7 @@ type DiagTab = 'active' | 'failed' | 'dns' | 'logs'
 
 export function MonitorView({
   error,
+  logError,
   connections: live,
   logs,
   nodes,
@@ -104,7 +106,7 @@ export function MonitorView({
     }
   }, [connected])
 
-  const liveRows = error ? [] : live
+  const liveRows = connected ? live ?? [] : []
   const failedRows = failed?.items ?? []
   const pause = (nextManual: boolean, nextHover: boolean) => {
     setFrozen((prev) => (nextManual || nextHover ? prev ?? liveRows : undefined))
@@ -112,10 +114,11 @@ export function MonitorView({
     setHover(nextHover)
   }
 
-  const displayedLive = frozen ?? liveRows
-  const proxyCount = liveRows.filter((c) => c.chain !== 'direct').length
-  const directCount = liveRows.filter((c) => c.chain === 'direct').length
-  const issue = loadError || (tab === 'dns' ? dns?.error : tab === 'failed' ? failed?.error : '')
+  const displayedLive = connected ? frozen ?? liveRows : []
+  const directCount = displayedLive.filter(c => isDirectChain(c.chain)).length
+  const proxyCount = displayedLive.length - directCount
+  const issue = tab === 'dns' ? loadError || dns?.error
+    : tab === 'failed' ? loadError || failed?.error : tab === 'logs' ? logError : ''
 
   const q = search.trim().toLowerCase()
 
@@ -200,7 +203,7 @@ export function MonitorView({
             活跃连接
           </div>
           <div className="mt-0.5 font-mono text-[18px] font-bold tabular-nums" style={{ color: 'var(--eb-ink)' }}>
-            {liveRows.length}
+            {displayedLive.length}
           </div>
         </div>
         <div className="eb-card" style={{ padding: '11px 14px' }}>
@@ -236,7 +239,7 @@ export function MonitorView({
       <div className="eb-card flex flex-col gap-3" style={{ padding: '14px 16px' }}>
         {/* Segmented Tab Bar + Search + Pause/Clear Actions */}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="eb-seg flex-wrap" role="tablist" aria-label="诊断视图">
+          <div className="eb-seg eb-monitor-tabs flex-wrap tabular-nums" role="tablist" aria-label="诊断视图">
             <button
               type="button"
               role="tab"
@@ -244,7 +247,7 @@ export function MonitorView({
               aria-pressed={tab === 'active'}
               onClick={() => switchTab('active')}
             >
-              活跃连接 ({liveRows.length})
+              活跃连接 ({displayedLive.length})
             </button>
             <button
               type="button"
@@ -307,6 +310,7 @@ export function MonitorView({
                 type="button"
                 className="eb-btn-ghost"
                 style={{ padding: '5px 10px' }}
+                disabled={!manual && !displayedLive.length}
                 onClick={() => pause(!manual, hover)}
               >
                 {manual ? '恢复采样' : '暂停采样'}
@@ -365,12 +369,28 @@ export function MonitorView({
         </div>
 
         {/* Status / Coverage Hints */}
-        {hover && !manual && tab === 'active' && (
-          <div className="text-[11px]" style={{ color: 'var(--eb-ink-muted)' }}>
-            已暂停刷新 · 移开恢复
+        {tab === 'active' && (
+          <div
+            className="flex h-7 min-w-0 items-center gap-2 text-xs"
+            style={{ color: error ? 'var(--eb-warn-ink)' : 'var(--eb-ink-muted)' }}
+          >
+            {error ? (
+              <>
+                <span role="alert" className="min-w-0 truncate" title={displayError(error)}>
+                  {displayedLive.length > 0 ? '显示上次快照 · ' : ''}
+                  诊断数据读取失败 · 连接数据不可用：{displayError(error)} {lastOK && `上次成功 ${lastOK}`}
+                </span>
+                <button type="button" className="eb-btn-ghost shrink-0" style={{ padding: '3px 9px' }} onClick={() => void retry()}>
+                  重试
+                </button>
+              </>
+            ) : !connected ? '连接后即可实时透视请求与分流命中情况'
+              : manual ? '已暂停刷新 · 点击恢复采样继续'
+              : hover ? '已暂停刷新 · 移开恢复'
+              : '每秒刷新 · 鼠标移入列表可暂停'}
           </div>
         )}
-        {!connected && tab !== 'logs' && (
+        {!connected && (tab === 'dns' || tab === 'failed') && (
           <div className="text-xs" style={{ color: 'var(--eb-ink-muted)' }}>
             连接后即可实时透视请求与分流命中情况
           </div>
@@ -382,117 +402,111 @@ export function MonitorView({
             style={{ background: 'var(--eb-danger-soft)', color: 'var(--eb-danger-ink, var(--eb-danger))' }}
           >
             <span>诊断数据读取失败 · {displayError(issue)}</span>
-            <button type="button" className="eb-btn-ghost" style={{ padding: '3px 9px' }} onClick={() => void refresh()}>
-              重试
-            </button>
-          </div>
-        )}
-        {tab === 'active' && error && (
-          <div
-            role="alert"
-            className="flex flex-wrap items-center gap-2 rounded-lg px-3 py-2 text-xs"
-            style={{ background: 'var(--eb-warn-soft)', color: 'var(--eb-warn-ink)' }}
-          >
-            <span>
-              诊断数据读取失败 · 连接数据不可用：{displayError(error)} {lastOK && `上次成功 ${lastOK}`}
-            </span>
-            <button type="button" className="eb-btn-ghost" style={{ padding: '3px 9px' }} onClick={() => void retry()}>
+            <button type="button" className="eb-btn-ghost" style={{ padding: '3px 9px' }} onClick={() => void (tab === 'logs' ? retry() : refresh())}>
               重试
             </button>
           </div>
         )}
 
-        {/* Tab 1: Active Connections Table */}
-        {tab === 'active' && !error && (
-          filteredActive.length === 0 ? (
-            <div className="py-10 text-center text-xs" style={{ color: 'var(--eb-ink-muted)' }}>
-              {displayedLive.length === 0
-                ? '暂无连接数据'
-                : `未找到匹配「${search.trim()}」的连接`}
-            </div>
-          ) : (
-            <div
-              className="overflow-x-auto"
-              data-live={!frozen}
-              onMouseEnter={() => pause(manual, true)}
-              onMouseLeave={() => pause(manual, false)}
-            >
-              <table className="eb-table">
-                <thead>
+        {/* Keep the table and hover hit area mounted across snapshot changes. */}
+        {tab === 'active' && (
+          <div
+            className="min-h-40 overflow-x-auto"
+            onMouseEnter={() => { if (filteredActive.length) pause(manual, true) }}
+            onMouseLeave={() => pause(manual, false)}
+          >
+            <table className="eb-table eb-active-table">
+              <colgroup>
+                <col style={{ width: '12%' }} />
+                <col style={{ width: '21%' }} />
+                <col style={{ width: '11%' }} />
+                <col />
+                <col style={{ width: '18%' }} />
+                <col style={{ width: 166 }} />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>应用</th>
+                  <th>目标地址</th>
+                  <th>规则</th>
+                  <th>去向</th>
+                  <th className="text-right">下载 / 上传</th>
+                  <th className="text-right">快捷分流</th>
+                </tr>
+              </thead>
+              <tbody>
+                {!filteredActive.length && (
                   <tr>
-                    <th>应用</th>
-                    <th>目标地址</th>
-                    <th>规则</th>
-                    <th>去向</th>
-                    <th className="text-right">下载 / 上传</th>
-                    <th className="text-right">快捷分流</th>
+                    <td colSpan={6} className="text-center" style={{ padding: '40px 0', color: 'var(--eb-ink-muted)' }}>
+                      {displayedLive.length ? `未找到匹配「${search.trim()}」的连接`
+                        : error ? '暂时无法获取连接，请重试'
+                        : connected && !live ? '正在读取连接…' : '暂无连接数据'}
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {filteredActive.map((c) => {
-                    const targetHost = validTarget(c.host) ? c.host : ''
-                    const isDirect = isDirectChain(c.chain)
-                    const readableChain = formatOutboundChain(c.chain, nodes, presets)
-                    return (
-                      <tr key={c.id} onClick={() => setSelected(c)} className="cursor-pointer">
-                        <td className="font-semibold">
-                          <div className="flex items-center gap-1.5">
-                            {c.appIcon?.startsWith('data:image/png;base64,') ? (
-                              <img src={c.appIcon} width={15} height={15} alt="" className="shrink-0" />
-                            ) : (
-                              <Activity size={13} className="shrink-0 opacity-55" />
-                            )}
-                            <span className="max-w-[88px] truncate">{c.processName || '未知'}</span>
-                          </div>
-                        </td>
-                        <td className="max-w-[175px] truncate font-mono" title={c.host || c.destination}>
-                          <button type="button" className="max-w-[140px] truncate text-left align-bottom" onClick={() => setSelected(c)}>
-                            {c.host || c.destination || '未知目标'}
-                          </button>
-                          <span className="ml-1 text-[11px]" style={{ color: 'var(--eb-ink-muted)' }}>
-                            {c.network}
-                          </span>
-                        </td>
-                        <td className="max-w-[108px] truncate" title={c.rule || 'default'} style={{ color: 'var(--eb-ink-sub)' }}>{c.rule || 'default'}</td>
-                        <td>
-                          <span className={isDirect ? 'eb-badge-direct' : 'eb-badge-proxy eb-chain-label'} title={readableChain}>
-                            {readableChain}
-                          </span>
-                        </td>
-                        <td className="whitespace-nowrap text-right font-mono tabular-nums" style={{ color: 'var(--eb-ink-sub)' }}>
-                          {formatBytes(c.download)} / {formatBytes(c.upload)}
-                        </td>
-                        <td className="whitespace-nowrap text-right" onClick={(e) => e.stopPropagation()}>
-                          {targetHost && (
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                disabled={addingKey === `${targetHost}:direct`}
-                                onClick={() => void handleQuickRule(targetHost, 'direct')}
-                                className="eb-btn-ghost"
-                                style={{ padding: '2px 7px', fontSize: '11px' }}
-                              >
-                                + 强制直连
-                              </button>
-                              <button
-                                type="button"
-                                disabled={addingKey === `${targetHost}:proxy`}
-                                onClick={() => void handleQuickRule(targetHost, 'proxy')}
-                                className="eb-btn-ghost"
-                                style={{ padding: '2px 7px', fontSize: '11px' }}
-                              >
-                                + 强制代理
-                              </button>
-                            </div>
+                )}
+                {filteredActive.map((c) => {
+                  const targetHost = validTarget(c.host) ? c.host : ''
+                  const isDirect = isDirectChain(c.chain)
+                  const readableChain = formatOutboundChain(c.chain, nodes, presets)
+                  return (
+                    <tr key={c.id} onClick={() => setSelected(c)} className="cursor-pointer">
+                      <td className="font-semibold">
+                        <div className="flex items-center gap-1.5">
+                          {c.appIcon?.startsWith('data:image/png;base64,') ? (
+                            <img src={c.appIcon} width={15} height={15} alt="" className="shrink-0" />
+                          ) : (
+                            <Activity size={13} className="shrink-0 opacity-55" />
                           )}
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )
+                          <span className="max-w-[88px] truncate">{c.processName || '未知'}</span>
+                        </div>
+                      </td>
+                      <td className="max-w-[175px] truncate font-mono" title={c.host || c.destination}>
+                        <button type="button" className="max-w-[calc(100%-36px)] truncate text-left align-bottom" onClick={() => setSelected(c)}>
+                          {c.host || c.destination || '未知目标'}
+                        </button>
+                        <span className="ml-1 text-[11px]" style={{ color: 'var(--eb-ink-muted)' }}>
+                          {c.network}
+                        </span>
+                      </td>
+                      <td className="max-w-[108px] truncate" title={c.rule || 'default'} style={{ color: 'var(--eb-ink-sub)' }}>{c.rule || 'default'}</td>
+                      <td>
+                        <span className={isDirect ? 'eb-badge-direct' : 'eb-badge-proxy eb-chain-label'} title={readableChain}>
+                          {readableChain}
+                        </span>
+                      </td>
+                      <td className="truncate text-right font-mono tabular-nums" title={`${formatBytes(c.download)} / ${formatBytes(c.upload)}`} style={{ color: 'var(--eb-ink-sub)' }}>
+                        {formatBytes(c.download)} / {formatBytes(c.upload)}
+                      </td>
+                      <td className="whitespace-nowrap text-right" onClick={(e) => e.stopPropagation()}>
+                        {targetHost && (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={addingKey === `${targetHost}:direct`}
+                              onClick={() => void handleQuickRule(targetHost, 'direct')}
+                              className="eb-btn-ghost"
+                              style={{ padding: '2px 7px', fontSize: '11px' }}
+                            >
+                              + 强制直连
+                            </button>
+                            <button
+                              type="button"
+                              disabled={addingKey === `${targetHost}:proxy`}
+                              onClick={() => void handleQuickRule(targetHost, 'proxy')}
+                              className="eb-btn-ghost"
+                              style={{ padding: '2px 7px', fontSize: '11px' }}
+                            >
+                              + 强制代理
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
 
         {/* Tab 2: Failed Connections Table */}
